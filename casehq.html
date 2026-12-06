@@ -1,0 +1,1016 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Case HQ · Kerimov v. Bybit</title>
+<meta name="theme-color" content="#0d1117">
+<style>
+/* Case HQ v2.3 — тёмная тема, mobile-first */
+:root {
+  --bg: #0d1117;
+  --bg2: #161b22;
+  --bg3: #1c2330;
+  --border: #2d3748;
+  --text: #e6edf3;
+  --muted: #8b98a9;
+  --accent: #f0b90b;
+  --accent-dim: rgba(240, 185, 11, 0.14);
+  --green: #3fb950;
+  --red: #f85149;
+  --blue: #58a6ff;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font-family: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 15px; line-height: 1.55;
+}
+code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 0.88em; background: var(--bg3); padding: 1px 5px; border-radius: 4px; }
+
+/* ---------- топбар ---------- */
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  background: rgba(13, 17, 23, 0.96); backdrop-filter: blur(6px);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 14px 0;
+}
+.logo { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; margin-bottom: 8px; }
+.logo img { width: 22px; height: 22px; }
+.logo .ver { font-style: normal; font-size: 11px; color: var(--accent); background: var(--accent-dim); padding: 1px 6px; border-radius: 8px; margin-left: 4px; }
+.tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; padding-bottom: 0; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs button {
+  flex: 0 0 auto; background: none; border: none; color: var(--muted);
+  font-size: 13.5px; padding: 9px 12px; cursor: pointer;
+  border-bottom: 2px solid transparent; font-family: inherit;
+}
+.tabs button:hover { color: var(--text); }
+.tabs button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }
+
+main { max-width: 1100px; margin: 0 auto; padding: 14px; }
+.view { display: none; }
+.view.active { display: block; }
+
+/* ---------- панели ---------- */
+.panel {
+  background: var(--bg2); border: 1px solid var(--border);
+  border-radius: 10px; padding: 14px 16px; margin-bottom: 14px;
+}
+.panel { overflow-x: auto; }
+.panel.highlight { border-color: rgba(240, 185, 11, 0.45); background: linear-gradient(180deg, rgba(240,185,11,0.06), transparent 60%), var(--bg2); }
+.panel h2 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.02em; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.panel-head h2 { margin: 0; }
+.grid2 { display: grid; gap: 14px; grid-template-columns: 1fr; }
+@media (min-width: 860px) { .grid2 { grid-template-columns: 1fr 1fr; } }
+
+/* ---------- KPI ---------- */
+.kpis { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 14px; }
+@media (min-width: 700px) { .kpis { grid-template-columns: repeat(4, 1fr); } }
+.kpi { background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.kpi .label { font-size: 11.5px; color: var(--muted); margin-bottom: 4px; }
+.kpi .value { font-size: 20px; font-weight: 700; }
+.kpi .value.accent { color: var(--accent); }
+
+/* ---------- таблицы ---------- */
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.nowrap { white-space: nowrap; }
+td.ref { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; }
+tr:last-child td { border-bottom: none; }
+.total { margin: 10px 0 0; font-size: 13px; color: var(--muted); }
+.muted { color: var(--muted); }
+.small { font-size: 12.5px; }
+td.letter { font-weight: 700; color: var(--accent); font-size: 15px; }
+
+/* ---------- списки ---------- */
+.next { margin: 0; padding-left: 20px; }
+.next li { margin-bottom: 8px; }
+.levers { margin: 0; padding-left: 18px; }
+.levers li { margin-bottom: 7px; }
+
+/* ---------- чек-лист ---------- */
+.checklist { list-style: none; margin: 0; padding: 0; }
+.checklist li {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 9px 4px; border-bottom: 1px solid var(--border);
+}
+.checklist li:last-child { border-bottom: none; }
+.checklist input[type="checkbox"] { width: 19px; height: 19px; margin-top: 2px; accent-color: var(--accent); flex: 0 0 auto; cursor: pointer; }
+.checklist .t { flex: 1; }
+.checklist li.done .t { text-decoration: line-through; color: var(--muted); }
+.sev { flex: 0 0 auto; font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 9px; letter-spacing: 0.04em; margin-top: 2px; }
+.sev.crit { background: rgba(248, 81, 73, 0.16); color: var(--red); }
+.sev.high { background: rgba(240, 185, 11, 0.16); color: var(--accent); }
+.sev.norm { background: rgba(88, 166, 255, 0.16); color: var(--blue); }
+
+/* ---------- канбан ---------- */
+.kanban { display: grid; grid-auto-flow: column; grid-auto-columns: min(78vw, 300px); gap: 10px; overflow-x: auto; padding-bottom: 6px; }
+.column { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; min-height: 120px; }
+.column.dragover { border-color: var(--accent); background: rgba(240,185,11,0.05); }
+.column h3 { display: flex; justify-content: space-between; align-items: center; margin: 0; padding: 9px 11px; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); border-bottom: 1px solid var(--border); }
+.column .body { padding: 8px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.card { background: var(--bg3); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; cursor: grab; }
+.card:active { cursor: grabbing; }
+.card.done { opacity: 0.55; }
+.card.done .ctitle { text-decoration: line-through; }
+.ctitle { font-size: 13.5px; font-weight: 600; margin-bottom: 5px; }
+.card .meta { display: flex; gap: 5px; flex-wrap: wrap; }
+.card .note { font-size: 12px; color: var(--muted); margin-top: 5px; }
+.tag { font-size: 10.5px; background: var(--bg); border: 1px solid var(--border); border-radius: 9px; padding: 1px 7px; color: var(--muted); }
+.tag.deadline { color: var(--blue); border-color: rgba(88,166,255,0.4); }
+.tag.overdue { color: var(--red); border-color: rgba(248,81,73,0.5); }
+
+/* ---------- сеть ---------- */
+.net-group { margin-bottom: 16px; }
+.net-group h3 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 0 0 8px; border-bottom: 1px solid var(--border); padding-bottom: 5px; }
+.net-item { display: grid; grid-template-columns: 1fr; gap: 2px; padding: 7px 0; border-bottom: 1px dashed var(--border); }
+@media (min-width: 700px) { .net-item { grid-template-columns: 260px 1fr; gap: 12px; align-items: baseline; } }
+.net-label { font-size: 13px; }
+.net-addr { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: var(--blue); text-decoration: none; word-break: break-all; }
+.net-addr:hover { text-decoration: underline; }
+.net-addr.plain { color: var(--muted); }
+
+/* ---------- журнал ---------- */
+.journal-item { border-bottom: 1px solid var(--border); padding: 9px 0; }
+.journal-item:last-child { border-bottom: none; }
+.jdate { font-size: 12.5px; color: var(--muted); margin-bottom: 3px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.jtext { font-size: 14px; }
+
+/* ---------- письма ---------- */
+.letter {
+  white-space: pre-wrap; word-break: break-word;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12.5px; line-height: 1.6;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 12px; margin: 0; max-height: 420px; overflow: auto;
+}
+
+/* ---------- формы ---------- */
+.addrow { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.addrow input[type="text"] { flex: 2 1 200px; }
+.addrow input[type="date"] { flex: 0 0 auto; }
+.addrow select { flex: 0 0 auto; }
+.datarow { display: flex; gap: 8px; flex-wrap: wrap; }
+.sendrow { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.sendrow .send { background: var(--green); }
+.reply-form { border: 1px dashed var(--border); border-radius: 8px; padding: 10px; margin-bottom: 12px; }
+.reply-form .addrow { margin-top: 8px; }
+.reply-form .addrow:first-child { margin-top: 0; }
+input[type="file"] { flex: 2 1 200px; padding: 7px 10px; min-height: 40px; }
+input, select, textarea {
+  background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 7px;
+  padding: 9px 10px; font-size: 14px; font-family: inherit;
+  min-height: 40px;
+}
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
+}
+select.status { min-height: 34px; padding: 5px 8px; font-size: 13px; }
+.btn {
+  background: var(--accent); color: #141414; border: none; border-radius: 7px;
+  font-size: 13.5px; font-weight: 700; padding: 9px 14px; cursor: pointer;
+  font-family: inherit; min-height: 40px;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+.btn:hover { opacity: 0.9; }
+.btn:active { transform: scale(0.97); }
+.btn.ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+.btn.ghost:hover { color: var(--text); border-color: var(--text); }
+.btn.small { min-height: 28px; padding: 3px 9px; font-size: 11.5px; font-weight: 600; }
+.btn.danger { background: transparent; color: var(--red); border: 1px solid rgba(248,81,73,0.5); }
+
+/* ---------- модалка ---------- */
+.modal-back {
+  display: none; position: fixed; inset: 0; z-index: 50;
+  background: rgba(0,0,0,0.6); padding: 16px; overflow-y: auto;
+}
+.modal-back.open { display: block; }
+.modal {
+  background: var(--bg2); border: 1px solid var(--border); border-radius: 12px;
+  max-width: 480px; margin: 4vh auto 40px; padding: 18px;
+}
+.modal h3 { margin: 0 0 12px; font-size: 16px; }
+.modal label { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 10px; }
+.modal label input, .modal label select, .modal label textarea { display: block; width: 100%; margin-top: 4px; color: var(--text); }
+.modal label.check { display: flex; align-items: center; gap: 8px; color: var(--text); }
+.modal label.check input { width: 18px; height: 18px; min-height: 0; accent-color: var(--accent); }
+.modal-actions { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+
+/* ---------- toast ---------- */
+#toast {
+  display: none; position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
+  background: var(--accent); color: #141414; font-weight: 700; font-size: 13.5px;
+  padding: 10px 18px; border-radius: 20px; z-index: 100;
+  box-shadow: 0 4px 18px rgba(0,0,0,0.5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="logo"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIj4KICA8cmVjdCB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgcng9Ijk2IiBmaWxsPSIjMGQxMTE3Ii8+CiAgPHBhdGggZD0iTTI1NiA5NmwtMTE4IDk2aDQ0djE0OGgtNTJ2MzZoMjUydi0zNmgtNTJWMTkyaDQ0bC0xMTgtOTZ6IiBmaWxsPSJub25lIiBzdHJva2U9IiNmMGI5MGIiIHN0cm9rZS13aWR0aD0iMjQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KICA8cGF0aCBkPSJNMjI2IDE5Mmg2MHYxNDhoLTYweiIgZmlsbD0iI2YwYjkwYiIvPgogIDxwYXRoIGQ9Ik0xMzggNDI4aDIzNiIgc3Ryb2tlPSIjZjBiOTBiIiBzdHJva2Utd2lkdGg9IjI0IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KPC9zdmc+Cg==" alt=""> <span>Case HQ · Kerimov v. Bybit <em class="ver">v2.3</em></span></div>
+  <nav class="tabs" id="tabs">
+    <button data-view="dashboard" class="active">Дашборд</button>
+    <button data-view="pipeline">Пайплайн</button>
+    <button data-view="checklist">Чек-лист</button>
+    <button data-view="exhibits">Экспонаты</button>
+    <button data-view="timeline">Таймлайн</button>
+    <button data-view="network">Сеть</button>
+    <button data-view="journal">Журнал</button>
+    <button data-view="docs">Документы</button>
+    <button data-view="replies">Ответы</button>
+    <button data-view="data">Данные</button>
+  </nav>
+</header>
+
+<main>
+
+<!-- ДАШБОРД -->
+<section class="view active" id="view-dashboard">
+  <div class="kpis">
+    <div class="kpi"><div class="label">Корзина A (ядро иска)</div><div class="value accent">≈ $186k+</div></div>
+    <div class="kpi"><div class="label">Потолок settlement</div><div class="value">$200–260k</div></div>
+    <div class="kpi"><div class="label">Экспонатов готово</div><div class="value" id="kpi-ev">—</div></div>
+    <div class="kpi"><div class="label">Чек-лист</div><div class="value" id="kpi-tasks">—</div></div>
+  </div>
+  <div class="panel highlight">
+    <h2>Следующие действия</h2>
+    <ol class="next">
+      <li><strong>Письмо 1 — Preservation</strong> (v224 + экспонаты A–G) → support@bybit.com, копия complaints@bybit.ae. Сохранить скрин отправки и номер тикета.</li>
+      <li><strong>Письмо 2 — Freeze</strong> (v24 + A–G) → Binance Law Enforcement портал, копии inforequests@tether.to, customer-support@circle.com, complaints@bybit.ae.</li>
+      <li>После отправки — <strong>VARA</strong> (форма vara.ae) в любой момент; LBA — через юриста после ответа или по истечении срока.</li>
+    </ol>
+  </div>
+  <div class="grid2">
+    <div class="panel">
+      <h2>Реестр убытков (корзина A)</h2>
+      <table id="tbl-losses"><thead><tr><th>Дата</th><th>Актив</th><th class="num">Сумма</th></tr></thead><tbody></tbody></table>
+      <p class="total">Итого BSC: <strong>170,080.045 USDT</strong> · EOS: <strong>14,243.7947</strong> · Трассировочный: <strong>1,950 USDT</strong></p>
+    </div>
+    <div class="panel">
+      <h2>Тикеты Bybit</h2>
+      <table id="tbl-tickets"><thead><tr><th>№</th><th>Дата</th><th>Суть</th></tr></thead><tbody></tbody></table>
+    </div>
+  </div>
+  <div class="panel">
+    <h2>Рычаги давления</h2>
+    <ul class="levers">
+      <li>EOS-ветка: несанкционированный вывод через hot wallet Bybit <code>eosdididada3</code> при письменно зафиксированных активных security-функциях (тикет #16414508).</li>
+      <li>Два KYC-якоря: получатель Giveaway «AndreY» и мемо <code>500091339</code> (чужой аккаунт Bybit в цепочке EOS).</li>
+      <li>Сеть отмывания ≥ $36.3M проходит через hot wallet Bybit; жива на 01.12.2026.</li>
+      <li>VARA-лицензия Bybit (Дубай) — регуляторный рычаг.</li>
+      <li>Профинансированный SIAC-клейм через фандера (Deminor, Omni Bridgeway, Burford).</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ПАЙПЛАЙН -->
+<section class="view" id="view-pipeline">
+  <div class="panel">
+    <div class="panel-head"><h2>Канбан дела</h2><button class="btn" id="btn-add-card">+ Карточка</button></div>
+    <div class="kanban" id="kanban"></div>
+    <p class="muted">Перенос карточки — drag &amp; drop (на ПК) или двойной клик для редактирования.</p>
+  </div>
+</section>
+
+<!-- ЧЕК-ЛИСТ -->
+<section class="view" id="view-checklist">
+  <div class="panel">
+    <div class="panel-head"><h2>Открытые задачи</h2><span class="muted" id="checklist-count"></span></div>
+    <ul class="checklist" id="checklist"></ul>
+    <div class="addrow">
+      <input type="text" id="new-task" placeholder="Новая задача…">
+      <select id="new-sev"><option value="crit">критично</option><option value="high" selected>важно</option><option value="norm">обычно</option></select>
+      <button class="btn" id="btn-add-task">Добавить</button>
+    </div>
+  </div>
+</section>
+
+<!-- ЭКСПОНАТЫ -->
+<section class="view" id="view-exhibits">
+  <div class="panel">
+    <h2>Формальные экспонаты v2.3 (A–G)</h2>
+    <p class="muted">Приложения к письмам и документам. Файлы: /mnt/agents/output/ · Статусы обновляются вручную.</p>
+    <table id="tbl-exhibits"><thead><tr><th>№</th><th>Название</th><th>Файл</th><th>Статус</th></tr></thead><tbody></tbody></table>
+  </div>
+  <div class="panel">
+    <h2>Архив форензики</h2>
+    <p>Рабочие находки forensic_findings_01–25 (.md) — первичная база экспонатов: EOS-форензика (#23–24), тикеты и фейк «mempool» (#25), TRON-сеть, BSC-кластер. Отправляются только формальные PDF A–G.</p>
+  </div>
+</section>
+
+<!-- ТАЙМЛАЙН -->
+<section class="view" id="view-timeline">
+  <div class="panel">
+    <h2>Хронология дела</h2>
+    <table id="tbl-timeline"><thead><tr><th>Дата</th><th>Событие</th><th>Референс</th></tr></thead><tbody></tbody></table>
+  </div>
+</section>
+
+<!-- СЕТЬ -->
+<section class="view" id="view-network">
+  <div class="panel">
+    <h2>Адреса и эксплореры</h2>
+    <div id="network-groups"></div>
+  </div>
+</section>
+
+<!-- ЖУРНАЛ -->
+<section class="view" id="view-journal">
+  <div class="panel">
+    <h2>Журнал дела</h2>
+    <div class="addrow">
+      <input type="date" id="journal-date">
+      <input type="text" id="journal-text" placeholder="Запись: что сделано / ответ Bybit / новые факты…" style="flex:2">
+      <button class="btn" id="btn-journal-add">Записать</button>
+    </div>
+    <div id="journal-list"></div>
+  </div>
+</section>
+
+<!-- ДОКУМЕНТЫ -->
+<section class="view" id="view-docs">
+  <div class="panel">
+    <h2>Реестр документов</h2>
+    <table id="tbl-docs"><thead><tr><th>Док</th><th>Файл</th><th>Куда</th><th>Статус</th></tr></thead><tbody></tbody></table>
+    <p class="muted">Архив (НЕ отправлять): v2.2 и старее — DOC1/DOC2/DOC3/DOC4 v22, v221, v222, старые инструкции, старые PDF экспонатов.</p>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><h2>Письмо 1 — Preservation Request</h2><button class="btn" id="btn-copy-1">Копировать</button></div>
+    <div class="sendrow">
+      <button class="btn send" id="btn-send-gmail-1">Открыть в Gmail</button>
+      <button class="btn ghost" id="btn-send-mail-1">Почтовый клиент</button>
+    </div>
+    <p class="muted small">Получатель и текст подставятся автоматически. Вложения прикрепить вручную: <code>02_Preservation_Request_Bybit_Kerimov_v224.pdf</code> (подписан, дата 3.12.2026) + ENCLOSURE_A…G (7 PDF) из /mnt/agents/output/.</p>
+    <pre class="letter" id="letter-1"></pre>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><h2>Письмо 2 — Urgent Freeze Request</h2><button class="btn" id="btn-copy-2">Копировать</button></div>
+    <div class="sendrow">
+      <button class="btn send" id="btn-send-gmail-2">Открыть в Gmail</button>
+      <button class="btn ghost" id="btn-send-mail-2">Почтовый клиент</button>
+    </div>
+    <p class="muted small">Вложения прикрепить вручную: <code>01_URGENT_Freeze_Request_BSC_TRON_Kerimov_v24.pdf</code> (подписан, дата 3.12.2026) + ENCLOSURE_A…G (7 PDF). Binance — отдельно через портал Law Enforcement.</p>
+    <pre class="letter" id="letter-2"></pre>
+  </div>
+</section>
+
+<!-- ОТВЕТЫ -->
+<section class="view" id="view-replies">
+  <div class="panel">
+    <h2>Входящие ответы и доказательства</h2>
+    <p class="muted">Загрузите сюда ответы Bybit, Tether, Circle, Binance, VARA, письма .eml, скриншоты. Файлы хранятся локально на устройстве (IndexedDB) и доступны офлайн. Рекомендуется: после загрузки — «Экспорт JSON» в разделе «Данные» (метаданные) + сохранить копию файлов в облаке.</p>
+    <div class="reply-form">
+      <div class="addrow">
+        <input type="date" id="r-date">
+        <select id="r-from">
+          <option>Bybit</option><option>Tether</option><option>Circle</option>
+          <option>Binance</option><option>VARA</option><option>Юрист</option>
+          <option>Фандер</option><option>Другое</option>
+        </select>
+      </div>
+      <div class="addrow">
+        <input type="text" id="r-note" placeholder="Примечание: тикет №, суть ответа…" style="flex:2">
+      </div>
+      <div class="addrow">
+        <input type="file" id="r-file" multiple>
+        <button class="btn" id="btn-reply-add">Сохранить</button>
+      </div>
+    </div>
+    <div id="reply-list"></div>
+  </div>
+</section>
+
+<!-- ДАННЫЕ -->
+<section class="view" id="view-data">
+  <div class="panel">
+    <h2>Бэкап и синхронизация</h2>
+    <p class="muted">Все изменения хранятся локально (localStorage, офлайн-first). Перед сменой устройства — экспортируйте JSON и импортируйте на новом.</p>
+    <div class="datarow">
+      <button class="btn" id="btn-export">Экспорт JSON</button>
+      <button class="btn" id="btn-import">Импорт JSON</button>
+      <button class="btn danger" id="btn-reset">Сброс к v2.3</button>
+      <input type="file" id="file-import" accept=".json" hidden>
+    </div>
+    <p class="muted" id="storage-info"></p>
+  </div>
+</section>
+
+</main>
+
+<div id="toast"></div>
+
+<!-- Модалка карточки -->
+<div class="modal-back" id="modal-back">
+  <div class="modal">
+    <h3 id="modal-title">Карточка</h3>
+    <label>Заголовок<input type="text" id="m-title"></label>
+    <label>Этап<select id="m-stage"></select></label>
+    <label>Ответственный<input type="text" id="m-owner"></label>
+    <label>Дедлайн<input type="date" id="m-deadline"></label>
+    <label>Заметка<textarea id="m-note" rows="3"></textarea></label>
+    <label class="check"><input type="checkbox" id="m-done"> Выполнено</label>
+    <div class="modal-actions">
+      <button class="btn danger" id="m-delete">Удалить</button>
+      <span style="flex:1"></span>
+      <button class="btn ghost" id="m-cancel">Отмена</button>
+      <button class="btn" id="m-save">Сохранить</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* Case HQ v2.3 — Kerimov v. Bybit. Сид-данные дела. Редактируются через UI, хранятся в localStorage. */
+window.CASE_SEED = {
+  meta: {
+    caseName: 'Kerimov v. Bybit',
+    uid: '393378347',
+    email: 'alikerimov65@gmail.com',
+    version: '2.3.2 (3 декабря 2026)'
+  },
+
+  stages: [
+    'Сбор доказательств',
+    'Preservation',
+    'Freeze',
+    'LBA',
+    'VARA',
+    'Фандинг',
+    'Арбитраж SIAC'
+  ],
+
+  cards: [
+    { id: 'c1', stage: 'Сбор доказательств', title: 'Пакет v2.3 собран: DOC1–DOC4 + экспонаты A–G (формальные PDF)', deadline: '2026-12-02', owner: 'Команда', note: 'Ревизия завершена, старые версии — в архив.', done: true },
+    { id: 'c2', stage: 'Сбор доказательств', title: 'Скрин покупки EOS 02.04.2025 (Order History, спот, оплата USDT)', deadline: '', owner: 'Я', note: 'Добор для EOS-ветки, не блокирует отправку.', done: false },
+    { id: 'c3', stage: 'Сбор доказательств', title: 'Скрин EOS-депозитного адреса с видимым мемо 500236543', deadline: '', owner: 'Я', note: 'Контрольный экспонат: подтверждает клиентский мемо.', done: false },
+    { id: 'c4', stage: 'Сбор доказательств', title: 'Gmail: поиск подтверждения вывода 02.04.2025 (after:2025/04/01 before:2025/04/03)', deadline: '', owner: 'Я', note: '', done: false },
+    { id: 'c5', stage: 'Сбор доказательств', title: 'ERC-20 Token Transfers кошелька Ali — экспорт', deadline: '', owner: 'Я', note: '', done: false },
+    { id: 'c6', stage: 'Сбор доказательств', title: 'Подписание деклараций (0x9E4B37f1 + «не делился доступами»)', deadline: '', owner: 'Я', note: '', done: false },
+    { id: 'c7', stage: 'Сбор доказательств', title: 'Идентификация 0xc1d13492 / creator 0xa91ea6e5', deadline: '', owner: 'Команда', note: '', done: false },
+    { id: 'c8', stage: 'Сбор доказательств', title: 'Юрлицо-ответчик + версия ToS на даты транзакций [проверить]', deadline: '', owner: 'Команда', note: '', done: false },
+    { id: 'c9', stage: 'Preservation', title: 'Отправить Письмо 1: Preservation v224 + A–G', deadline: '', owner: 'Я', note: 'Файл подписан, дата 3.12.2026. support@bybit.com + complaints@bybit.ae. Скрин отправки + номер тикета — в журнал.', done: false },
+    { id: 'c10', stage: 'Preservation', title: 'Контроль: письменное подтверждение litigation hold (14 дней)', deadline: '', owner: 'Я', note: 'При неответе — фиксация spoliation для VARA/SIAC.', done: false },
+    { id: 'c11', stage: 'Freeze', title: 'Отправить Письмо 2: Freeze v24 + A–G', deadline: '', owner: 'Я', note: 'Файл подписан, дата 3.12.2026. Binance Law Enforcement портал; копии Tether, Circle, complaints@bybit.ae.', done: false },
+    { id: 'c12', stage: 'VARA', title: 'Жалоба VARA (веб-форма vara.ae) — после отправки Preservation', deadline: '', owner: 'Команда', note: 'DOC4 v23 готов: withdrawal-security + AML + complaints-handling.', done: false },
+    { id: 'c13', stage: 'LBA', title: 'Назначить юриста → сервис LBA (DOC3 v23), дедлайн 14 дней', deadline: '', owner: 'Команда', note: 'Через complaints@bybit.ae + premium@bybit.com.', done: false },
+    { id: 'c14', stage: 'Фандинг', title: 'Персонализировать DOC5 (4 пункта) → заявка фандерам', deadline: '', owner: 'Команда', note: 'Deminor, Omni Bridgeway, Burford. Био, финансовые рамки, английский, уже сделанные шаги.', done: false },
+    { id: 'c15', stage: 'Арбитраж SIAC', title: 'Решение о SIAC-клейме после оценок юриста/фандера', deadline: '', owner: 'Команда', note: '', done: false }
+  ],
+
+  checklist: [
+    { id: 't1', sev: 'crit', done: false, text: 'Письмо 1 — Preservation (v223 + A–G) → support@bybit.com, копия complaints@bybit.ae; сохранить скрин и номер тикета' },
+    { id: 't2', sev: 'crit', done: false, text: 'Письмо 2 — Freeze (v23 + A–G) → Binance портал + Tether + Circle + complaints@bybit.ae' },
+    { id: 't3', sev: 'high', done: false, text: 'Скрин покупки EOS 02.04.2025 (Order History: спот, оплата USDT)' },
+    { id: 't4', sev: 'high', done: false, text: 'Скрин EOS-депозитного адреса с видимым мемо 500236543' },
+    { id: 't5', sev: 'high', done: false, text: '4 пункта для персонализации DOC5 (био, финансовые рамки, английский, уже сделанные шаги)' },
+    { id: 't6', sev: 'high', done: false, text: 'Gmail-поиск подтверждения вывода 02.04.2025 (after:2025/04/01 before:2025/04/03)' },
+    { id: 't7', sev: 'norm', done: false, text: 'ERC-20 Token Transfers кошелька Ali — экспорт' },
+    { id: 't8', sev: 'norm', done: false, text: 'Ротация засвеченного BscScan API-ключа (секреты не записывать в память!)' },
+    { id: 't9', sev: 'norm', done: false, text: 'Подписание деклараций (0x9E4B37f1 + «не делился доступами»)' },
+    { id: 't10', sev: 'norm', done: false, text: 'Идентификация 0xc1d13492 / creator 0xa91ea6e5' },
+    { id: 't11', sev: 'norm', done: false, text: 'Юрлицо-ответчик + версия ToS на даты транзакций [проверить]' },
+    { id: 't12', sev: 'norm', done: false, text: 'Жалоба VARA (форма vara.ae) — после Preservation' }
+  ],
+
+  exhibits: [
+    { id: 'exA', letter: 'A', title: 'Giveaways 1,950 USDT и KYC-получатель AndreY', file: 'ENCLOSURE_A_Giveaway_AndreY.pdf', status: 'готов' },
+    { id: 'exB', letter: 'B', title: 'Кража 14,243.7947 EOS (02.04.2025) — полная форензика', file: 'ENCLOSURE_B_EOS_Theft.pdf', status: 'готов' },
+    { id: 'exC', letter: 'C', title: 'Сводная хронология notice 12.03.2025–31.07.2026', file: 'ENCLOSURE_C_Notice_Chronology.pdf', status: 'готов' },
+    { id: 'exD', letter: 'D', title: 'Муль-конвейер TJaaeAVdkx ($1.83M)', file: 'ENCLOSURE_D_Mule_Conveyor.pdf', status: 'готов' },
+    { id: 'exE', letter: 'E', title: 'Хаб №1 TY8WZEyq ($10.47M)', file: 'ENCLOSURE_E_Hub1_10M.pdf', status: 'готов' },
+    { id: 'exF', letter: 'F', title: '«Кошелёк комиссий» TV2dQQrj — замыкание контура', file: 'ENCLOSURE_F_Phishing_Wallet.pdf', status: 'готов' },
+    { id: 'exG', letter: 'G', title: 'Хаб №2 THP4fKJu ($28.67M), сеть ≥$36.3M', file: 'ENCLOSURE_G_Hub2_Network.pdf', status: 'готов' }
+  ],
+
+  docs: [
+    { id: 'd1', doc: 'DOC1', file: '01_URGENT_Freeze_Request_BSC_TRON_Kerimov_v24.docx / .pdf', to: 'Binance LE-портал + Tether/Circle/Bybit', status: 'не отправлен' },
+    { id: 'd2', doc: 'DOC2', file: '02_Preservation_Request_Bybit_Kerimov_v224.docx / .pdf', to: 'support@bybit.com + complaints@bybit.ae', status: 'не отправлен' },
+    { id: 'd3', doc: 'DOC3', file: '03_Letter_Before_Action_Bybit_Kerimov_v23.docx', to: 'через юриста, complaints@bybit.ae + premium@bybit.com', status: 'не отправлен' },
+    { id: 'd4', doc: 'DOC4', file: '04_VARA_Complaint_Dubai_Kerimov_v24.docx / .pdf', to: 'форма vara.ae/en/register-a-complaint', status: 'не отправлен' },
+    { id: 'd5', doc: 'DOC5', file: '05_Outreach_Counsel_Funder_Kerimov.docx', to: 'фандеры после персонализации', status: 'не отправлен' }
+  ],
+
+  losses: [
+    { date: '2025-01-28', asset: 'USDT (BSC)', amount: '242,744' },
+    { date: '2025-03-11', asset: 'USDT (BSC)', amount: '75,002' },
+    { date: '2025-03-13', asset: 'USDT (BSC)', amount: '74,353' },
+    { date: '2025-03-24', asset: 'USDT (BSC)', amount: '20,001' },
+    { date: '2025-08-26', asset: 'USDT (BSC)', amount: '481,301' },
+    { date: '2025-04-02', asset: 'EOS (вывод с hot wallet Bybit)', amount: '14,243.7947' },
+    { date: '2025-11-21', asset: 'USDT (трассировочный Giveaway)', amount: '1,950' }
+  ],
+
+  tickets: [
+    { n: '#16255009', date: '2025-03', note: 'Первичный фрод-репорт' },
+    { n: '#16414508', date: '2025-04-15', note: 'Анкета: «Не получал. Все функции безопасности активированы»' },
+    { n: '#16418481', date: '2025-04', note: 'Фрод-репорт' },
+    { n: '#17193665', date: '2025-04-25–27', note: 'Вопрос о bybitdeposit' },
+    { n: '#18813311', date: '2025', note: 'Фрод-репорт' },
+    { n: '#22629724', date: '2026', note: 'Фрод-репорт' },
+    { n: '#22910859', date: '2025-12-07', note: 'Определение Bybit по сети (фиксация)' },
+    { n: '#23296491', date: '2026', note: 'Фрод-репорт' },
+    { n: '#24478642', date: '2026-07', note: 'Фрод-репорт (граница окна хронологии C)' }
+  ],
+
+  timeline: [
+    { date: '2025-01-28', event: 'Несанкционированный вывод 242,744 USDT (BSC)', ref: '0x308f…2768' },
+    { date: '2025-03-11', event: 'Вывод 75,002 USDT', ref: '0x6616…5831' },
+    { date: '2025-03-12', event: 'Первое notice Bybit (начало окна хронологии C)', ref: 'Exhibit C' },
+    { date: '2025-03-13', event: 'Вывод 74,353 USDT; старт скам-рассылки «IDO Haven1»', ref: '0x92d3…ba9f' },
+    { date: '2025-03-24', event: 'Вывод 20,001 USDT; фейк «AML CHECK» с требованием депозита 253,862', ref: '0x512a…d1de' },
+    { date: '2025-04-02 15:15:49 UTC', event: 'Создан EOS-аккаунт nordalikerim (creator: accountspapa, под ником Ali)', ref: 'eos.hyperion' },
+    { date: '2025-04-02 15:26:54 UTC', event: 'Вывод 14,243.7947 EOS с hot wallet Bybit eosdididada3, мемо 500236543 = клиентский референс Ali', ref: 'Exhibit B' },
+    { date: '2025-04-02 15:31:13 UTC', event: '−40 EOS → magicmagicrk', ref: 'on-chain' },
+    { date: '2025-04-02 15:31:51 UTC', event: '−14,203 EOS → bybitdeposit, мемо 500091339 (чужой аккаунт Bybit)', ref: 'txid 2e59c31c…2713c' },
+    { date: '2025-04-02 17:15:44 UTC', event: 'Фейк «Notification of funds withdrawal from mempool» от support@info-bybit.com (Return-Path flexi-mailer.org) — усыпляющее письмо через 1ч49м после кражи', ref: 'Exhibit C · .eml' },
+    { date: '2025-04-15', event: 'Тикет #16414508: анкета Bybit — «Не получал. Все функции безопасности активированы»', ref: 'тикет' },
+    { date: '2025-04-25–27', event: 'Тикет #17193665: вопрос о bybitdeposit', ref: 'тикет' },
+    { date: '2025-08-26', event: 'Вывод 481,301 USDT (после закрытия Web3-продуктов Bybit)', ref: '0x7474…d76' },
+    { date: '2025-11-20', event: 'AndreY: выводы 4,161.8555 и 1,949 USDT → TJaaeAVdkx (муль-конвейер)', ref: 'Exhibit A/D' },
+    { date: '2025-11-21', event: 'Трассировочный Giveaway 1,950 USDT; KYC-получатель «AndreY»', ref: 'Exhibit A' },
+    { date: '2025-12-07', event: 'Определение Bybit по тикету #22910859', ref: 'тикет' },
+    { date: '2026-07-31', event: 'Граница окна сводной хронологии notice (Exhibit C)', ref: 'Exhibit C' },
+    { date: '2026-11-12', event: 'Hot wallet Bybit TU4vEruv финансировал сеть: 20,618.00 USDT', ref: 'on-chain' },
+    { date: '2026-12-01', event: 'Хаб №2 THP4fKJu жив; агрегат сети ≥$36,341,223', ref: 'Exhibit G' },
+    { date: '2026-12-02', event: 'Ревизия v2.3: пакет пересобран, экспонаты A–G формализованы', ref: 'пакет' }
+  ],
+
+  network: [
+    { group: 'BSC (Binance Smart Chain)', items: [
+      { label: 'Кошелёк жертвы (Ali)', addr: '0x9c9074ac717530f4ef61a686e9e04fc8bd2ad8a4', link: 'https://bscscan.com/address/0x9c9074ac717530f4ef61a686e9e04fc8bd2ad8a4' },
+      { label: 'Дрейнер (allowance-drainer)', addr: '0xcbc0acad2f0974d2b1d76d77ebccea61df7f041f', link: 'https://bscscan.com/address/0xcbc0acad2f0974d2b1d76d77ebccea61df7f041f' },
+      { label: 'Казна оператора (≈$1.57M)', addr: '0xe80f36c7', link: 'https://bscscan.com/address/0xe80f36c7' },
+      { label: 'Freeze Addendum: 0xc662b7dc / 0xb1828c7a', addr: 'см. DOC1 Schedule B', link: '' },
+      { label: 'Открытая идентификация: 0xc1d13492 (creator 0xa91ea6e5)', addr: 'поиск в BscScan', link: '' }
+    ]},
+    { group: 'TRON (TRC-20)', items: [
+      { label: 'Муль-конвейер ($1.83M, 821 tx)', addr: 'TJaaeAVdkxZHEpY2FfewoqLoQiXESvNELR', link: 'https://tronscan.org/#/address/TJaaeAVdkxZHEpY2FfewoqLoQiXESvNELR' },
+      { label: 'Хаб №1 ($10.47M)', addr: 'TY8WZEyqDD7HVwgJnNbaET4PmUFXFo6dPx', link: 'https://tronscan.org/#/address/TY8WZEyqDD7HVwgJnNbaET4PmUFXFo6dPx' },
+      { label: 'Хаб №2 ($28.67M, ЖИВ 01.12.2026)', addr: 'THP4fKJu9CJgHkeo3m7hEDv6HckDx3gh1b', link: 'https://tronscan.org/#/address/THP4fKJu9CJgHkeo3m7hEDv6HckDx3gh1b' },
+      { label: '«Кошелёк комиссий» (узел фишинга)', addr: 'TV2dQQrjQtyetdyYBGTTznMG8xmLGMLuGX', link: 'https://tronscan.org/#/address/TV2dQQrjQtyetdyYBGTTznMG8xmLGMLuGX' },
+      { label: 'Bridgers (кросс-чейн агрегатор, $2.95M)', addr: 'TPwezUWpEGmFBENNWJHwXHRG1D2NCEEt5s', link: 'https://tronscan.org/#/address/TPwezUWpEGmFBENNWJHwXHRG1D2NCEEt5s' },
+      { label: 'Hot wallet Bybit (финансировал сеть)', addr: 'TU4vEruvZwLLkSfV9bNw12EJTPvNr7Pvaa', link: 'https://tronscan.org/#/address/TU4vEruvZwLLkSfV9bNw12EJTPvNr7Pvaa' }
+    ]},
+    { group: 'EOS', items: [
+      { label: 'Аккаунт nordalikerim (созд. 02.04.2025, под ником Ali)', addr: 'nordalikerim', link: 'https://bloks.io/account/nordalikerim' },
+      { label: 'Hot wallet Bybit (источник вывода)', addr: 'eosdididada3', link: 'https://bloks.io/account/eosdididada3' },
+      { label: 'bybitdeposit (мемо 500091339 = чужой UID)', addr: 'bybitdeposit', link: 'https://bloks.io/account/bybitdeposit' },
+      { label: 'Промежуточный: magicmagicrk (−40 EOS)', addr: 'magicmagicrk', link: 'https://bloks.io/account/magicmagicrk' }
+    ]}
+  ],
+
+  journal: [
+    { date: '2026-12-02', text: 'Ревизия v2.3: 7 формальных экспонатов A–G (без рабочих пометок), DOC1 v23 (+TRON Addendum, EOS п.8), DOC2 v223 (8 пунктов, +тикеты #16414508/#17193665), DOC3 v23 (EOS §2.3 полностью), DOC4 v23 (memo 500091339 + AndreY). Идентифицирован EOS-memo Ali 500236543.' },
+    { date: '2026-12-01', text: 'Подтверждён hot wallet Bybit eosdididada3 (49/51 входов от bybitdeposit; исходы на Upbit/Binance/Indodax). Трёхногая схема кражи EOS восстановлена полностью.' },
+    { date: '2026-11', text: 'Обнаружены апрельские тикеты 2025: #16414508 (15.04, анкета безопасности) и #17193665 (25–27.04, bybitdeposit). Bybit знала о проблеме с 15.04.2025.' },
+    { date: '2026-11', text: 'Фейк «Notification of funds withdrawal from mempool» (02.04.2025 17:15:44 UTC, support@info-bybit.com, Return-Path webmaster@flexi-mailer.org) — усыпляющее письмо с real-time данными жертвы.' }
+  ],
+
+  letters: {
+    letter1: `ПИСЬМО 1 — PRESERVATION REQUEST
+Кому: support@bybit.com
+Копия: complaints@bybit.ae
+Тема: PRESERVATION REQUEST — Aligushad Kerimov, UID 393378347 — Litigation Hold Notice
+
+Dear Sir or Madam,
+
+I am writing in connection with my long-standing fraud reports concerning my Bybit account (UID 393378347; tickets #16255009, #16414508, #16418481, #18813311, #22629724, #22910859, #23296491, #24478642, spanning March 2025 – July 2026).
+
+This is a formal request for preservation of evidence pursuant to your data retention and AML obligations. Please preserve and retain, and confirm preservation of, the records specified in the attached Preservation Request (02_Preservation_Request_Bybit_Kerimov_v224.docx), including in particular:
+
+1. Full transaction logs and withdrawal records for Bybit account "AndreY" (KYC-verified recipient of my 1,950 USDT Giveaway on 21 November 2025), including the withdrawals of 4,161.8555 USDT and 1,949 USDT on 20 November 2025 to TRC-20 address TJaaeAVdkxZHEpY2FfewoqLoQiXESvNELR;
+2. Records identifying beneficial owners of the TRC-20 addresses listed in the Request;
+3. All internal risk/AML alerts, reviews and decisions concerning those addresses and account "AndreY", including the determination of 7 December 2025 (ticket #22910859);
+4. Records of transfers from Bybit Tron hot wallet TU4vEruvZwLLkSfV9bNw12EJTPvNr7Pvaa to the listed addresses;
+5. Giveaways product logs (creation, claim, KYC, device/IP) for the Giveaway of 21 November 2025;
+6. All records concerning the unauthorized withdrawal of 14,243.7947 EOS on 2 April 2025 from your hot wallet eosdididada3 (memo 500236543), including session, IP, 2FA and email verification records for the withdrawal session.
+
+The forensic basis for each item is set out in the enclosed findings (Enclosures A–G). The laundering network described therein remained operational as of 1 December 2026; I trust you will treat this request with the corresponding urgency.
+
+Please confirm in writing within 14 days that the requested materials have been preserved. This request is made in contemplation of proceedings; deletion or alteration of the referenced records after receipt of this notice may result in adverse inference and sanctions for spoliation of evidence.
+
+Yours faithfully,
+Aligushad Kerimov
+Bybit UID: 393378347
+Email: alikerimov65@gmail.com
+
+Вложения: 02_Preservation_Request_Bybit_Kerimov_v224.docx (или .pdf — с подписью и датой) + ENCLOSURE_A…G (7 PDF)`,
+
+    letter2: `ПИСЬМО 2 — URGENT FREEZE REQUEST
+Кому: inforequests@tether.to
+Копия: customer-support@circle.com, complaints@bybit.ae
+Тема: URGENT — Freeze/Trace Request — Stolen USDT (TRC-20 & BSC) — organized laundering network ACTIVE as of 01.12.2026
+
+Dear Sir or Madam,
+
+I am a victim of an organized cryptocurrency theft perpetrated through an allowance-drainer scheme and subsequent professional laundering network. I respectfully request an urgent freeze of, and tracing assistance in respect of, the stolen USDT described in the attached URGENT Freeze Request (01_URGENT_Freeze_Request_BSC_TRON_Kerimov_v24.docx), specifically:
+
+- Schedule B (BSC / ERC-20 addresses), including the drainer contract 0xcbc0acad2f0974d2b1d76d77ebccea61df7f041f and the payout treasury 0xe80f36c7…4620 (≈$1.57M);
+- Schedule C (TRC-20 addresses), including hubs TY8WZEyqDD7HVwgJnNbaET4PmUFXFo6dPx ($10.47M documented turnover) and THP4fKJu9CJgHkeo3m7hEDv6HckDx3gh1b ($28.67M documented turnover, still active as of 1 December 2026).
+
+Grounds for urgency: the network remains active; Bybit's own Tron hot wallet (TU4vEruvZwLLkSfV9bNw12EJTPvNr7Pvaa) funded network addresses as recently as November 2026 (e.g. 20,618.00 USDT on 12 Nov 2026). Any delay facilitates further dissipation of criminal proceeds.
+
+The forensic basis, transaction hashes and full address schedules are set out in the attached document and Enclosures A–G. I have simultaneously submitted the freeze request to Binance through its official support portal, and copies are provided to Circle and to Bybit's complaints channel.
+
+I am available to provide any additional information, including signed statements and raw blockchain exports.
+
+Yours faithfully,
+Aligushad Kerimov
+Bybit UID: 393378347
+Email: alikerimov65@gmail.com
+
+Вложения: 01_URGENT_Freeze_Request_BSC_TRON_Kerimov_v24.docx (или .pdf — с подписью и датой) + ENCLOSURE_A…G (7 PDF)`
+  }
+};
+
+</script>
+<script>
+/* Case HQ v2.3 — логика приложения. Состояние в localStorage, офлайн-first. */
+(function () {
+  'use strict';
+  const LS_KEY = 'bybitCase.v2';
+
+  /* ---------- состояние ---------- */
+  function seedState() {
+    const s = JSON.parse(JSON.stringify(window.CASE_SEED));
+    return s;
+  }
+  function load() { try { return JSON.parse(localStorage.getItem(LS_KEY)); } catch (e) { return null; } }
+  function save() { localStorage.setItem(LS_KEY, JSON.stringify(state)); }
+  let state = load();
+  if (!state || !state.meta || state.meta.version !== window.CASE_SEED.meta.version) { state = seedState(); save(); }
+
+  /* ---------- утилиты ---------- */
+  const $ = (sel) => document.querySelector(sel);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const uid = () => 'id' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  function toast(msg) {
+    const t = $('#toast'); t.textContent = msg; t.style.display = 'block';
+    clearTimeout(t._h); t._h = setTimeout(() => { t.style.display = 'none'; }, 2200);
+  }
+  function todayStr() { return new Date().toISOString().slice(0, 10); }
+  function isOverdue(d) { return d && d < todayStr(); }
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => toast('Скопировано в буфер'), () => fallbackCopy(text));
+    } else { fallbackCopy(text); }
+  }
+  function fallbackCopy(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); toast('Скопировано в буфер'); }
+    catch (e) { toast('Ошибка копирования'); }
+    document.body.removeChild(ta);
+  }
+
+  /* ---------- роутер ---------- */
+  const tabs = document.querySelectorAll('#tabs button');
+  tabs.forEach((b) => b.addEventListener('click', () => {
+    tabs.forEach((x) => x.classList.remove('active')); b.classList.add('active');
+    document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
+    $('#view-' + b.dataset.view).classList.add('active');
+    window.scrollTo(0, 0);
+  }));
+
+  /* ---------- дашборд ---------- */
+  function renderDashboard() {
+    const doneTasks = state.checklist.filter((t) => t.done).length;
+    $('#kpi-tasks').textContent = doneTasks + ' / ' + state.checklist.length;
+    const evDone = state.exhibits.filter((e) => e.status === 'готов').length;
+    $('#kpi-ev').textContent = evDone + ' / ' + state.exhibits.length;
+
+    $('#tbl-losses tbody').innerHTML = state.losses
+      .map((l) => `<tr><td>${esc(l.date)}</td><td>${esc(l.asset)}</td><td class="num">${esc(l.amount)}</td></tr>`).join('');
+    $('#tbl-tickets tbody').innerHTML = state.tickets
+      .map((t) => `<tr><td>${esc(t.n)}</td><td>${esc(t.date)}</td><td>${esc(t.note)}</td></tr>`).join('');
+  }
+
+  /* ---------- пайплайн ---------- */
+  function renderKanban() {
+    const kb = $('#kanban');
+    kb.innerHTML = state.stages.map((st) => {
+      const cards = state.cards.filter((c) => c.stage === st);
+      return `<div class="column" data-stage="${esc(st)}">
+        <h3><span>${esc(st)}</span><span class="tag">${cards.length}</span></h3>
+        <div class="body">${cards.map(cardHTML).join('')}</div>
+      </div>`;
+    }).join('');
+
+    kb.querySelectorAll('.card').forEach((el) => {
+      el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', el.dataset.id); });
+      el.addEventListener('dblclick', () => openModal(el.dataset.id));
+    });
+    kb.querySelectorAll('.column').forEach((col) => {
+      col.addEventListener('dragover', (e) => { e.preventDefault(); col.classList.add('dragover'); });
+      col.addEventListener('dragleave', () => col.classList.remove('dragover'));
+      col.addEventListener('drop', (e) => {
+        e.preventDefault(); col.classList.remove('dragover');
+        const id = e.dataTransfer.getData('text/plain');
+        const card = state.cards.find((c) => c.id === id);
+        if (card && card.stage !== col.dataset.stage) { card.stage = col.dataset.stage; save(); renderKanban(); toast('Перенесено: ' + col.dataset.stage); }
+      });
+    });
+  }
+  function cardHTML(c) {
+    const dl = c.deadline ? `<span class="tag ${isOverdue(c.deadline) && !c.done ? 'overdue' : 'deadline'}">${isOverdue(c.deadline) && !c.done ? 'просрочен: ' : 'до '}${esc(c.deadline)}</span>` : '';
+    return `<div class="card ${c.done ? 'done' : ''}" draggable="true" data-id="${c.id}">
+      <div class="ctitle">${esc(c.title)}</div>
+      <div class="meta"><span class="tag">${esc(c.owner || '—')}</span>${dl}</div>
+      ${c.note ? `<div class="note">${esc(c.note)}</div>` : ''}
+    </div>`;
+  }
+
+  let editingId = null;
+  function openModal(id) {
+    editingId = id || null;
+    const c = id ? state.cards.find((x) => x.id === id) : { stage: state.stages[0], title: '', owner: 'Я', deadline: '', note: '', done: false };
+    $('#modal-title').textContent = id ? 'Редактировать карточку' : 'Новая карточка';
+    $('#m-title').value = c.title; $('#m-owner').value = c.owner || '';
+    $('#m-deadline').value = c.deadline || ''; $('#m-note').value = c.note || '';
+    $('#m-done').checked = !!c.done; $('#m-delete').style.display = id ? '' : 'none';
+    const sel = $('#m-stage'); sel.innerHTML = state.stages.map((s) => `<option ${s === c.stage ? 'selected' : ''}>${esc(s)}</option>`).join('');
+    $('#modal-back').classList.add('open');
+    setTimeout(() => $('#m-title').focus(), 50);
+  }
+  $('#btn-add-card').addEventListener('click', () => openModal(null));
+  $('#m-cancel').addEventListener('click', () => $('#modal-back').classList.remove('open'));
+  $('#modal-back').addEventListener('click', (e) => { if (e.target === $('#modal-back')) $('#modal-back').classList.remove('open'); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#modal-back').classList.remove('open'); });
+  $('#m-save').addEventListener('click', () => {
+    const data = { title: $('#m-title').value.trim(), stage: $('#m-stage').value, owner: $('#m-owner').value.trim(), deadline: $('#m-deadline').value, note: $('#m-note').value.trim(), done: $('#m-done').checked };
+    if (!data.title) { toast('Заголовок обязателен'); return; }
+    if (editingId) { Object.assign(state.cards.find((x) => x.id === editingId), data); }
+    else { state.cards.push(Object.assign({ id: uid() }, data)); }
+    save(); $('#modal-back').classList.remove('open'); renderKanban(); toast('Сохранено');
+  });
+  $('#m-delete').addEventListener('click', () => {
+    if (!editingId) return;
+    state.cards = state.cards.filter((x) => x.id !== editingId);
+    save(); $('#modal-back').classList.remove('open'); renderKanban(); toast('Карточка удалена');
+  });
+
+  /* ---------- чек-лист ---------- */
+  function renderChecklist() {
+    const sevName = { crit: 'КРИТ', high: 'ВАЖНО', norm: 'обычно' };
+    $('#checklist').innerHTML = state.checklist.map((t) => `
+      <li class="${t.done ? 'done' : ''}">
+        <input type="checkbox" data-id="${t.id}" ${t.done ? 'checked' : ''}>
+        <span class="t">${esc(t.text)}</span>
+        <span class="sev ${t.sev}">${sevName[t.sev]}</span>
+      </li>`).join('');
+    $('#checklist-count').textContent = state.checklist.filter((t) => t.done).length + ' из ' + state.checklist.length;
+    $('#checklist').querySelectorAll('input').forEach((cb) => cb.addEventListener('change', () => {
+      state.checklist.find((t) => t.id === cb.dataset.id).done = cb.checked;
+      save(); renderChecklist(); renderDashboard();
+    }));
+  }
+  $('#btn-add-task').addEventListener('click', () => {
+    const text = $('#new-task').value.trim();
+    if (!text) { toast('Задача пуста'); return; }
+    state.checklist.push({ id: uid(), sev: $('#new-sev').value, done: false, text });
+    save(); $('#new-task').value = ''; renderChecklist(); renderDashboard(); toast('Задача добавлена');
+  });
+  $('#new-task').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-add-task').click(); });
+
+  /* ---------- экспонаты ---------- */
+  function renderExhibits() {
+    $('#tbl-exhibits tbody').innerHTML = state.exhibits.map((e) => `
+      <tr><td class="letter">${esc(e.letter)}</td><td>${esc(e.title)}<div class="muted small">${esc(e.file)}</div></td>
+      <td><select class="status" data-id="${e.id}">
+        ${['готов', 'в работе', 'нет'].map((s) => `<option ${s === e.status ? 'selected' : ''}>${s}</option>`).join('')}
+      </select></td></tr>`).join('');
+    $('#tbl-exhibits').querySelectorAll('select').forEach((sel) => sel.addEventListener('change', () => {
+      state.exhibits.find((e) => e.id === sel.dataset.id).status = sel.value;
+      save(); renderDashboard(); toast('Статус обновлён');
+    }));
+  }
+
+  /* ---------- документы ---------- */
+  function renderDocs() {
+    $('#tbl-docs tbody').innerHTML = state.docs.map((d) => `
+      <tr><td>${esc(d.doc)}</td><td class="small">${esc(d.file)}</td><td class="small">${esc(d.to)}</td>
+      <td><select class="status" data-id="${d.id}">
+        ${['не отправлен', 'отправлен', 'ответ получен', 'в работе'].map((s) => `<option ${s === d.status ? 'selected' : ''}>${s}</option>`).join('')}
+      </select></td></tr>`).join('');
+    $('#tbl-docs').querySelectorAll('select').forEach((sel) => sel.addEventListener('change', () => {
+      state.docs.find((d) => d.id === sel.dataset.id).status = sel.value;
+      save(); toast('Статус: ' + sel.value);
+    }));
+  }
+  $('#letter-1').textContent = state.letters.letter1;
+  $('#letter-2').textContent = state.letters.letter2;
+  $('#btn-copy-1').addEventListener('click', () => copyText(state.letters.letter1));
+  $('#btn-copy-2').addEventListener('click', () => copyText(state.letters.letter2));
+
+  /* отправка через почтовый клиент */
+  const SEND = {
+    1: { to: 'support@bybit.com', cc: 'complaints@bybit.ae',
+         subject: 'PRESERVATION REQUEST — Aligushad Kerimov, UID 393378347 — Litigation Hold Notice',
+         get body() { return state.letters.letter1; } },
+    2: { to: 'inforequests@tether.to', cc: 'customer-support@circle.com,complaints@bybit.ae',
+         subject: 'URGENT — Freeze/Trace Request — Stolen USDT (TRC-20 & BSC) — organized laundering network ACTIVE as of 01.12.2026',
+         get body() { return state.letters.letter2; } }
+  };
+  function openGmail(n) {
+    const s = SEND[n];
+    const url = 'https://mail.google.com/mail/?view=cm&fs=1&to=' + encodeURIComponent(s.to)
+      + '&cc=' + encodeURIComponent(s.cc)
+      + '&su=' + encodeURIComponent(s.subject)
+      + '&body=' + encodeURIComponent(s.body);
+    window.open(url, '_blank', 'noopener');
+  }
+  function openMailClient(n) {
+    const s = SEND[n];
+    location.href = 'mailto:' + s.to + '?cc=' + encodeURIComponent(s.cc)
+      + '&subject=' + encodeURIComponent(s.subject)
+      + '&body=' + encodeURIComponent(s.body);
+  }
+  $('#btn-send-gmail-1').addEventListener('click', () => openGmail(1));
+  $('#btn-send-gmail-2').addEventListener('click', () => openGmail(2));
+  $('#btn-send-mail-1').addEventListener('click', () => openMailClient(1));
+  $('#btn-send-mail-2').addEventListener('click', () => openMailClient(2));
+
+  /* ---------- таймлайн ---------- */
+  function renderTimeline() {
+    $('#tbl-timeline tbody').innerHTML = state.timeline
+      .map((t) => `<tr><td class="nowrap">${esc(t.date)}</td><td>${esc(t.event)}</td><td class="ref muted">${esc(t.ref || '')}</td></tr>`).join('');
+  }
+
+  /* ---------- сеть ---------- */
+  function renderNetwork() {
+    $('#network-groups').innerHTML = state.network.map((g) => `
+      <div class="net-group">
+        <h3>${esc(g.group)}</h3>
+        ${g.items.map((it) => `
+          <div class="net-item">
+            <div class="net-label">${esc(it.label)}</div>
+            ${it.link
+              ? `<a class="net-addr" href="${esc(it.link)}" target="_blank" rel="noopener">${esc(it.addr)}</a>`
+              : `<div class="net-addr plain">${esc(it.addr)}</div>`}
+          </div>`).join('')}
+      </div>`).join('');
+  }
+
+  /* ---------- журнал ---------- */
+  function renderJournal() {
+    $('#journal-list').innerHTML = state.journal.slice().reverse().map((j, i) => `
+      <div class="journal-item">
+        <div class="jdate">${esc(j.date)} <button class="btn ghost small" data-idx="${state.journal.length - 1 - i}">Удалить</button></div>
+        <div class="jtext">${esc(j.text)}</div>
+      </div>`).join('');
+    $('#journal-list').querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+      state.journal.splice(Number(b.dataset.idx), 1); save(); renderJournal();
+    }));
+  }
+  $('#journal-date').value = todayStr();
+  $('#btn-journal-add').addEventListener('click', () => {
+    const text = $('#journal-text').value.trim();
+    if (!text) { toast('Запись пуста'); return; }
+    state.journal.push({ date: $('#journal-date').value || todayStr(), text });
+    save(); $('#journal-text').value = ''; renderJournal(); toast('Запись добавлена');
+  });
+  $('#journal-text').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#btn-journal-add').click(); });
+
+  /* ---------- данные ---------- */
+  $('#btn-export').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'kerimov-v-bybit-' + todayStr() + '.json';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(a.href); toast('Экспортировано');
+  });
+  $('#btn-import').addEventListener('click', () => $('#file-import').click());
+  $('#file-import').addEventListener('change', (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const r = new FileReader();
+    r.onload = () => {
+      try {
+        const data = JSON.parse(r.result);
+        if (!data.meta || !Array.isArray(data.cards)) throw new Error('bad file');
+        state = data; save(); renderAll(); toast('Импортировано');
+      } catch (err) { toast('Файл не распознан'); }
+    };
+    r.readAsText(f); e.target.value = '';
+  });
+  $('#btn-reset').addEventListener('click', () => {
+    if (!confirm('Сбросить все изменения к данным v2.3?')) return;
+    state = seedState(); save(); renderAll(); toast('Сброшено к v2.3');
+  });
+  function updateStorageInfo() {
+    try {
+      const bytes = (localStorage.getItem(LS_KEY) || '').length;
+      $('#storage-info').textContent = 'Локальное хранилище: ' + (bytes / 1024).toFixed(1) + ' KB · версия данных: ' + state.meta.version;
+    } catch (e) {}
+  }
+
+  /* ---------- ответы (IndexedDB) ---------- */
+  const IDB = (function () {
+    let dbp = null;
+    function db() {
+      if (!('indexedDB' in window)) return Promise.reject(new Error('no idb'));
+      if (!dbp) dbp = new Promise((res, rej) => {
+        const r = indexedDB.open('casehq', 1);
+        r.onupgradeneeded = () => {
+          if (!r.result.objectStoreNames.contains('replies')) {
+            r.result.createObjectStore('replies', { keyPath: 'id', autoIncrement: true });
+          }
+        };
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      return dbp;
+    }
+    function wrap(req) { return new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); }); }
+    return {
+      all: () => db().then((d) => wrap(d.transaction('replies').objectStore('replies').getAll())),
+      add: (rec) => db().then((d) => wrap(d.transaction('replies', 'readwrite').objectStore('replies').add(rec))),
+      del: (id) => db().then((d) => wrap(d.transaction('replies', 'readwrite').objectStore('replies').delete(id)))
+    };
+  })();
+
+  function fmtSize(b) {
+    if (!b && b !== 0) return '';
+    if (b < 1024) return b + ' B';
+    if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+    return (b / 1048576).toFixed(1) + ' MB';
+  }
+  function renderReplies() {
+    IDB.all().then((rows) => {
+      rows.sort((a, b) => String(b.date).localeCompare(String(a.date)) || b.id - a.id);
+      if (!rows.length) {
+        $('#reply-list').innerHTML = '<p class="muted" style="margin-top:10px">Пока пусто. Загрузите первый ответ — файл или просто заметку.</p>';
+      } else {
+        $('#reply-list').innerHTML = rows.map((r) => {
+          const filePart = r.file
+            ? `<a class="net-addr" data-blob="${r.id}" href="#" download="${esc(r.file.name)}">${esc(r.file.name)}</a> <span class="muted small">${fmtSize(r.file.size)}</span>`
+            : '<span class="muted small">без файла</span>';
+          return `<div class="journal-item">
+            <div class="jdate"><span>${esc(r.date)} · ${esc(r.from)}</span><button class="btn ghost small" data-del="${r.id}">Удалить</button></div>
+            <div class="jtext">${esc(r.note || '')}</div>
+            <div style="margin-top:4px">${filePart}</div>
+          </div>`;
+        }).join('');
+        $('#reply-list').querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => {
+          IDB.del(Number(b.dataset.del)).then(renderReplies).catch(() => toast('Ошибка удаления'));
+        }));
+        $('#reply-list').querySelectorAll('[data-blob]').forEach((a) => a.addEventListener('click', (e) => {
+          e.preventDefault();
+          const id = Number(a.dataset.blob);
+          IDB.all().then((rows2) => {
+            const rec = rows2.find((x) => x.id === id);
+            if (rec && rec.file) {
+              const url = URL.createObjectURL(rec.file);
+              const dl = document.createElement('a');
+              dl.href = url; dl.download = rec.file.name;
+              document.body.appendChild(dl); dl.click(); document.body.removeChild(dl);
+              setTimeout(() => URL.revokeObjectURL(url), 5000);
+            }
+          });
+        }));
+      }
+    }).catch(() => {
+      $('#reply-list').innerHTML = '<p class="muted" style="margin-top:10px">IndexedDB недоступен в этом браузере — сохраняйте ответы в облако.</p>';
+    });
+  }
+  $('#r-date').value = todayStr();
+  $('#btn-reply-add').addEventListener('click', () => {
+    const date = $('#r-date').value || todayStr();
+    const from = $('#r-from').value;
+    const note = $('#r-note').value.trim();
+    const files = Array.from($('#r-file').files || []);
+    if (!files.length && !note) { toast('Добавьте файл или заметку'); return; }
+    const jobs = files.length
+      ? files.map((f) => IDB.add({ date, from, note, file: f, addedAt: new Date().toISOString() }))
+      : [IDB.add({ date, from, note, file: null, addedAt: new Date().toISOString() })];
+    Promise.all(jobs).then(() => {
+      $('#r-note').value = ''; $('#r-file').value = '';
+      renderReplies(); toast('Сохранено: ' + jobs.length + ' записей');
+    }).catch(() => toast('Ошибка сохранения'));
+  });
+
+  /* ---------- общий рендер + SW ---------- */
+  function renderAll() { renderDashboard(); renderKanban(); renderChecklist(); renderExhibits(); renderDocs(); renderTimeline(); renderNetwork(); renderJournal(); renderReplies(); updateStorageInfo(); }
+  renderAll();
+
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+})();
+
+</script>
+</body>
+</html>
