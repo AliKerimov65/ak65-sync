@@ -1,8 +1,8 @@
 {
-  "versionCode": 358,
-  "versionName": "7.13.18",
-  "apkUrl": "https://github.com/AliKerimov65/ak65-sync/releases/download/v358/ak65pkg.apk",
-  "sha256": "ed145f64219d4750cc29b8b7e428bf1937dd92359234c53f93228f52763d5823",
-  "notes": "7.13.18 (vc358): реанимация АЦТА (Этапы 0-3) + Решение 4 аудита (IHG)",
+  "versionCode": 359,
+  "versionName": "7.13.19",
+  "apkUrl": "https://github.com/AliKerimov65/ak65-sync/releases/download/v359/ak65pkg.apk",
+  "sha256": "e44f71b5cdf99d244cc287e489b85f819f38cc31d7c3438c9e0053f636cad66d",
+  "notes": "7.13.19 (vc359): аудит IHG — краевые мейкер-котировки, TTL 15/30 мин, обрезка сетки, STALE-гейт",
   "publishedAt": "2026-12-06"
 }
