@@ -1,8 +1,8 @@
 {
   "versionCode": 359,
   "versionName": "7.13.19",
-  "apkUrl": "https://github.com/AliKerimov65/ak65-sync/releases/download/v359/ak65pkg.apk",
-  "sha256": "e44f71b5cdf99d244cc287e489b85f819f38cc31d7c3438c9e0053f636cad66d",
-  "notes": "7.13.19 (vc359): аудит IHG — краевые мейкер-котировки, TTL 15/30 мин, обрезка сетки, STALE-гейт",
-  "publishedAt": "2026-12-06"
+  "apkUrl": "https://github.com/AliKerimov65/ak65-sync/releases/download/v360/ak65pkg.apk",
+  "sha256": "27240afc4f7c8cf08199f7f32fac565fc11d9edb9e391cfe2e3ae3dfaa56ff3c",
+  "notes": "7.13.20 (vc360): реанимация ALGO в SIM — SIM-капитал 1000, честный ноль гейта, R280 только для LIVE, полный сброс статистики",
+  "publishedAt": "2026-12-07"
 }
