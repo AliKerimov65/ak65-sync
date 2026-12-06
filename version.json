@@ -4,7 +4,6 @@
   "apkUrl": "https://raw.githubusercontent.com/AliKerimov65/ak65-sync/main/ak65pkg.apk",
   "apkSize": 76851981,
   "apkSha256": "ed145f64219d4750cc29b8b7e428bf1937dd92359234c53f93228f52763d5823",
-  "mirrorUrl": "https://filebin.net/ak65-main-vc358-ed14/ak65pkg.apk.bin",
   "releaseUrl": "https://github.com/AliKerimov65/ak65-sync/releases/download/v358/ak65pkg.apk",
   "notes": "7.13.18 (vc358): реанимация АЦТА (Этапы 0-3) + Решение 4 аудита (IHG)"
 }
