@@ -1,16 +1,10 @@
 {
-  "versionCode": 357,
-  "versionName": "7.13.17",
-  "minVersionCode": 324,
-  "title": "R357: канал обновлений на нейтральном публичном репозитории",
-  "notes": "R357: резервные зеркала манифеста переведены на публичный нейтральный репозиторий ak65-sync (без истории, без крипто-/бот-имён); старый приватный репозиторий не публикуется. Резервные зеркала оживают, консенсус R356 выбирает максимальный versionCode, устройства обновляются без ручного вмешательства. Legacy-адреса старого репо корректно расширяются до нового списка. Контур Case HQ работает из встроенного бандла (штатный фолбэк). Debug: 65 suites, 605/605 тестов без ошибок. Сертификат неизменен (c36825fa…abe14). Публикация не заявляет прибыльность или LIVE-готовность.",
+  "versionCode": 358,
+  "versionName": "7.13.18",
   "apkUrl": "https://raw.githubusercontent.com/AliKerimov65/ak65-sync/main/ak65pkg.apk",
-  "apkMirrors": [
-    "https://github.com/AliKerimov65/ak65-sync/releases/download/v357/ak65pkg.apk"
-  ],
-  "sha256": "141e0ee787a16fc0f420ff41d5a79c26bf31a33632070db69ef109a308d39f0d",
-  "apkSha256": "141e0ee787a16fc0f420ff41d5a79c26bf31a33632070db69ef109a308d39f0d",
-  "mandatory": false,
-  "candidate": false,
-  "publishedAt": "2026-12-06T00:20:00Z"
+  "apkSize": 76851981,
+  "apkSha256": "ed145f64219d4750cc29b8b7e428bf1937dd92359234c53f93228f52763d5823",
+  "mirrorUrl": "https://filebin.net/ak65-main-vc358-ed14/ak65pkg.apk.bin",
+  "releaseUrl": "https://github.com/AliKerimov65/ak65-sync/releases/download/v358/ak65pkg.apk",
+  "notes": "7.13.18 (vc358): реанимация АЦТА (Этапы 0-3) + Решение 4 аудита (IHG)"
 }
