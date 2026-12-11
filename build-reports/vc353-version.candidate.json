@@ -1,0 +1,15 @@
+{
+  "versionCode": 353,
+  "versionName": "7.13.13",
+  "minVersionCode": 324,
+  "title": "R353: безопасные обновления и устранение блокировок UI/дискового I/O",
+  "notes": "SHA-256 обязателен, APK и redirects ограничены HTTPS. Нейросостояние и экспорт журналов выполняются вне main thread; модели кэшируются. Ledger/dataset используют flush после каждого события и групповой fsync только для разрешённой телеметрии; ORDER/FILLED/EXIT не откладываются. Replay объединён в один проход, добавлены ограниченные кэши. Закрытие ONNX синхронизировано с inference; IHG обновляет общий стоп-кран независимо от ScannerLoop. Debug и release: по 63 suites и 589/589 тестов без ошибок. R8, ZIP integrity, APK v2 и ONNX JNI проверены. Полный checkpoint и ABI-сплиты не включены. Причина crash на устройстве не подтверждена; требуется установка поверх vc352 и SIM-проверка. Публикация не заявляет прибыльность или LIVE-готовность.",
+  "apkUrl": "https://vomirek.com/cryptobot/cryptobot-7.13.13-vc353.apk",
+  "apkMirrors": [],
+  "sha256": "470486b34e74d57c0d7f3260bd31fe20e84a06458b094b6a351636fd6536b1e4",
+  "apkSha256": "470486b34e74d57c0d7f3260bd31fe20e84a06458b094b6a351636fd6536b1e4",
+  "mandatory": false,
+  "publishedMs": 1794285485333,
+  "publishedAt": "2026-11-10T04:38:05Z",
+  "candidate": true
+}

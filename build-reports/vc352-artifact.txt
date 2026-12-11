@@ -1,0 +1,11 @@
+CryptoBot 7.13.12 (352)
+APK: cryptobot-7.13.12-vc352.apk
+Size: 76737757 bytes
+SHA-256: b33c80f80e68f8f1cb8a2cd5de75767344f1f48485c3bace50cb56c353285b0b
+Certificate SHA-256: c36825fa1ce13c03d119ec5234cb5f051a1d4a83c1c6afcaffc3ac5a706abe14
+APK signature: v2=true
+Badging: versionCode=352, versionName=7.13.12, minSdk=26, targetSdk=34
+ZIP integrity: OK
+ONNX JNI: 12 classes and required fields preserved
+Local copy: byte-identical with app/build/outputs/apk/release/app-release.apk
+AAPT icon warning reproduced; badging returned version fields and known icon reference warning.

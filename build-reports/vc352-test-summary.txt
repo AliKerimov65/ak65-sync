@@ -1,0 +1,5 @@
+testDebugUnitTest: suites=60, tests=590, failures=0, errors=0, skipped=0
+testReleaseUnitTest: suites=60, tests=590, failures=0, errors=0, skipped=0
+testDebugUnitTest campaign: tests=13, failures=0, errors=0, skipped=0
+testReleaseUnitTest campaign: tests=13, failures=0, errors=0, skipped=0
+Heap stress (separate run): 63434 events, test maxHeapSize=64m, time=18.19s, failures=0, errors=0

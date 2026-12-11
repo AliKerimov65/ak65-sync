@@ -1,0 +1,13 @@
+Channel: CryptoBot app updates only
+publishedAt: 2026-11-07T07:18:20Z
+cryptobot-updates commit: 2b5d0613432709a4ea7e5e64226597d8551d1160
+vomirek commit: 984b1d3cb3b002ed9634b240781a59592db410dc
+Primary manifest: HTTP 200, byte-exact
+JSON SHA-256: 1e5a22a2aed27e00ad1933983cfb263f3901ab4c5a45e1efe5b0c1101c2a90f9
+JSON blob SHA: 6bd7a61822b66845ae6c759bed938bb08e114f1e
+Filebin main: 74/74 blocks, byte-exact
+Filebin mirror: 74/74 blocks, byte-exact
+Mirrors expiry: 2026-11-14T07:03:29Z
+Primary APK: HTTP 404, owner upload required to /cryptobot/
+jsDelivr: HTTP 404 after purge
+Raw fallback: timeout, public fallback not confirmed

@@ -1,0 +1,11 @@
+CryptoBot 7.13.13 (353)
+APK: cryptobot-7.13.13-vc353.apk
+Size: 76737753 bytes
+SHA-256: 470486b34e74d57c0d7f3260bd31fe20e84a06458b094b6a351636fd6536b1e4
+Certificate SHA-256: c36825fa1ce13c03d119ec5234cb5f051a1d4a83c1c6afcaffc3ac5a706abe14
+APK signature: v2=true
+Badging: versionCode=353, versionName=7.13.13, minSdk=26, targetSdk=34
+ZIP integrity: OK
+ONNX JNI: 12 classes and required fields preserved
+R8/assembleRelease: BUILD SUCCESSFUL
+AAPT icon warning reproduced; version fields returned and known icon reference warning remains.

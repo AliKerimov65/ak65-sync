@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CryptoBot — Bybit Auto</string>
+    <string name="channel_engine">Торговый движок</string>
+    <string name="channel_signals">Торговые сигналы</string>
+    <string name="notif_engine_running">Движок активен — торговля в фоне</string>
+</resources>

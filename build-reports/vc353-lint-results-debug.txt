@@ -1,0 +1,220 @@
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/MainActivity.kt:94: Warning: Use of REQUEST_IGNORE_BATTERY_OPTIMIZATIONS violates the Play Store Content Policy regarding acceptable use cases, as described in https://developer.android.com/training/monitoring-device-state/doze-standby.html [BatteryLife]
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/Screens.kt:806: Warning: Use of REQUEST_IGNORE_BATTERY_OPTIMIZATIONS violates the Play Store Content Policy regarding acceptable use cases, as described in https://developer.android.com/training/monitoring-device-state/doze-standby.html [BatteryLife]
+                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+   Explanation for issues of type "BatteryLife":
+   This issue flags code that either
+   * negatively affects battery life, or
+   * uses APIs that have recently changed behavior to prevent background tasks
+   from consuming memory and battery excessively.
+
+   Generally, you should be using WorkManager instead.
+
+   For more details on how to update your code, please see
+   https://developer.android.com/topic/performance/background-optimization
+
+
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/SignalMiniChart.kt:39: Warning: Modifier parameter should be the first optional parameter [ModifierParameter from androidx.compose.ui]
+    modifier: Modifier = Modifier,
+    ~~~~~~~~
+
+   Explanation for issues of type "ModifierParameter":
+   The first (or only) Modifier parameter in a Composable function should
+   follow the following rules:
+   - Be named modifier
+   - Have a type of Modifier
+   - Either have no default value, or have a default value of Modifier
+   - If optional, be the first optional parameter in the parameter list
+
+   Vendor: Jetpack Compose
+   Identifier: androidx.compose.ui
+   Feedback: https://issuetracker.google.com/issues/new?component=612128
+
+/tmp/cryptobot-build/app/src/main/AndroidManifest.xml:23: Warning: The attribute android:allowBackup is deprecated from Android 12 and higher and may be removed in future versions. Consider adding the attribute android:dataExtractionRules specifying an @xml resource which configures cloud backups and device transfers on Android 12 and higher. [DataExtractionRules]
+        android:allowBackup="false"
+                             ~~~~~
+
+   Explanation for issues of type "DataExtractionRules":
+   Before Android 12, the attributes android:allowBackup and
+   android:fullBackupContent were used to configure all forms of backup,
+   including cloud backups, device-to-device transfers and adb backup.
+
+   In Android 12 and higher, these attributes have been deprecated and will
+   only apply to cloud backups. You should instead use the attribute
+   android:dataExtractionRules, specifying an @xml resource that configures
+   which files to back up, for cloud backups and for device-to-device
+   transfers, separately. If your minSdkVersion supports older versions,
+   you'll still want to specify an android:fullBackupContent resource if the
+   default behavior is not right for your app.
+
+   https://developer.android.com/about/versions/12/backup-restore#xml-changes
+   https://goo.gle/DataExtractionRules
+
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/service/TradingService.kt:129: Warning: Unnecessary; SDK_INT is always >= 26 [ObsoleteSdkInt]
+                if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
+                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+   Explanation for issues of type "ObsoleteSdkInt":
+   This check flags version checks that are not necessary, because the
+   minSdkVersion (or surrounding known API level) is already at least as high
+   as the version checked for.
+
+   Similarly, it also looks for resources in -vNN folders, such as values-v14
+   where the version qualifier is less than or equal to the minSdkVersion,
+   where the contents should be merged into the best folder.
+
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/engine/ActaBotManager.kt:635: Warning: Do not place Android context classes in static fields (static reference to ActaBotManager which has field context pointing to Context); this is a memory leak [StaticFieldLeak]
+        @Volatile
+        ^
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/engine/IhgBotManager.kt:2461: Warning: Do not place Android context classes in static fields (static reference to IhgBotManager which has field context pointing to Context); this is a memory leak [StaticFieldLeak]
+        @Volatile
+        ^
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/engine/IhgTaskScanner.kt:426: Warning: Do not place Android context classes in static fields (static reference to IhgTaskScanner which has field context pointing to Context); this is a memory leak [StaticFieldLeak]
+        @Volatile private var instance: IhgTaskScanner? = null
+        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/router/MlTrainingLog.kt:8: Warning: Do not place Android context classes in static fields (static reference to MlTrainingLog which has field appCtx pointing to Context); this is a memory leak [StaticFieldLeak]
+/**
+^
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/router/MlTrainingLog.kt:37: Warning: Do not place Android context classes in static fields; this is a memory leak [StaticFieldLeak]
+    @Volatile private var appCtx: Context? = null
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/router/RouterCore.kt:28: Warning: Do not place Android context classes in static fields (static reference to RouterCore which has field appCtx pointing to Context); this is a memory leak [StaticFieldLeak]
+/**
+^
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/router/RouterCore.kt:784: Warning: Do not place Android context classes in static fields; this is a memory leak [StaticFieldLeak]
+    @Volatile private var appCtx: Context? = null
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/engine/TrajectoryLog.kt:7: Warning: Do not place Android context classes in static fields (static reference to TrajectoryLog which has field appCtx pointing to Context); this is a memory leak [StaticFieldLeak]
+/**
+^
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/engine/TrajectoryLog.kt:52: Warning: Do not place Android context classes in static fields; this is a memory leak [StaticFieldLeak]
+    @Volatile private var appCtx: Context? = null
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/updates/UpdateUi.kt:160: Warning: Do not place Android context classes in static fields (static reference to UpdateController which has field context pointing to Context); this is a memory leak [StaticFieldLeak]
+    var controller: UpdateController? = null
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+   Explanation for issues of type "StaticFieldLeak":
+   A static field will leak contexts.
+
+   Non-static inner classes have an implicit reference to their outer class.
+   If that outer class is for example a Fragment or Activity, then this
+   reference means that the long-running handler/loader/task will hold a
+   reference to the activity which prevents it from getting garbage
+   collected.
+
+   Similarly, direct field references to activities and fragments from these
+   longer running instances can cause leaks.
+
+   ViewModel classes should never point to Views or non-application Contexts.
+
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/ActaBrainCard.kt:53: Information: Prefer mutableIntStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var slots by remember { mutableStateOf(prefs.brainSlots.coerceIn(1, 3)) }   // R276: потолок 3
+                            ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/ActaScreen.kt:85: Information: Prefer mutableLongStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var uiPulse by remember { mutableStateOf(0L) }
+                              ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/ActaScreen.kt:376: Information: Prefer mutableIntStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+        mutableStateOf(prefill?.riskPct?.let { rp ->
+        ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/AlgoTradingScreen.kt:199: Information: Prefer mutableFloatStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var intervalMin by remember { mutableStateOf(prefs.scannerAutoScanIntervalMin) }
+                                  ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/AlgoTradingScreen.kt:202: Information: Prefer mutableFloatStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var scanDepthF by remember { mutableStateOf(prefs.scannerScanDepth.toFloat()) }
+                                 ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/AlgoTradingScreen.kt:207: Information: Prefer mutableFloatStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var maxLevF by remember { mutableStateOf(prefs.scannerMaxSignalLeverage.toFloat()) }
+                              ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/AlgoTradingScreen.kt:209: Information: Prefer mutableFloatStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var exposureCap by remember { mutableStateOf(prefs.scannerExposureCapPct.toFloat()) }
+                                  ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/AlgoTradingScreen.kt:951: Information: Prefer mutableFloatStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var slManualPctF by remember(block) { mutableStateOf(prefs.scannerB1SlManualPct.toFloat()) }
+                                          ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/AlgoTradingScreen.kt:962: Information: Prefer mutableFloatStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var b3ExpiryF by remember(block) { mutableStateOf(prefs.scannerB3EntryExpiryMin.toFloat()) }
+                                       ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/AlgoTradingScreen.kt:963: Information: Prefer mutableFloatStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var b3TsMultF by remember(block) { mutableStateOf(prefs.scannerB3TimeStopMult.toFloat()) }
+                                       ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/AlgoTradingScreen.kt:964: Information: Prefer mutableFloatStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var b3TsFlatF by remember(block) { mutableStateOf(prefs.scannerB3TimeStopFlatR.toFloat()) }
+                                       ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/AlgoTradingScreen.kt:965: Information: Prefer mutableIntStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var b3TsExtIdx by remember(block) { mutableStateOf(
+                                        ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/AlgoTradingScreen.kt:1158: Information: Prefer mutableIntStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+        var provInt by remember { mutableStateOf(prefs.b2ProviderIntervalSec) }
+                                  ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/AlgoTradingScreen.kt:1541: Information: Prefer mutableIntStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var tick by remember(block) { mutableStateOf(0) }
+                                  ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/BotsScreen.kt:243: Information: Prefer mutableLongStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var uiTick by remember { mutableStateOf(0L) }
+                             ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/BotsScreen.kt:831: Information: Prefer mutableIntStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var leverage by remember { mutableStateOf(5) }
+                               ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/BotsScreen.kt:832: Information: Prefer mutableIntStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var maxLev by remember { mutableStateOf(25) }
+                             ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/BotsScreen.kt:834: Information: Prefer mutableIntStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var targetActionIdx by remember { mutableStateOf(0) }
+                                      ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/BotsScreen.kt:842: Information: Prefer mutableIntStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var adoptIdx by remember { mutableStateOf(0) } // 0=не выбрано, 1=отказ, 2=адопция
+                               ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/BotsScreen.kt:1978: Information: Prefer mutableIntStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var flipStage by remember { mutableStateOf(0) }
+                                ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/rescue/RescueSection.kt:71: Information: Prefer mutableIntStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+    var flipConfirmStage by remember { mutableStateOf(0) }   // 0 — нет; 1 — первое подтверждено
+                                       ~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/java/com/cryptobot/app/ui/Screens.kt:700: Information: Prefer mutableIntStateOf instead of mutableStateOf [AutoboxingStateCreation from androidx.compose.runtime]
+        var shareSel by remember { mutableStateOf(contourPrefs.actaProfitSharePct) }
+                                   ~~~~~~~~~~~~~~
+
+   Explanation for issues of type "AutoboxingStateCreation":
+   Calling mutableStateOf<T>() when T is either backed by a primitive type on
+   the JVM or is a value class results in a state implementation that requires
+   all state values to be boxed. This usually causes an additional allocation
+   for each state write, and adds some additional work to auto-unbox values
+   when reading the value of the state. Instead, prefer to use a specialized
+   primitive state implementation for Int, Long, Float, and Double when the
+   state does not need to track null values and does not override the default
+   SnapshotMutationPolicy. See mutableIntStateOf(), mutableLongStateOf(),
+   mutableFloatStateOf(), and mutableDoubleStateOf() for more information.
+
+   Vendor: Jetpack Compose
+   Identifier: androidx.compose.runtime
+   Feedback: https://issuetracker.google.com/issues/new?component=612128
+
+/tmp/cryptobot-build/app/src/main/res/values/strings.xml:4: Warning: The resource R.string.channel_engine appears to be unused [UnusedResources]
+    <string name="channel_engine">Торговый движок</string>
+            ~~~~~~~~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/res/values/strings.xml:5: Warning: The resource R.string.channel_signals appears to be unused [UnusedResources]
+    <string name="channel_signals">Торговые сигналы</string>
+            ~~~~~~~~~~~~~~~~~~~~~~
+/tmp/cryptobot-build/app/src/main/res/values/strings.xml:6: Warning: The resource R.string.notif_engine_running appears to be unused [UnusedResources]
+    <string name="notif_engine_running">Движок активен — торговля в фоне</string>
+            ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+   Explanation for issues of type "UnusedResources":
+   Unused resources make applications larger and slow down builds.
+
+
+   The unused resource check can ignore tests. If you want to include
+   resources that are only referenced from tests, consider packaging them in a
+   test source set instead.
+
+   You can include test sources in the unused resource check by setting the
+   system property lint.unused-resources.include-tests =true, and to exclude
+   them (usually for performance reasons), use
+   lint.unused-resources.exclude-tests =true.
+   ,
+
+0 errors, 18 warnings

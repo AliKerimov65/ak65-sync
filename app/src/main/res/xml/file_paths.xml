@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- R159: пути, которые FileProvider может отдавать внешним приложениям -->
+<paths>
+    <cache-path name="journal_exports" path="journal_exports/" />
+    <!-- R209: скачанные обновления (cacheDir/updates/update.apk) -->
+    <cache-path name="updates" path="updates/" />
+</paths>

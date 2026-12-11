@@ -1,0 +1,17 @@
+{
+  "versionCode": 352,
+  "versionName": "7.13.12",
+  "minVersionCode": 324,
+  "title": "R352: дисковая нейропамять и доказательная execution-валидация",
+  "notes": "Устранён корень OOM: полная история ledger/dataset хранится на диске, heap ограничен, дедупликация точная, replay и экспорт потоковые, старые ONNX native-сессии закрываются. Устранена самоблокировка входов: DIRECTION_SHADOW не создаёт fill-меток, NOFILL возможен только после фактического ORDER, поздний FILLED исправляет тот же sample, replay использует canonical featureId. Direction и execution валидируются независимо; legacy VALIDATED не подтверждает execution, SIM работает в ограниченном исследовании, LIVE требует direction+execution validation, ONNX и ручной допуск. Миграция сохраняет исходный dataset и FILLED-lineage, атомарность сторон, S7 и RiskGovernor не ослаблены. Debug и release: по 60 suites и 590/590 тестов без ошибок; campaign 13/13; стресс 63 434 события при heap 64 МБ прошёл; ONNX JNI подтверждён. Подпись c36825fa…abe14 НЕИЗМЕННА. SHA-256 APK b33c80f8…285b0b; оба filebin-зеркала полностью скачаны и побайтово сверены с локальным APK 3/3. Проверка на устройстве, Replay/OOS и 2–4 недели SIM обязательны; прибыльность и LIVE-готовность не заявляются.",
+  "apkUrl": "https://vomirek.com/cryptobot/cryptobot-7.13.12-vc352.apk",
+  "apkMirrors": [
+    "https://filebin.net/cryptobot-main-vc352-b33c/cryptobot-7.13.12-vc352.apk.bin",
+    "https://filebin.net/cryptobot-mirror-vc352-b33c/cryptobot-7.13.12-vc352.apk.bin"
+  ],
+  "sha256": "b33c80f80e68f8f1cb8a2cd5de75767344f1f48485c3bace50cb56c353285b0b",
+  "apkSha256": "b33c80f80e68f8f1cb8a2cd5de75767344f1f48485c3bace50cb56c353285b0b",
+  "mandatory": true,
+  "publishedMs": 1794035900785,
+  "publishedAt": "2026-11-07T07:18:20Z"
+}
