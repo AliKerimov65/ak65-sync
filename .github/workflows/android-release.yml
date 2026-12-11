@@ -1,0 +1,131 @@
+# R404 «CI-РЕЛИЗ»: сборка и публикация APK прямо из GitHub Actions.
+# Локальные гигабайты (sdk/jdk/gradle-home) больше не нужны: раннер сам
+# собирает debug-APK релизным ключом, обновляет version.json, создаёт
+# Release v<versionCode> с ассетом ak65pkg.apk и верифицирует публичный канал.
+name: ak65-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "Заметки релиза (в version.json)"
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
+      - "gradle/**"
+      - ".github/workflows/**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ak65-release
+  cancel-in-progress: false
+
+jobs:
+  build-publish-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Keystore из секрета
+        run: |
+          if [ -z "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "::error::нет секрета ANDROID_KEYSTORE_BASE64 — добавить в Settings → Secrets → Actions"
+            exit 1
+          fi
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release.keystore
+          chmod 600 release.keystore
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Версия из build.gradle.kts
+        id: ver
+        run: |
+          VC=$(grep -m1 'versionCode' app/build.gradle.kts | grep -o '[0-9]\+')
+          VN=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "vc=$VC" >> "$GITHUB_OUTPUT"
+          echo "vn=$VN" >> "$GITHUB_OUTPUT"
+          echo "релиз vc$VC / $VN"
+
+      - name: Сборка debug-APK релизным ключом
+        env:
+          CRYPTOBOT_STORE_PASSWORD: ${{ secrets.CRYPTOBOT_STORE_PASSWORD }}
+          CRYPTOBOT_KEY_PASSWORD: ${{ secrets.CRYPTOBOT_KEY_PASSWORD }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Контроль подписи (канон c36825fa…abe14)
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | tee /tmp/certs.txt
+          grep -qi "c36825fa1ce13c03d119ec5234cb5f051a1d4a83c1c6afcaffc3ac5a706abe14" /tmp/certs.txt \
+            || { echo "::error::подпись НЕ каноническая — публикация запрещена"; exit 1; }
+
+      - name: Манифест version.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VC: ${{ steps.ver.outputs.vc }}
+          VN: ${{ steps.ver.outputs.vn }}
+          NOTES_IN: ${{ inputs.notes }}
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          SHA=$(sha256sum "$APK" | awk '{print $1}')
+          echo "sha=$SHA" >> "$GITHUB_ENV"
+          NOTES="$NOTES_IN"; [ -z "$NOTES" ] && NOTES="${{ github.event.head_commit.message || 'CI build' }}"
+          OLD=$(gh api repos/{owner}/{repo}/contents/version.json --jq .sha 2>/dev/null || true)
+          SHA_ENV="$SHA" VC="$VC" VN="$VN" NOTES="$NOTES" OLD="$OLD" python3 - <<'EOF' > /tmp/put.json
+          import json, base64, os, datetime
+          body = {"message": f"vc{os.environ['VC']} manifest (CI)",
+                  "content": base64.b64encode(json.dumps({
+                      "versionCode": int(os.environ["VC"]),
+                      "versionName": os.environ["VN"],
+                      "apkUrl": f"https://github.com/AliKerimov65/ak65-sync/releases/download/v{os.environ['VC']}/ak65pkg.apk",
+                      "sha256": os.environ["SHA_ENV"],
+                      "notes": os.environ["NOTES"],
+                      "publishedAt": datetime.date.today().isoformat(),
+                  }, ensure_ascii=False).encode()).decode()}
+          if os.environ.get("OLD"): body["sha"] = os.environ["OLD"]
+          print(json.dumps(body))
+          EOF
+          gh api -X PUT repos/{owner}/{repo}/contents/version.json --input /tmp/put.json --jq .content.name
+
+      - name: Release v${{ steps.ver.outputs.vc }} + ассет
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VC: ${{ steps.ver.outputs.vc }}
+          VN: ${{ steps.ver.outputs.vn }}
+        run: |
+          gh release delete "v$VC" -y --cleanup-tag 2>/dev/null || true
+          gh release create "v$VC" --title "v$VC ($VN)" \
+            --notes "vc$VC. sha256 $SHA" \
+            app/build/outputs/apk/debug/app-debug.apk#ak65pkg.apk
+
+      - name: VERIFY_OK публичного канала
+        env:
+          VC: ${{ steps.ver.outputs.vc }}
+        run: |
+          for i in 1 2 3 4; do
+            sleep 45
+            PUB=$(curl -sL "https://github.com/AliKerimov65/ak65-sync/releases/download/v$VC/ak65pkg.apk" | sha256sum | awk '{print $1}')
+            [ "$PUB" = "$SHA" ] && { echo "VERIFY_OK: канал отдаёт APK побайтово"; exit 0; }
+            echo "verify: попытка $i — CDN ещё не отдал канон"
+          done
+          echo "::error::VERIFY_FAIL: канал не отдал канон за 4 попытки"; exit 1
