@@ -93,7 +93,7 @@ jobs:
         run: |
           APK=app/build/outputs/apk/debug/app-debug.apk
           SHA=$(sha256sum "$APK" | awk '{print $1}')
-          echo "sha=$SHA" >> "$GITHUB_ENV"
+          echo "SHA=$SHA" >> "$GITHUB_ENV"
           NOTES="$NOTES_IN"; [ -z "$NOTES" ] && NOTES="${{ github.event.head_commit.message || 'CI build' }}"
           OLD=$(gh api repos/{owner}/{repo}/contents/version.json --jq .sha 2>/dev/null || true)
           SHA_ENV="$SHA" VC="$VC" VN="$VN" NOTES="$NOTES" OLD="$OLD" python3 - <<'EOF' > /tmp/put.json
@@ -118,10 +118,11 @@ jobs:
           VC: ${{ steps.ver.outputs.vc }}
           VN: ${{ steps.ver.outputs.vn }}
         run: |
+          cp app/build/outputs/apk/debug/app-debug.apk /tmp/ak65pkg.apk
           gh release delete "v$VC" -y --cleanup-tag 2>/dev/null || true
           gh release create "v$VC" --title "v$VC ($VN)" \
             --notes "vc$VC. sha256 $SHA" \
-            app/build/outputs/apk/debug/app-debug.apk#ak65pkg.apk
+            /tmp/ak65pkg.apk
 
       - name: VERIFY_OK публичного канала
         env:
