@@ -56,9 +56,10 @@ jobs:
             echo "::error::нет секрета ANDROID_KEYSTORE_BASE64 — добавить в Settings → Secrets → Actions"
             exit 1
           fi
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release.keystore
+          printf '%s' "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release.keystore
           chmod 600 release.keystore
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          # контроль целостности переноса (канонический sha256 файла)
+          echo "82bf1569a8d09d01d85b6c8b88e68fd1ce3f7a496c13b0f68d73b0d695d2249a  release.keystore" | sha256sum -c -
 
       - name: Версия из build.gradle.kts
         id: ver
