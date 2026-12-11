@@ -40,7 +40,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
+      - name: Android SDK (предустановлен на раннере)
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          ls "$ANDROID_HOME/platforms" | sort -V | tail -2
+          [ -d "$ANDROID_HOME/platforms/android-34" ] || yes | sdkmanager "platforms;android-34"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
