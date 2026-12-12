@@ -175,6 +175,9 @@ private fun GcProChart(state: Ihg2State, candlesAll: List<Candle>, tfMin: Int,
         val p = m.split('|')
         if (p.size == 3) p[2].toDoubleOrNull()?.let { if (it > 0) extra += it }
     }
+    // R415: уровни ПЛАНА тоже влияют на Y-диапазон — сетка видна целиком,
+    // даже когда ни одна нога ещё не выставлена («ожидает касания»)
+    state.activeCampaignPlan?.decisions?.forEach { if (it.limitPrice > 0) extra += it.limitPrice }
     val (rMin, rMax) = chartRange(candles, extra.filter { it > 0 })
 
     Canvas(Modifier.fillMaxWidth().height(256.dp)) {
@@ -295,6 +298,27 @@ private fun GcProChart(state: Ihg2State, candlesAll: List<Candle>, tfMin: Int,
         }
         ordL.forEachIndexed { i, o -> orderLine(o, i + 1) }
         ordS.forEachIndexed { i, o -> orderLine(o, i + 1) }
+
+        // ── R415: уровни ПЛАНА, ещё не материализованные в ноги.
+        //    Раньше «план жив · ожидает касания» был слепым пятном: ни линий,
+        //    ни влияния на Y-диапазон. Теперь каждый уровень виден сразу ──
+        val liveDecisionIds = state.legs.filter {
+            it.status == Ihg2LegStatus.PLACED || it.status == Ihg2LegStatus.FILLED
+        }.map { it.decisionId }.toSet()
+        state.activeCampaignPlan?.decisions.orEmpty()
+            .filter { it.limitPrice > 0 && it.decisionId !in liveDecisionIds }
+            .forEachIndexed { i, d ->
+                val col = (if (d.side == IhgLegSide.LONG) GcGreen else GcRed).copy(alpha = 0.5f)
+                val y = priceToY(d.limitPrice, rMin, rMax, priceH).coerceIn(8f, priceH - 8f)
+                drawLine(col, Offset(0f, y), Offset(chartW, y),
+                    strokeWidth = 1.dp.toPx(), pathEffect = dash)
+                drawIntoCanvas { cv ->
+                    val p = textPaint(col, 20f)
+                    val txt = (if (d.side == IhgLegSide.LONG) "L" else "S") +
+                        " план ${i + 1} · " + gcFmtPrice(d.limitPrice)
+                    cv.nativeCanvas.drawText(txt, chartW - p.measureText(txt) - 6f, y + 20f, p)
+                }
+            }
 
         // ── ◆Т — метки закрытых циклов (тейки) из кольца циклов ядра ──
         if (candles.isNotEmpty()) {
