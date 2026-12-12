@@ -489,6 +489,16 @@ object B2Capsule {
         return gross - fees
     }
 
+    /** R407: ручное закрытие позиции из карточки монеты (маркет, taker).
+     *  Возвращает false, если нет живой цены символа. */
+    fun manualClose(p: Prefs, positionId: String): Boolean {
+        val pos = positions.firstOrNull { it.id == positionId } ?: return false
+        val price = LivePriceFeed.priceIfFresh(pos.symbol).takeIf { it > 0 }
+            ?: return false
+        closePosition(p, pos, "РУЧНОЕ", price, System.currentTimeMillis())
+        return true
+    }
+
     // ================= ЖУРНАЛ (своё кольцо) =================
 
     private fun log(kind: String, symbol: String, text: String) {

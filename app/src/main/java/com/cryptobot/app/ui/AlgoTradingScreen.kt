@@ -779,8 +779,30 @@ private fun B2CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
                         Text("живой цены пока нет — появится после прохода датчика",
                             color = AtMuted, style = MaterialTheme.typography.bodySmall)
                     }
-                    Spacer(Modifier.height(6.dp))
                 }
+                // R407: размер/маржа позиции, плановый риск до стопа + ручное закрытие
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val notional = pos.qty * pos.entry
+                    val pctDep = if (deposit > 0) notional / deposit * 100.0 else 0.0
+                    val riskLeft = kotlin.math.abs(pos.entry - pos.sl) * pos.qty
+                    Text("размер/маржа ${fmt2(notional)} USDT (SIM 1×, " +
+                        "${fmt(pctDep, 1)}% депозита) · до стопа −${fmt2(riskLeft)} USDT (план)",
+                        fontFamily = FontFamily.Monospace,
+                        color = AtMuted, style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        val ok = cap.manualClose(prefs, pos.id)
+                        android.widget.Toast.makeText(
+                            com.cryptobot.app.CryptoBotApp.instance,
+                            if (ok) "${pos.symbol}: ручное закрытие отправлено (маркет)"
+                            else "${pos.symbol}: не удалось закрыть — нет живой цены",
+                            android.widget.Toast.LENGTH_SHORT).show()
+                    }) {
+                        Text("✖ Закрыть", color = AtRed,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
             }
         }
     }

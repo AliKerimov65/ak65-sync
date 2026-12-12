@@ -117,6 +117,7 @@ private enum class Tab(val title: String, val icon: androidx.compose.ui.graphics
     ACTA("АЦТА", Icons.Filled.Loop),
     BYBIT("Bybit", Icons.Filled.AccountBalanceWallet),
     CASE("Дело", Icons.Filled.Folder),                     // R354: Case HQ
+    ADVISOR("Советник", Icons.Filled.Lightbulb),           // R407: Advisor Pro (Trend + Pump/Dump)
     SETTINGS("Настройки", Icons.Filled.Settings)
 }
 
@@ -216,6 +217,7 @@ fun Root() {
                     Tab.ACTA -> com.cryptobot.app.ui.ActaScreen()
                 Tab.BYBIT -> com.cryptobot.app.ui.BybitScreen()
                 Tab.CASE -> com.cryptobot.app.casehq.CaseHQScreen()   // R354
+                Tab.ADVISOR -> com.cryptobot.app.ui.AdvisorScreen()   // R407
                 Tab.SETTINGS -> SettingsScreen()
                 }
             }
