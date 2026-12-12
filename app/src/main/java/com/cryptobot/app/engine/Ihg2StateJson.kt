@@ -156,7 +156,7 @@ fun ihg2StateToJson(st: Ihg2State, nowMs: Long = System.currentTimeMillis()): St
     o.put("fbl", st.fossilsBornL); o.put("fbs", st.fossilsBornS)
     o.put("acl", st.amortCountL); o.put("acs", st.amortCountS)
     o.put("aul", fin(st.amortUsdtL)); o.put("aus", fin(st.amortUsdtS))
-    o.put("dea", fin(st.dayEquityAnchor)); o.put("nea", fin(st.netEquityAnchor)); o.put("nep", fin(st.netEquityPeak))
+    o.put("dea", fin(st.dayEquityAnchor)); o.put("dab", fin(st.dayAnchorBase)); o.put("nea", fin(st.netEquityAnchor)); o.put("nep", fin(st.netEquityPeak))
     o.put("inl", st.invalidationLinkL); o.put("ins", st.invalidationLinkS)
     o.put("cll", st.closeLinkL); o.put("cls", st.closeLinkS)
     o.put("cql", fin(st.closeQtyL)); o.put("cqs", fin(st.closeQtyS))
@@ -270,6 +270,7 @@ fun ihg2StateFromJson(json: String): Ihg2State? = runCatching {
         amortCountL = o.optInt("acl", 0), amortCountS = o.optInt("acs", 0),
         amortUsdtL = o.optDouble("aul", 0.0), amortUsdtS = o.optDouble("aus", 0.0),
         dayEquityAnchor = o.optDouble("dea", 0.0),
+        dayAnchorBase = o.optDouble("dab", 0.0),
         netEquityAnchor = o.optDouble("nea", 0.0), netEquityPeak = o.optDouble("nep", 0.0),
         invalidationLinkL = o.optString("inl", ""), invalidationLinkS = o.optString("ins", ""),
         closeLinkL = o.optString("cll", ""), closeLinkS = o.optString("cls", ""),

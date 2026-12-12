@@ -301,6 +301,7 @@ data class Ihg2State(
     val dayDeals: Int = 0,
     val dayWins: Int = 0,
     val dayEquityAnchor: Double = 0.0,   // нетто-эквити на начале UTC-суток
+    val dayAnchorBase: Double = 0.0,     // R414: база эквити, на которой поставлен якорь
     val dayNetPnl: Double = 0.0,         // реализованное + плавающее − издержки за сутки
     val cycles: List<Ihg2CycleRecord> = emptyList(),   // кольцо последних 50
     // ── транзитные метрики тика ──

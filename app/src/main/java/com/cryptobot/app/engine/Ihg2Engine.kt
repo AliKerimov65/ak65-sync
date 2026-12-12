@@ -216,6 +216,7 @@ class Ihg2Engine(
     private var fastCandles = listOf<Candle>()
     private var htfCandles = listOf<Candle>()
     private var dayEquityAnchor = 0.0
+    private var dayAnchorBase = 0.0     // R414: база эквити, на которой поставлен якорь дня
     private var netEquityAnchor = 0.0
     private var netEquityPeak = 0.0
     private var invalidationLinkL = ""
@@ -1296,6 +1297,7 @@ class Ihg2Engine(
         reentryBlockUntilL = s.reentryBlockUntilL; reentryBlockUntilS = s.reentryBlockUntilS
         reentryBlockDirL = s.reentryBlockDirL; reentryBlockDirS = s.reentryBlockDirS
         dayEquityAnchor = s.dayEquityAnchor
+        dayAnchorBase = s.dayAnchorBase
         netEquityAnchor = s.netEquityAnchor; netEquityPeak = s.netEquityPeak
         invalidationLinkL = s.invalidationLinkL; invalidationLinkS = s.invalidationLinkS
         closeLinkL = s.closeLinkL.ifEmpty { s.invalidationLinkL }
@@ -2079,6 +2081,7 @@ class Ihg2Engine(
         if (dayKeyUtc != cur) {
             dayKeyUtc = cur; dayPnl = 0.0; dayDeals = 0; dayWins = 0
             dayEquityAnchor = netEquityNow()
+            dayAnchorBase = equityBaseNow()
         }
     }
 
@@ -2180,11 +2183,15 @@ class Ihg2Engine(
             .sumOf { it.qty * lastPrice * IhgDoctrine.TAKER_FEE }
     }
 
-    private fun netEquityNow(): Double {
-        // R369 П1: ручной SIM-эквити важнее зеркала портфеля Bybit (только paper).
-        val base = if (config.paperMode && config.simEquityOverrideUsdt > 0)
+    /** R414: база эквити дневного якоря — единый источник (R369 П1). */
+    private fun equityBaseNow(): Double =
+        if (config.paperMode && config.simEquityOverrideUsdt > 0)
             config.simEquityOverrideUsdt
         else if (mirrorEquity > 0) mirrorEquity else config.equity0
+
+    private fun netEquityNow(): Double {
+        // R369 П1: ручной SIM-эквити важнее зеркала портфеля Bybit (только paper).
+        val base = equityBaseNow()
         val fl = if (lastPrice > 0) floatSide(IhgLegSide.LONG, lastPrice) else 0.0
         val fs = if (lastPrice > 0) floatSide(IhgLegSide.SHORT, lastPrice) else 0.0
         return base + realizedPnl + fl + fs + cFundingL + cFundingS - estimatedExitCostsNow()
@@ -2203,7 +2210,17 @@ class Ihg2Engine(
         val netEq = netEquityNow()
         if (netEquityAnchor <= 0) netEquityAnchor = netEq
         if (netEq > netEquityPeak) netEquityPeak = netEq
-        if (dayEquityAnchor <= 0) dayEquityAnchor = netEq
+        // R414 «ЯКОРЬ НА СВОЕЙ БАЗЕ»: дневной якорь валиден только при той же
+        // базе эквити. Смена ручного эквити/зеркала или снимок с чужой базой
+        // давали фантомный «дневной лимит потерь» при нулевых ногах
+        // (12.12: 301 пауза/сутки, авто-лечение лишь на UTC-полуночи).
+        val baseNow = equityBaseNow()
+        if (baseNow > 0 && (dayAnchorBase <= 0 ||
+            kotlin.math.abs(baseNow - dayAnchorBase) > 1e-9)) {
+            dayEquityAnchor = netEq
+            dayAnchorBase = baseNow
+        }
+        if (dayEquityAnchor <= 0) { dayEquityAnchor = netEq; dayAnchorBase = baseNow }
         _state.value = Ihg2State(
             id = config.id, running = running, liveMode = config.liveMode,
             legs = legs.map { it.copy() }, equity0 = config.equity0,
@@ -2227,6 +2244,7 @@ class Ihg2Engine(
             cyclesWonL = cyclesWonL, cyclesWonS = cyclesWonS,
             dayKeyUtc = dayKeyUtc, dayPnl = dayPnl, dayDeals = dayDeals, dayWins = dayWins,
             dayEquityAnchor = dayEquityAnchor,
+            dayAnchorBase = dayAnchorBase,
             dayNetPnl = if (dayEquityAnchor > 0) netEq - dayEquityAnchor else 0.0,
             cyclesNetL = cyclesNetL, cyclesNetS = cyclesNetS,
             cycles = cycles.toList(),

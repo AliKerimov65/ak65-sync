@@ -63,9 +63,21 @@ object Ihg2Outcomes {
             return intArrayOf(w, l)
         }
 
+        /** R414 «РАДАР-СОВЕТНИК В ДЕЙСТВИИ» (корневое решение К6 аудита IHG
+         *  07.12): радарные классы MANIP_UP/MANIP_DN — ТОЛЬКО СОВЕТНИК, не гейт.
+         *  Измеренный hit rate 19–38% (журналы 06–12.12) — «вето от
+         *  подбрасывания монетки» (дефект Г2): вето по MANIP_* неделю душило
+         *  ВСЕ входы контура (12.12: 0 ордеров/сутки, обе стороны всех ботов
+         *  заблокированы). Прокси-метрика радара «2 шага за 10 мин» не
+         *  измеряет экономику грид-входа IHG — права блокировать её не имеет.
+         *  Возврат в accept-гейт — только по досье исходов САМИХ входов IHG
+         *  на n ≥ 30. Досье радара продолжает копиться для самоаудита. */
+        private fun advisoryOnly(kind: String) = kind == "MANIP_UP" || kind == "MANIP_DN"
+
         /** Байесовский пропускной: сперва точный бакет (при полной выборке),
          *  иначе агрегат по виду, иначе оптимистичный дефолт (учимся). */
         fun verdict(kind: String, spike: Boolean, vwapDeep: Boolean): Boolean {
+            if (advisoryOnly(kind)) return true
             val exact = buckets[keyOf(kind, spike, vwapDeep)]
             if (exact != null && exact[0] + exact[1] >= MIN_SAMPLES)
                 return hit(exact[0], exact[1]) >= MIN_HIT_RATE
@@ -142,11 +154,29 @@ object Ihg2Outcomes {
             allowedCache[key] = now
         }
 
-        /** Список классов под вето (для самоаудита). */
+        /** Список классов под вето (для самоаудита). R414: радарные MANIP_*
+         *  сюда не входят — они советник (см. advisoryClasses). */
         fun blockedClasses(): List<String> {
             val out = mutableListOf<String>()
             buckets.forEach { (k, v) ->
-                if (v[0] + v[1] >= MIN_SAMPLES && hit(v[0], v[1]) < MIN_HIT_RATE) {
+                val kind = k.substringBefore('|')
+                if (!advisoryOnly(kind) && v[0] + v[1] >= MIN_SAMPLES &&
+                    hit(v[0], v[1]) < MIN_HIT_RATE) {
+                    val parts = k.split('|')
+                    out += "${classRu(parts[0], parts[1] == "1", parts[2] == "1")} (${v[0]}/${v[0] + v[1]})"
+                }
+            }
+            return out
+        }
+
+        /** R414: радарные классы со слабой статистикой — показ в самоаудите
+         *  как СОВЕТ (входы не блокируют). */
+        fun advisoryClasses(): List<String> {
+            val out = mutableListOf<String>()
+            buckets.forEach { (k, v) ->
+                val kind = k.substringBefore('|')
+                if (advisoryOnly(kind) && v[0] + v[1] >= MIN_SAMPLES &&
+                    hit(v[0], v[1]) < MIN_HIT_RATE) {
                     val parts = k.split('|')
                     out += "${classRu(parts[0], parts[1] == "1", parts[2] == "1")} (${v[0]}/${v[0] + v[1]})"
                 }
@@ -165,10 +195,13 @@ object Ihg2Outcomes {
                 .mapNotNull { k -> hint(k).takeIf { it.isNotEmpty() }?.let { "${kindRu(k)} $it" } }
                 .joinToString(" · ")
             val blocked = blockedClasses()
+            val advisory = advisoryClasses()
             return "📊 $symbol: самоаудит исходов — ${w + l} сигналов (✓$w/✗$l$pct)" +
                 (if (perKind.isNotEmpty()) " · $perKind" else "") +
                 " · в работе ${pending.size}" +
-                if (blocked.isNotEmpty()) " · ВЕТО: ${blocked.joinToString(", ")}" else ""
+                (if (blocked.isNotEmpty()) " · ВЕТО: ${blocked.joinToString(", ")}" else "") +
+                (if (advisory.isNotEmpty())
+                    " · советник мимо гейта (R414): ${advisory.joinToString(", ")}" else "")
         }
 
         // ── персист ──
