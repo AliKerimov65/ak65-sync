@@ -6,6 +6,7 @@ import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.data.Ticker
+import com.cryptobot.app.engine.DirectionEngine
 import com.cryptobot.app.engine.WalletMirror
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -245,6 +246,17 @@ object B2Capsule {
             scanned++
             val candles = klinesOf(api, t.symbol, now) ?: continue
             val plan = kernelDecide(t, candles, btc24hPct, now) ?: continue
+            // R413 «ДИВИЗОР НАПРАВЛЕНИЯ»: вход только по согласию 1H/4H EMA20
+            if (p.directionFilterEnabled) {
+                val dir = DirectionEngine.direction(api, t.symbol, now)
+                if (!DirectionEngine.allow(dir, plan.longSide)) {
+                    log("ПРОПУСК", t.symbol,
+                        "${if (plan.longSide) "ЛОНГ" else "ШОРТ"}-фейд запрещён " +
+                            "надстройкой направления (R413): " +
+                            DirectionEngine.dirText(dir))
+                    continue
+                }
+            }
             openPosition(p, plan, now)
             born++
         }

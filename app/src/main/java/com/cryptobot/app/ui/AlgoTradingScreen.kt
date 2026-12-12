@@ -508,6 +508,9 @@ private fun B1CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
     }
 
+    // R413: тумблер надстройки направления (общий для Б1–Б4)
+    DirectionFilterCard(prefs, tick)
+
     // R389 «НАСТРОЙКИ Б1»: карточка настроек капсулы (шаблон — карточки Б2/Б4)
     AccordionCardBlock("⚙️ Настройки капсулы",
         expandedInit = false, persistKey = "b1_set") {
@@ -672,6 +675,9 @@ private fun B2CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             color = if (enabled) AtGreen else AtMuted,
             fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
     }
+
+    // R413: тумблер надстройки направления (общий для Б1–Б4)
+    DirectionFilterCard(prefs, tick)
 
     AccordionCardBlock("⚙️ Настройки капсулы",
         expandedInit = false, persistKey = "b2_set") {
@@ -872,6 +878,9 @@ private fun B3CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             "(сетапы R1/R2 упразднены R398).",
             color = AtMuted, style = MaterialTheme.typography.bodySmall)
     }
+
+    // R413: тумблер надстройки направления (общий для Б1–Б4)
+    DirectionFilterCard(prefs, tick)
 
     AccordionCardBlock("⚙️ Настройки капсулы",
         expandedInit = false, persistKey = "b3_set") {
@@ -1110,6 +1119,9 @@ private fun B4CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             "по ячейкам «группа × сторона».",
             color = AtMuted, style = MaterialTheme.typography.bodySmall)
     }
+
+    // R413: тумблер надстройки направления (общий для Б1–Б4)
+    DirectionFilterCard(prefs, tick)
 
     AccordionCardBlock("⚙️ Настройки капсулы",
         expandedInit = false, persistKey = "b4_set") {
@@ -1365,6 +1377,42 @@ private fun B4CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
     coinCard?.let { CoinCardDialog(it) { coinCard = null } }
 }
 
+
+/**
+ * R413 «ДИВИЗОР НАПРАВЛЕНИЯ»: тумблер надстройки 1H/4H EMA20 — общая
+ * карточка во всех капсульных вкладках (Б1–Б4). Рубильник единый
+ * (Prefs.directionFilterEnabled), статус — кэш DirectionEngine.
+ */
+@Composable
+private fun DirectionFilterCard(prefs: com.cryptobot.app.data.Prefs, tick: Int) {
+    var enabled by remember { mutableStateOf(prefs.directionFilterEnabled) }
+    val status = remember(tick, enabled) {
+        com.cryptobot.app.engine.DirectionEngine.statusLine(
+            System.currentTimeMillis())
+    }
+    AccordionCardBlock("🧭 Надстройка направления 1H/4H EMA20 (R413)",
+        expandedInit = false, persistKey = "dir_filter") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Вход капсулы — только в сторону согласия старших ТФ: " +
+                    "закрытые бары 1H и 4H выше своих EMA20 → ЛОНГ, ниже → ШОРТ, " +
+                    "разнобой → стоп обеим сторонам. Замер R412 (39 символов): " +
+                    "WR ~60%, гросс +22.9 бпс (ноябрь) / +32.1 бпс (декабрь, OOS) — " +
+                    "первый подтверждённый эдж проекта. Нет данных → гейт " +
+                    "прозрачен (fail-open), капсула торгует как раньше.",
+                    color = AtMuted, style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(enabled, {
+                enabled = it; prefs.directionFilterEnabled = it
+            })
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(if (enabled) "РУБИЛЬНИК: ВКЛ — $status"
+            else "РУБИЛЬНИК: ВЫКЛ — капсулы торгуют без гейта направления",
+            color = if (enabled) AtGreen else AtMuted,
+            fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+    }
+}
 
 // ---------------------------------------------------------------------------
 // R388 «КАРТОЧКА МОНЕТЫ»: профессиональная карточка открытой позиции капсулы —

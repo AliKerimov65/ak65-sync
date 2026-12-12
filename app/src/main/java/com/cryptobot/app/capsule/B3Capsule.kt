@@ -6,6 +6,7 @@ import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.data.Ticker
+import com.cryptobot.app.engine.DirectionEngine
 import com.cryptobot.app.engine.WalletMirror
 import com.cryptobot.app.scanner.ScannerTfStats
 import com.cryptobot.app.scanner.SweepDetector
@@ -302,6 +303,17 @@ object B3Capsule {
             bump(2)   // R400: свип с подтверждённым возвратом найден
             val plan = kernelSweepBuild(t, sweep, cTf, atrTf, atr1h, tfMin, btc24hPct,
                 emissions, now, confKind) ?: continue
+            // R413 «ДИВИЗОР НАПРАВЛЕНИЯ»: вход только по согласию 1H/4H EMA20
+            if (p.directionFilterEnabled) {
+                val dir = DirectionEngine.direction(api, t.symbol, now)
+                if (!DirectionEngine.allow(dir, plan.longSide)) {
+                    log("ПРОПУСК", t.symbol,
+                        "R3 ${if (plan.longSide) "ЛОНГ" else "ШОРТ"} запрещён " +
+                            "надстройкой направления (R413): " +
+                            DirectionEngine.dirText(dir))
+                    continue
+                }
+            }
             if (openPosition(p, plan, now)) {
                 emissions["${plan.setup.name}|${t.symbol}"] = now
                 registerSignalStat(p, tfMin)

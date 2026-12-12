@@ -4,6 +4,7 @@ import android.content.Context
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.engine.DirectionEngine
 import com.cryptobot.app.engine.WalletMirror
 import com.cryptobot.app.router.RiskSizer
 import com.cryptobot.app.scanner.LevelArming
@@ -480,6 +481,28 @@ object B4Capsule {
         if (sw.group == "SWING" && isLong) {
             log("ПРОПУСК", sw.symbol, "SWING|L отключён (R403: ячейка WR 16%)")
             return
+        }
+        // R413 «ДИВИЗОР НАПРАВЛЕНИЯ»: вход только по согласию 1H/4H EMA20.
+        // Тик-путь неблокирующий: читаем кэш; промах → fail-open + фоновая
+        // догрузка (следующие события символа уже идут через гейт)
+        if (p.directionFilterEnabled) {
+            val dir = DirectionEngine.cachedDir(sw.symbol, now)
+            if (dir == null) {
+                val sym = sw.symbol
+                scope.launch {
+                    runCatching {
+                        DirectionEngine.refresh(
+                            BybitApi("", "", p.environment), sym,
+                            System.currentTimeMillis())
+                    }
+                }
+            } else if (!DirectionEngine.allow(dir, isLong)) {
+                log("ПРОПУСК", sw.symbol,
+                    "${sw.group}|${if (isLong) "L" else "S"} запрещён " +
+                        "надстройкой направления (R413): " +
+                        DirectionEngine.dirText(dir))
+                return
+            }
         }
         // R403 «АНТИНОЖ»: карантин символа после серии провалов модели
         val blockedUntil = knifeBlockedUntil(p, sw.symbol)

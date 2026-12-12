@@ -5,6 +5,7 @@ import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.data.Ticker
+import com.cryptobot.app.engine.DirectionEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -157,6 +158,18 @@ object B1Capsule {
             scanned++
             val candles = klinesOf(api, t.symbol, now) ?: continue
             val plan = kernelDecide(t, candles, now) ?: continue
+            // R413 «ДИВИЗОР НАПРАВЛЕНИЯ»: вход только по согласию 1H/4H EMA20
+            // (Б1 — строго ЛОНГ-контур; разнобой ТФ — жёсткий стоп; нет данных —
+            // fail-open, торгуем как раньше)
+            if (p.directionFilterEnabled) {
+                val dir = DirectionEngine.direction(api, t.symbol, now)
+                if (!DirectionEngine.allow(dir, true)) {
+                    log("ПРОПУСК", t.symbol,
+                        "ЛОНГ запрещён надстройкой направления (R413): " +
+                            DirectionEngine.dirText(dir))
+                    continue
+                }
+            }
             openPosition(p, plan, now)
         }
         lastPassInfo = "вселенная ${universe.size}, просканировано $scanned, " +

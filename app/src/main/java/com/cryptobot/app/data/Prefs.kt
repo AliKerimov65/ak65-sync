@@ -1362,6 +1362,14 @@ class Prefs(context: Context) {
         get() = plain.getString("b4c_knife_json", "{}") ?: "{}"
         set(v) = plain.edit().putString("b4c_knife_json", v).apply()
 
+    // ---- R413 «ДИВИЗОР НАПРАВЛЕНИЯ»: надстройка над гейтами входа Б1–Б4 ----
+
+    /** Рубильник надстройки направления (дефолт ВКЛ): вход капсулы только в
+     *  сторону согласия 1H/4H EMA20 (DirectionEngine); разнобой — стоп обеим. */
+    var directionFilterEnabled: Boolean
+        get() = plain.getBoolean("direction_filter_enabled", true)
+        set(v) = plain.edit().putBoolean("direction_filter_enabled", v).apply()
+
     // ---- R391: накопительная (за всё время) статистика капсул для PRO-карточки ----
     // JSON CapsuleCum: net/closed/wins/gw/gl/ls/mls/tp1..3/sym{}/hist[]
 
