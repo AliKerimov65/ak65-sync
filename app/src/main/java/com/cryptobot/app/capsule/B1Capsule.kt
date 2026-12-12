@@ -2,6 +2,7 @@ package com.cryptobot.app.capsule
 
 import android.content.Context
 import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.data.Ticker
@@ -131,7 +132,7 @@ object B1Capsule {
 
     private suspend fun runPass(p: Prefs) {
         val now = System.currentTimeMillis()
-        val api = BybitApi("", "", p.environment)
+        val api = BybitApi("", "", BybitEnv.MAINNET)
         // ДАТЧИК: один вызов — вся вселенная (цена/фандинг/спред/оборот)
         val tickers = runCatching { api.tickers() }.getOrElse { return }
         val bySymbol = tickers.associateBy { it.symbol }

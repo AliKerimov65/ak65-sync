@@ -2,6 +2,7 @@ package com.cryptobot.app.capsule
 
 import android.content.Context
 import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
@@ -237,7 +238,7 @@ object B3Capsule {
     // ================= ДАТЧИК: проход после закрытия бара ТФ =================
 
     private suspend fun runPass(p: Prefs, now: Long) {
-        val api = BybitApi("", "", p.environment)
+        val api = BybitApi("", "", BybitEnv.MAINNET)
         // рабочий ТФ: AUTO с гистерезисом (статистика «B3|ТФ») или ручной
         val tfStats = ScannerTfStats.fromJson(p.scannerTfStatsJson)
         val tfMin = ScannerTfStats.effectiveTf(p.scannerTfB3Mode,

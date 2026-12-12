@@ -2,6 +2,7 @@ package com.cryptobot.app.engine
 
 import android.content.Context
 import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.ActaConfig
 import com.cryptobot.app.data.ActaState
@@ -291,7 +292,7 @@ class ActaBotManager private constructor(private val context: Context) {
         }
         if (engine.instrumentRules == null) {
             // публичная спецификация инструмента — и для paper: tickSize нужен классификатору
-            runCatching { BybitApi("", "", prefs.environment).instrumentRules(config.symbol) }
+            runCatching { BybitApi("", "", BybitEnv.MAINNET).instrumentRules(config.symbol) }
                 .getOrNull()?.let { engine.instrumentRules = it }
         }
         val price = currentPrice(config.symbol)
@@ -309,7 +310,7 @@ class ActaBotManager private constructor(private val context: Context) {
         attachTickFeed(config.id, engine)
         // Подпитка свечами: рабочий 5m (600 баров — перцентили за 500, §3) и 15m для EMA50
         scope.launch {
-            val pubApi = BybitApi("", "", prefs.environment)
+            val pubApi = BybitApi("", "", BybitEnv.MAINNET)
             runCatching { engine.onCandles5(pubApi.klines(config.symbol, "5", 600)) }
             runCatching { engine.onCandles15(pubApi.klines(config.symbol, "15", 200)) }
             runCatching { engine.onCandles1(pubApi.klines(config.symbol, "1", 120)) }
@@ -492,7 +493,7 @@ class ActaBotManager private constructor(private val context: Context) {
                 // Свечи ~каждые 15 с
                 if (++candleCounter >= 5) {
                     candleCounter = 0
-                    val pubApi = BybitApi("", "", prefs.environment)
+                    val pubApi = BybitApi("", "", BybitEnv.MAINNET)
                     active.forEach { engine ->
                         runCatching { engine.onCandles5(pubApi.klines(engine.config.symbol, "5", 600)) }
                         runCatching { engine.onCandles15(pubApi.klines(engine.config.symbol, "15", 200)) }
@@ -629,7 +630,7 @@ class ActaBotManager private constructor(private val context: Context) {
     }
 
     private suspend fun fetchTickerMap(): Map<String, Ticker> {
-        val api = BybitApi("", "", prefs.environment)
+        val api = BybitApi("", "", BybitEnv.MAINNET)
         return runCatching {
             api.tickers("linear").associateBy { it.symbol }
         }.getOrDefault(emptyMap())

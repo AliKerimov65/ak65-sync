@@ -88,11 +88,14 @@ object LivePriceFeed {
     @Volatile
     private var env: BybitEnv = BybitEnv.MAINNET
 
-    /** Переключить среду потока цен (mainnet/demo/testnet) с переподключением. */
+    /** R416 «РЫНОК ВСЕГДА MAINNET»: публичный поток цен — ТОЛЬКО mainnet.
+     *  Лента demo/testnet тонкая: последняя сделка может висеть минутами
+     *  (инцидент 12.12: BTC замёрз на 48 087 при реальных 48 198). Торговая
+     *  среда (ключи/ордера) переключается отдельно, рынок — никогда. */
     @Synchronized
     fun setEnvironment(newEnv: BybitEnv) {
-        if (newEnv == env) return
-        env = newEnv
+        if (BybitEnv.MAINNET == env) return
+        env = BybitEnv.MAINNET
         runCatching { ws?.close(1000, "env switch") }
         ws = null
         connected = false

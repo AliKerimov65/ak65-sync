@@ -2,6 +2,7 @@ package com.cryptobot.app.capsule
 
 import android.content.Context
 import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.engine.DirectionEngine
@@ -307,7 +308,7 @@ object B4Capsule {
 
     /** Проход вселенной (5 мин): свежие уровни, слушатели тиков, экспирация. */
     private suspend fun refreshUniverse(p: Prefs, now: Long) {
-        val api = BybitApi("", "", p.environment)
+        val api = BybitApi("", "", BybitEnv.MAINNET)
         val tickers = runCatching { api.tickers("linear") }.getOrElse { return }
         val universe = CapsuleCommon.battleUniverse(tickers, UNIVERSE_N, UNIVERSE_MIN_TURNOVER)
         val fundBy = tickers.associate { it.symbol to it.fundingRate }
@@ -492,7 +493,7 @@ object B4Capsule {
                 scope.launch {
                     runCatching {
                         DirectionEngine.refresh(
-                            BybitApi("", "", p.environment), sym,
+                            BybitApi("", "", BybitEnv.MAINNET), sym,
                             System.currentTimeMillis())
                     }
                 }
@@ -750,7 +751,7 @@ object B4Capsule {
             dirty = true
         }
         if (positions.isEmpty()) { if (dirty) persist(p); return }
-        val api = BybitApi("", "", p.environment)
+        val api = BybitApi("", "", BybitEnv.MAINNET)
         for (pos in positions.toList()) {
             val price = LivePriceFeed.priceIfFresh(pos.symbol)
                 .takeIf { it > 0 } ?: continue

@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.engine.IhgConfig
@@ -82,7 +83,7 @@ private sealed class GcState {
 @Composable
 fun IhgGridChart(state: Ihg2State, config: IhgConfig, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val api = remember { BybitApi("", "", Prefs(context).environment) }
+    val api = remember { BybitApi("", "", BybitEnv.MAINNET) }
     var retry by remember { mutableIntStateOf(0) }
     var tfMin by remember { mutableIntStateOf(1) }   // R129: ТФ 1/3/5/15/30/60; дефолт 1м
     // R310-В2: на 1м график питается от ленты ядра (те же бары, что видят

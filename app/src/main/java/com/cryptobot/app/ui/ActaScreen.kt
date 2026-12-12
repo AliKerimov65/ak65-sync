@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.data.ActaConfig
 import com.cryptobot.app.data.ActaCycleRec
 import com.cryptobot.app.data.ActaState
@@ -387,7 +388,7 @@ private fun ActaCreateForm(prefs: Prefs, manager: ActaBotManager,
     var equityInfo by remember { mutableStateOf("") }
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        val api = BybitApi("", "", prefs.environment)
+        val api = BybitApi("", "", BybitEnv.MAINNET)
         runCatching { allSymbols = api.tickers("linear").map { it.symbol }.sorted() }
         if (prefs.apiKey.isNotBlank()) {
             runCatching {

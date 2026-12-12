@@ -2,6 +2,7 @@ package com.cryptobot.app.engine
 
 import android.content.Context
 import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.updates.UpdateChecker
@@ -247,7 +248,7 @@ class IhgTaskScanner private constructor(private val context: Context) {
         val startedAt = System.currentTimeMillis()
         val old = snapshots[spec.botId]?.takeIf { it.symbol == spec.symbol } ?:
             Snapshot(spec.botId, spec.symbol, spec.revision)
-        val api = BybitApi("", "", prefs.environment)
+        val api = BybitApi("", "", BybitEnv.MAINNET)
         val errors = ArrayList<String>()
 
         var price = old.price
@@ -317,6 +318,14 @@ class IhgTaskScanner private constructor(private val context: Context) {
                     candles1m = loaded; candles1mAt = System.currentTimeMillis(); candle1mOk = true
                 }
             } catch (t: Throwable) { errors += "1м: ${t.message ?: t.javaClass.simpleName}" }
+        }
+
+        // R416: тикер в этом цикле цену не обновил → берём живую цену из
+        // последнего 1м-бара (тот же mainnet REST). Инцидент 12.12: цена
+        // замирала навсегда при «здоровом» статусе «снимок Nс назад».
+        if (priceAt == old.priceAtMs && candles1m.isNotEmpty()) {
+            price = candles1m.last().close
+            priceAt = candles1mAt.takeIf { it > 0 } ?: System.currentTimeMillis()
         }
 
         var bookImb = old.bookImb

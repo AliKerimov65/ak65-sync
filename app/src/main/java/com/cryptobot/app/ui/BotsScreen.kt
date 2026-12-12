@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.BorderStroke
 import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.BybitPortfolio
 import com.cryptobot.app.rescue.RescueAction
 import com.cryptobot.app.rescue.RescueAnalyzer
@@ -846,7 +847,7 @@ private fun CreateIhgCard(prefs: Prefs, manager: IhgBotManager, onDone: () -> Un
     val symUpper = symbol.trim().uppercase()
 
     LaunchedEffect(symUpper, liveMode) {
-        val api = BybitApi("", "", prefs.environment)
+        val api = BybitApi("", "", BybitEnv.MAINNET)
         if (symbolOptions.isEmpty()) {
             symbolOptions = runCatching {
                 api.tickers("linear").filter { it.symbol.endsWith("USDT") }

@@ -2,6 +2,7 @@ package com.cryptobot.app.engine
 
 import android.content.Context
 import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.ErrorClassifier
 import com.cryptobot.app.bybit.FeeLedger
 import com.cryptobot.app.bybit.LivePriceFeed
@@ -508,7 +509,7 @@ class ScannerOrderEngine private constructor(context: Context) {
 
             // ---- Правила инструмента и комиссии ----
             val rules = runCatching {
-                BybitApi("", "", prefs.environment).instrumentRules(sig.symbol)
+                BybitApi("", "", BybitEnv.MAINNET).instrumentRules(sig.symbol)
             }.getOrNull()
             if (mode == ScannerOrderMode.REAL && rules == null)
                 throw LocalRejectException("нет спецификации инструмента ${sig.symbol}")
@@ -884,7 +885,7 @@ class ScannerOrderEngine private constructor(context: Context) {
         // TP срабатывает движением цены К цели: лонг — ростом (1), шорт — падением (2)
         val trigDir = if (o.isLong) 1 else 2
         val rules = runCatching {
-            BybitApi("", "", prefs.environment).instrumentRules(o.symbol)
+            BybitApi("", "", BybitEnv.MAINNET).instrumentRules(o.symbol)
         }.getOrNull()
         val tick = rules?.tickSize ?: 0.0
         data class TpLeg(val price: Double, val frac: Double, val linkPrefix: String)
@@ -1011,7 +1012,7 @@ class ScannerOrderEngine private constructor(context: Context) {
         val cur = _orders.value.firstOrNull { it.id == o.id } ?: return
         if (cur.status != ScannerOrderStatus.WORKING) return
         val rules = runCatching {
-            BybitApi("", "", prefs.environment).instrumentRules(cur.symbol)
+            BybitApi("", "", BybitEnv.MAINNET).instrumentRules(cur.symbol)
         }.getOrNull()
         val tick = rules?.tickSize ?: 0.0
         val eps = max(tick, cur.entryPrice * 1e-6)
@@ -2251,7 +2252,7 @@ class ScannerOrderEngine private constructor(context: Context) {
                     // «ГЕОМЕТРИИ» TP3 нет — TP2 (пул) финальная ступень,
                     // позиция закрыта, защита раннера не нужна.
                     val rules = runCatching {
-                        BybitApi("", "", prefs.environment).instrumentRules(cur.symbol)
+                        BybitApi("", "", BybitEnv.MAINNET).instrumentRules(cur.symbol)
                     }.getOrNull()
                     val distPct = if (cur.isB1) ScannerRisk.B1_TP3_TRAIL_PCT
                     else ScannerRisk.B3_TP3_TRAIL_PCT
@@ -2304,7 +2305,7 @@ class ScannerOrderEngine private constructor(context: Context) {
                                                 tickSize: Double) {
         if (o.tp3Price <= 0 || o.tp3Frac <= 0) return
         val rules = runCatching {
-            BybitApi("", "", prefs.environment).instrumentRules(o.symbol)
+            BybitApi("", "", BybitEnv.MAINNET).instrumentRules(o.symbol)
         }.getOrNull()
         val legQty = BybitApi.floorToStep(o.qty * o.tp3Frac, rules?.qtyStep ?: 0.0)
         if (legQty <= 0) return
@@ -2412,7 +2413,7 @@ class ScannerOrderEngine private constructor(context: Context) {
                                         noteOverride: String? = null) {   // R300: метка TECH
         cancelRestingTps(o, api, tag)
         val rules = runCatching {
-            BybitApi("", "", prefs.environment).instrumentRules(o.symbol)
+            BybitApi("", "", BybitEnv.MAINNET).instrumentRules(o.symbol)
         }.getOrNull()
         val remQty = o.qty * (1.0 - o.closedFraction)
         val qtyText = if (rules != null && rules.qtyStep > 0)
@@ -2692,7 +2693,7 @@ class ScannerOrderEngine private constructor(context: Context) {
 
     private suspend fun clockSweep() {
         val now = System.currentTimeMillis()
-        val api = BybitApi("", "", prefs.environment)  // публичные klines — без ключей
+        val api = BybitApi("", "", BybitEnv.MAINNET)  // публичные klines — без ключей
         val activePaper = _orders.value.filter {
             it.mode == ScannerOrderMode.PAPER && it.isActive
         }
@@ -3207,7 +3208,7 @@ class ScannerOrderEngine private constructor(context: Context) {
         symbols.forEach { sym ->
             kotlinx.coroutines.runBlocking {
                 runCatching {
-                    BybitApi("", "", prefs.environment).tickers("linear", sym)
+                    BybitApi("", "", BybitEnv.MAINNET).tickers("linear", sym)
                         .firstOrNull { it.symbol == sym }
                         ?.let { if (it.lastPrice > 0) map[sym] = it.lastPrice }
                 }

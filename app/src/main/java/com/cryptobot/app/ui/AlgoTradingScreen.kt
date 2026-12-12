@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
@@ -1445,7 +1446,7 @@ private fun CoinCardDialog(p: CoinCardParams, onDismiss: () -> Unit) {
     // Живая цена: WS-тикер (подписка как в карточке сигнала R86)
     val wsPrice by LivePriceFeed.subscribe(p.symbol).collectAsState()
     // Минутные свечи Bybit: первичная загрузка + обновление каждые 15 с
-    val chartApi = remember { BybitApi("", "", Prefs(context).environment) }
+    val chartApi = remember { BybitApi("", "", BybitEnv.MAINNET) }
     val candles by produceState<List<Candle>>(emptyList(), p.symbol) {
         suspend fun fetch(): List<Candle> =
             runCatching { chartApi.klines(p.symbol, "1", 200) }.getOrDefault(emptyList())

@@ -2,6 +2,7 @@ package com.cryptobot.app.capsule
 
 import android.content.Context
 import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
@@ -217,7 +218,7 @@ object B2Capsule {
     // ================= ДАТЧИК: проход после закрытия бара =================
 
     private suspend fun runPass(p: Prefs, now: Long) {
-        val api = BybitApi("", "", p.environment)
+        val api = BybitApi("", "", BybitEnv.MAINNET)
         // D1: ОДИН вызов — вся вселенная (цена/фандинг/спред/оборот/BTC 24ч)
         val tickers = runCatching { api.tickers("linear") }.getOrElse { return }
         lastPrices = tickers.associate { it.symbol to it.lastPrice }
