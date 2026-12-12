@@ -136,6 +136,10 @@ class IhgBotManager private constructor(internal val context: Context) {
     )
     internal val runtimes = mutableMapOf<String, Runtime>()
 
+    /** R417: боты, чей такт цены сейчас изолирован сбоем (для однократного
+     *  события в журнал вместо спама каждый цикл). */
+    private val tickFailBots = mutableSetOf<String>()
+
     init {
         // R367: однократная миграция R172 (геометрия/контуры концепции) удалена
         // вместе с мёртвыми ручками IHG-1 — все установки давно на версии ≥1.
@@ -1618,8 +1622,15 @@ class IhgBotManager private constructor(internal val context: Context) {
                     }
                 }
                 for (engine in active) {
-                    val id = engine.config.id
-                    val rt = runtimes[id] ?: continue
+                  val id = engine.config.id
+                  // R417 «ИЗОЛЯЦИЯ ТАКТА»: сбой одного бота НЕ голодает
+                  // остальных. Раньше весь проход жил в одном общем
+                  // runCatching — исключение в блоке первого бота прерывало
+                  // такт для всех следующих КАЖДЫЙ цикл (инцидент 12.12:
+                  // «жив только BTC, остальные в истории»). Сбой изолирован
+                  // и виден в журнале один раз до восстановления.
+                  runCatching {
+                    val rt = runtimes[id] ?: return@runCatching
                     val sym = engine.config.symbol
                     val snap = feedAdapter.feedScanner.snapshot(id)
                     var fresh = false
@@ -1771,6 +1782,11 @@ class IhgBotManager private constructor(internal val context: Context) {
                     }
                     // ── цель бота (действие по достижению) ──
                     checkTarget(engine)
+                  }.onFailure {
+                      if (tickFailBots.add(id))
+                          pushEvent("⚠ ${engine.config.symbol}: такт цены изолирован — " +
+                              "${it.javaClass.simpleName}: ${it.message}")
+                  }.onSuccess { tickFailBots.remove(id) }
                 }
               }.onFailure {
                   pushEvent("⚠ цикл цен IHG-2: ${it.javaClass.simpleName}: ${it.message}")

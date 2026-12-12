@@ -12,8 +12,8 @@ android {
         applicationId = "com.cryptobot.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 400
-        versionName = "7.13.60"
+        versionCode = 401
+        versionName = "7.13.61"
         // R392 «ДИЕТА APK»: onnxruntime-android тащит .so под 4 ABI (~73.5 МБ
         // из 80 МБ релиза!). Боевое устройство — arm64; x86/x86_64 — эмуляторы,
         // armeabi-v7a — 32-битный архив. Оставляем только arm64-v8a:
