@@ -14,7 +14,7 @@ import com.cryptobot.app.data.ActaState
  * Источники:
  *  - AlgoTrading: ScannerPerfStats.PerfTotals скопов «Сегодня»/«Всего»
  *    (движок сканера сам ведёт дневной скоп — накопитель вытесненных + окно);
- *  - Боты (IHG): Ihg2State — итого realizedPnl/циклы/победы, сутки
+ *  - Боты (IHG): Ihg3State — итого realizedPnl/циклы/победы, сутки
  *    dayRealizedPnl/dayTrades/dayWins (R90, персистятся движком);
  *  - АЦТА: ActaState — итого realizedNet/deals/wins, сутки dayStamp/dayStartNet/
  *    dayDeals/dayWins (суточный PnL = realizedNet − dayStartNet).
@@ -82,24 +82,24 @@ object BotsPerfSummary {
         totalDeals = total.closed, totalWins = total.wins, totalPnl = total.pnl,
     )
 
-    /** Боты (IHG-2): сутки — сумма дневных накопителей ядер с актуальным
+    /** Боты (IHG-3): сутки — сумма дневных накопителей ядер с актуальным
      *  ключом суток UTC; итого — lifetime-счётчики закрытых циклов сторон
      *  (парные разводы входят через циклы своих сторон — двойного учёта нет). */
-    fun ihgBlock(states: List<Ihg2State>, nowMs: Long): BlockRow {
+    fun ihgBlock(states: List<Ihg3State>, nowMs: Long): BlockRow {
         val dayKey = nowMs / 86_400_000L
         val fresh = states.filter { it.dayKeyUtc == dayKey }
         return BlockRow(
             key = "ihg",
             title = "Боты",
-            subtitle = if (states.isEmpty()) "хедж-грид IHG-2 · нет ботов"
-                else "хедж-грид IHG-2 · ${botsText(states.size)}",
+            subtitle = if (states.isEmpty()) "хедж-грид IHG-3 · нет ботов"
+                else "хедж-грид IHG-3 · ${botsText(states.size)}",
             running = states.any { it.running },
             sources = states.size,
             todayDeals = fresh.sumOf { it.dayDeals },
             todayWins = fresh.sumOf { it.dayWins },
             todayPnl = fresh.sumOf { it.dayNetPnl },
-            totalDeals = states.sumOf { it.cyclesClosedL + it.cyclesClosedS },
-            totalWins = states.sumOf { it.cyclesWonL + it.cyclesWonS },
+            totalDeals = states.sumOf { it.recentRounds.size },
+            totalWins = states.sumOf { s -> s.recentRounds.count { it.netPnl > 0 } },
             totalPnl = states.sumOf { it.netPnl() },
         )
     }

@@ -18,11 +18,11 @@ object CapsuleCommon {
 
     /** R282: НЕ-крипто перпы (сток-токены/металлы) — вне поля боя скальперов. */
     val NON_CRYPTO = setOf(
-        "AAOIUSDT", "AMDSTOCKUSDT", "AVGOUSDT", "COINUSDT", "CRCLUSDT",
+        "AAOIUSDT", "AAPLUSDT", "AMDSTOCKUSDT", "AVGOUSDT", "COINUSDT", "CRCLUSDT",
         "EWYUSDT", "GOOGLUSDT", "INTCUSDT", "METAUSDT", "MRVLUSDT",
         "MSFTUSDT", "NBISUSDT", "NVDAUSDT", "QQQUSDT", "SAMSUNGUSDT",
-        "SKHYUSDT", "SKHYNIXUSDT", "SOXLUSDT", "STONKUSDT", "TQQQUSDT",
-        "XAUUSDT", "XAGUSDT", "CLUSDT", "BTCPERP",
+        "SKHYUSDT", "SKHYNIXUSDT", "SOXLUSDT", "SPYUSDT", "STONKUSDT", "TQQQUSDT",
+        "XAUUSDT", "XAUTUSDT", "XAGUSDT", "CLUSDT", "BTCPERP",
     )
 
     /** Поле боя: крипто-USDT-перпы с оборотом ≥ [minTurnover], топ-[n] по |24ч%|. */

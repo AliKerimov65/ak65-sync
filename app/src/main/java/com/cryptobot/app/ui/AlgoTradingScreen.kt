@@ -55,6 +55,7 @@ import com.cryptobot.app.engine.ScannerOrderEngine
 import com.cryptobot.app.engine.ScannerPerfStats
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val AtGreen = Color(0xFF3FB950)
 private val AtRed = Color(0xFFF85149)
@@ -822,10 +823,9 @@ private fun B2CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
 
 
 /**
- * R386 «Б3-КАПСУЛА» / R398 «СВИП-СНАЙПЕР»: вкладка Блока 3 — целиком
- * капсульная (шаблон — вкладки Б1/Б2). Плюс к шаблону: значок сетапа
- * R3, лестница TP1/TP2/TP3, обратный отсчёт тайм-стопа, статистика
- * по сетапам, собственные настройки (риск, ТФ, тайм-стоп).
+ * R407 «Б3 V2 — REST-СВИП-СНАЙПЕР»: вкладка Блока 3. REST-only датчик,
+ * события/кандидаты, структурные TP1/TP2, MFE/MAE и стагнация, постоянный
+ * ledger, ручное закрытие по свежей REST-цене и настройки риска/ТФ.
  */
 @Composable
 private fun B3CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
@@ -833,7 +833,10 @@ private fun B3CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
     var enabled by remember { mutableStateOf(prefs.b3cEnabled) }
     val tick by produceState(0) { while (true) { delay(5_000); value += 1 } }
     val positions = remember(tick, enabled) { cap.positions }
+    val candidates = remember(tick, enabled) { cap.activeCandidates }
     val prices = remember(tick, enabled) { cap.lastPrices }
+    val tradeLedger = remember(tick, enabled) { cap.tradeLedger() }
+    val uiScope = rememberCoroutineScope()
     val passInfo = remember(tick, enabled) { cap.lastPassInfo }
     val todayNet = remember(tick, enabled) { cap.todayNet }
     val closedToday = remember(tick, enabled) { cap.closedToday }
@@ -853,15 +856,14 @@ private fun B3CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
         expandedInit = true, persistKey = "b3_head") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Свой датчик (ТФ $tfLabel, топ-60 поля боя, проход после " +
-                    "закрытия бара) · R398 «СВИП-СНАЙПЕР»: вынос значимого уровня " +
-                    "1H/4H (вчерашний хай/лоу, Азия, EQH/EQL, свинг-кластеры) + " +
-                    "возврат за уровень (подтверждение 1H свежее ≤4ч или закрытие " +
-                    "рабочего ТФ ≤30м) → вход МАРКЕТ (taker), анти-догон " +
-                    "≤0.75×ATR1h · стоп за экстремумом выноса, риск-гейт " +
-                    "0.25–2.5% · TP1 1R 50%→Б/У, TP2 min(2.5R, медиана ног) 30%, " +
-                    "раннер 20% тралом после TP3 · RR до TP2 ≥1.8 · тайм-стоп ≤6ч · " +
-                    "свой журнал · советник не подключён",
+                Text("B3 v2 · строго REST Bybit V5, без WebSocket · крипто-юнивёрс топ-80 · " +
+                    "ТФ $tfLabel · событие ARMED→PIERCING→RETURNED→ACCEPTED→ENTRY→MANAGE→EXIT · " +
+                    "исторический свип 1H только вооружает свежий retest · единый quality gate " +
+                    "объёма/фитиля/глубины/funding · вход после acceptance на правильной стороне " +
+                    "уровня · стоп за фактическим экстремумом · TP у противоположной ликвидности, " +
+                    "50%→Б/У, 30%→структурный раннер · MFE/MAE и стагнация вместо календарного " +
+                    "тайм-стопа · честные SIM-филы, fees/funding и постоянный ledger · " +
+                    "позиции+кандидаты резервируют слоты: при полном лимите DISCOVERY OFF, MANAGE продолжается",
                     color = AtMuted, style = MaterialTheme.typography.bodySmall)
             }
             Switch(enabled, {
@@ -874,9 +876,8 @@ private fun B3CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             else "РУБИЛЬНИК: ВЫКЛ — датчик и мозг остановлены, нагрузка ноль",
             color = if (enabled) AtGreen else AtMuted,
             fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-        Text("Вердикт R280: авто-вход в REAL закрыт (замерен убыточным) — " +
-            "капсула работает в SIM и копит свежий замер линии R3-СВИП " +
-            "(сетапы R1/R2 упразднены R398).",
+        Text("LIVE заблокирован. Контур работает только в SIM и начинает чистую " +
+            "эпоху B3 v2; решение о LIVE возможно лишь после положительной SIM-эпохи и команды Ali.",
             color = AtMuted, style = MaterialTheme.typography.bodySmall)
     }
 
@@ -906,7 +907,7 @@ private fun B3CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             }) { Text("Изменить", color = AtBlue, style = MaterialTheme.typography.bodySmall) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Рабочий ТФ: ${prefs.scannerTfB3Mode} (AUTO — самообучение по статистике)",
+            Text("Рабочий ТФ: ${prefs.scannerTfB3Mode} (AUTO shadow — торговый базовый 15м, не переключает)",
                 color = AtMuted, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.weight(1f))
             TextButton(onClick = {
@@ -916,9 +917,8 @@ private fun B3CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             }) { Text("Изменить", color = AtBlue, style = MaterialTheme.typography.bodySmall) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Тайм-стоп: ×${fmt(prefs.scannerB3TimeStopMult, 1)} ожид. отработки · " +
-                "флэт <${fmt(prefs.scannerB3TimeStopFlatR, 1)}R · продление " +
-                "×${fmt(prefs.scannerB3TimeStopExtMult, 1)}",
+            Text("Стагнация: ×${fmt(prefs.scannerB3TimeStopMult, 1)} × 6 баров ТФ (потолок 6ч) · " +
+                "выход при отсутствии нового MFE; старые флэт/продление в B3 v2 не действуют",
                 color = AtMuted, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.weight(1f))
             TextButton(onClick = {
@@ -927,18 +927,6 @@ private fun B3CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
                     .let { if (it < 0) 1 else it }
                 prefs.scannerB3TimeStopMult = opts[(idx + 1) % opts.size]
             }) { Text("Множ.", color = AtBlue, style = MaterialTheme.typography.bodySmall) }
-            TextButton(onClick = {
-                val opts = listOf(0.2, 0.3, 0.5)
-                val idx = opts.indexOfFirst { it >= prefs.scannerB3TimeStopFlatR - 1e-9 }
-                    .let { if (it < 0) 1 else it }
-                prefs.scannerB3TimeStopFlatR = opts[(idx + 1) % opts.size]
-            }) { Text("Флэт", color = AtBlue, style = MaterialTheme.typography.bodySmall) }
-            TextButton(onClick = {
-                val opts = listOf(0.0, 0.5, 1.0)
-                val idx = opts.indexOfFirst { it >= prefs.scannerB3TimeStopExtMult - 1e-9 }
-                    .let { if (it < 0) 1 else it }
-                prefs.scannerB3TimeStopExtMult = opts[(idx + 1) % opts.size]
-            }) { Text("Продл.", color = AtBlue, style = MaterialTheme.typography.bodySmall) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -973,7 +961,7 @@ private fun B3CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             (if (closedToday > 0) " · WR ${(winsToday * 100) / closedToday}%" else "") +
             " · депозит ${fmt2(deposit)} USDT · риск/сделку " +
             "${fmt(prefs.scannerB3RiskPct, 2)}% · слоты " +
-            "${positions.size}/$maxOpen · ТФ $tfLabel",
+            "${positions.size + candidates.size}/$maxOpen (позиции ${positions.size} + кандидаты ${candidates.size}) · ТФ $tfLabel",
             color = AtMuted, style = MaterialTheme.typography.bodySmall)
         if (setupStats.isNotEmpty()) {
             Spacer(Modifier.height(2.dp))
@@ -987,71 +975,112 @@ private fun B3CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
     AccordionCardBlock("💼 Открытые монеты (${positions.size})",
         expandedInit = true, persistKey = "b3_pos") {
         if (positions.isEmpty()) {
-            Text("Нет открытых позиций — капсула ждёт свип значимого уровня " +
-                "1H/4H с подтверждённым возвратом (вход маркетом, без лимитных " +
-                "заявок — R398).",
+            Text("Нет открытых позиций. При свободных слотах REST-датчик ждёт " +
+                "качественный свип, свежий retest и acceptance; при полном лимите поиск отключён.",
                 color = AtMuted, style = MaterialTheme.typography.bodySmall)
         } else {
             positions.forEach { pos ->
-                val price = prices[pos.symbol]
-                    ?: com.cryptobot.app.bybit.LivePriceFeed.priceIfFresh(pos.symbol)
+                val price = prices[pos.symbol] ?: 0.0
                 val dir = if (pos.longSide) 1.0 else -1.0
-                val unreal = if (price > 0)
+                val unreal = if (price > 0.0)
                     (price - pos.entry) * dir * pos.qty -
-                        pos.qty * (pos.entry * 0.055 + price * 0.055) / 100.0 +
-                        pos.realizedNet
-                else pos.realizedNet
-                val tsLeftMin = ((pos.timeStopMs - nowMs) / 60_000L).coerceAtLeast(0)
+                        pos.initQty * pos.entry * 0.055 / 100.0 -
+                        pos.qty * price * 0.055 / 100.0 +
+                        pos.realizedNet + pos.fundingNet
+                else pos.realizedNet + pos.fundingNet
+                val stagnantMin = ((nowMs - pos.lastProgressMs) / 60_000L).coerceAtLeast(0)
                 val stageTxt = when {
-                    pos.stage >= 2 && pos.trailArmed ->
-                        "раннер ${(pos.qty / pos.initQty * 100).toInt()}% · трал активен · " +
-                            "пик ${cap.fmtP(pos.peak)}"
-                    pos.stage >= 2 -> "раннер ${(pos.qty / pos.initQty * 100).toInt()}% · " +
-                        "трал армится касанием TP3 ${cap.fmtP(pos.tp3)}"
-                    pos.stage == 1 -> "после TP1 · стоп в Б/У · осталось " +
-                        "${(pos.qty / pos.initQty * 100).toInt()}%"
-                    else -> "полный объём · до TP1 · т-стоп через $tsLeftMin мин" +
-                        (if (pos.timeStopExtended) " (продлён)" else "")
+                    pos.stage >= 2 -> "структурный раннер ${(pos.qty / pos.initQty * 100).toInt()}% · " +
+                        "стоп ${cap.fmtP(pos.sl)} · без нового MFE $stagnantMin мин"
+                    pos.stage == 1 && pos.tp2 <= 0.0 ->
+                        "после TP1 · структурный раннер ${(pos.qty / pos.initQty * 100).toInt()}% · " +
+                            "Б/У ${cap.fmtP(pos.sl)} · без нового MFE $stagnantMin мин"
+                    pos.stage == 1 -> "после TP1 · Б/У ${cap.fmtP(pos.sl)} · осталось " +
+                        "${(pos.qty / pos.initQty * 100).toInt()}% → TP2 ${cap.fmtP(pos.tp2)}"
+                    else -> "полный объём · защитный стоп ${cap.fmtP(pos.sl)} · " +
+                        "без нового MFE $stagnantMin мин"
                 }
-                Column(Modifier.fillMaxWidth().clickable {
-                    // R388: карточка монеты — 1м-график, уровни, живой PnL
-                    coinCard = CoinCardParams(
-                        capsule = "Б3 · Свип-снайпер [${pos.setup.name}]",
-                        symbol = pos.symbol, longSide = pos.longSide,
-                        entry = pos.entry, sl = pos.sl,
-                        tp1 = pos.tp1, tp2 = pos.tp2, tp3 = pos.tp3,
-                        qtyText = "×${fmt2(pos.qty)} (из ${fmt2(pos.initQty)})",
-                        infoLines = listOf(stageTxt + (if (pos.realizedNet != 0.0)
-                            " · зафиксировано ${fmtSigned2(pos.realizedNet)} USDT" else "")),
-                        fmtP = { v -> cap.fmtP(v) },
-                        pnlOf = { px -> (px - pos.entry) * dir * pos.qty -
-                            pos.qty * (pos.entry * 0.055 + px * 0.055) / 100.0 +
-                            pos.realizedNet })
-                }) {
-                    Text("${pos.symbol} ${if (pos.longSide) "ЛОНГ" else "ШОРТ"} " +
-                        "[${pos.setup.name}] ×${fmt2(pos.qty)}",
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodySmall)
-                    Text("вход ${cap.fmtP(pos.entry)} (taker) · SL ${cap.fmtP(pos.sl)} · " +
-                        "TP1 ${cap.fmtP(pos.tp1)} · TP2 ${cap.fmtP(pos.tp2)} · " +
-                        "TP3 ${cap.fmtP(pos.tp3)}",
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodySmall)
-                    Text(stageTxt +
-                        (if (pos.realizedNet != 0.0)
-                            " · зафиксировано ${fmtSigned2(pos.realizedNet)} USDT" else ""),
-                        color = AtMuted, style = MaterialTheme.typography.bodySmall)
-                    if (price > 0) {
-                        Text("цена ${cap.fmtP(price)} · PnL нетто ${fmtSigned2(unreal)} USDT",
-                            fontFamily = FontFamily.Monospace,
-                            color = if (unreal >= 0) AtGreen else AtRed,
+                Column {
+                    Column(Modifier.fillMaxWidth().clickable {
+                        coinCard = CoinCardParams(
+                            capsule = "Б3 v2 · REST-only [${pos.setup.name}]",
+                            symbol = pos.symbol, longSide = pos.longSide,
+                            entry = pos.entry, sl = pos.sl,
+                            tp1 = pos.tp1, tp2 = pos.tp2,
+                            qtyText = "×${fmt2(pos.qty)} (из ${fmt2(pos.initQty)})",
+                            infoLines = listOf(stageTxt + " · TF ${pos.tfMin}м" +
+                                (if (pos.realizedNet != 0.0)
+                                    " · зафиксировано ${fmtSigned2(pos.realizedNet)} USDT" else "")),
+                            fmtP = { v -> cap.fmtP(v) },
+                            pnlOf = { px -> (px - pos.entry) * dir * pos.qty -
+                                pos.initQty * pos.entry * 0.055 / 100.0 -
+                                pos.qty * px * 0.055 / 100.0 +
+                                pos.realizedNet + pos.fundingNet },
+                            restOnly = true)
+                    }) {
+                        Text("${pos.symbol} ${if (pos.longSide) "ЛОНГ" else "ШОРТ"} " +
+                            "[${pos.setup.name}] ×${fmt2(pos.qty)} · TF ${pos.tfMin}м",
+                            fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        Text("живой цены пока нет — появится после прохода датчика",
+                        Text("вход ${cap.fmtP(pos.entry)} (taker fill) · SL ${cap.fmtP(pos.sl)} · " +
+                            "структурный TP1 ${cap.fmtP(pos.tp1)}" +
+                            (if (pos.tp2 > 0.0) " · TP2 ${cap.fmtP(pos.tp2)}" else " · TP2 нет"),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall)
+                        Text(stageTxt + " · MFE ${fmt(pos.mfeR, 2)}R / MAE ${fmt(pos.maeR, 2)}R" +
+                            " · funding ${fmtSigned2(pos.fundingNet)}" +
+                            (if (pos.realizedNet != 0.0)
+                                " · зафиксировано ${fmtSigned2(pos.realizedNet)} USDT" else ""),
                             color = AtMuted, style = MaterialTheme.typography.bodySmall)
+                        if (price > 0.0) {
+                            Text("REST-цена ${cap.fmtP(price)} · PnL нетто ${fmtSigned2(unreal)} USDT",
+                                fontFamily = FontFamily.Monospace,
+                                color = if (unreal >= 0.0) AtGreen else AtRed,
+                                style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            Text("REST-цена появится на следующем активном тике",
+                                color = AtMuted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val notional = pos.qty * pos.entry
+                        val pctDep = if (deposit > 0.0) notional / deposit * 100.0 else 0.0
+                        val riskLeft = kotlin.math.abs(pos.entry - pos.sl) * pos.qty
+                        Text("размер ${fmt2(notional)} USDT (${fmt(pctDep, 1)}% депозита)" +
+                            " · до стопа −${fmt2(riskLeft)} USDT (план)",
+                            fontFamily = FontFamily.Monospace,
+                            color = AtMuted, style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            uiScope.launch {
+                                val ok = cap.manualClose(prefs, pos.id)
+                                android.widget.Toast.makeText(
+                                    com.cryptobot.app.CryptoBotApp.instance,
+                                    if (ok) "${pos.symbol}: закрыто по свежей REST-цене (SIM taker)"
+                                    else "${pos.symbol}: не закрыто — REST недоступен или позиция уже закрыта",
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }) {
+                            Text("✖ Закрыть", color = AtRed,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                     Spacer(Modifier.height(6.dp))
                 }
+            }
+        }
+    }
+
+    AccordionCardBlock("📒 Реестр сделок B3 v2 (${tradeLedger.size})",
+        expandedInit = false, persistKey = "b3_ledger") {
+        if (tradeLedger.isEmpty()) {
+            Text("Закрытых сделок B3 v2 пока нет. Event-ID, TF, R, MFE/MAE, fees и funding " +
+                "сохраняются в постоянном реестре.",
+                color = AtMuted, style = MaterialTheme.typography.bodySmall)
+        } else {
+            tradeLedger.take(30).forEach { line ->
+                Text(line, fontFamily = FontFamily.Monospace,
+                    color = AtMuted, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -1078,6 +1107,7 @@ private fun B4CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
     val universeSz = remember(tick, enabled) { cap.universeNow.size }
     val liveSweeps = remember(tick, enabled) { cap.liveSweepsInfo() }
     val cellStats = remember(tick, enabled) { cap.cellStatsLines(prefs) }
+    val tradeLedger = remember(tick, enabled) { cap.tradeLedger() }
     var maxOpen by remember { mutableStateOf(prefs.b4cMaxOpen) }
     var depAuto by remember { mutableStateOf(prefs.b4cDepositAuto) }
     var depManual by remember { mutableStateOf(prefs.b4cDepositManualUsdt) }
@@ -1091,18 +1121,15 @@ private fun B4CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
         expandedInit = true, persistKey = "b4_head") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Свой тиковый дозор свипов (поле боя: топ-$universeSz по |24ч%|, " +
-                    "оборот ≥20М) · уровни PD/Азия/EQ/свинг-4H · R403 «РЕКЛЕЙМ»: " +
-                    "заявка рождается на ВОЗВРАТЕ цены за уровень (не на проколе — " +
-                    "вход внутрь выноса сжигал контур 11.12) · вход отдыхающим " +
-                    "ЛИМИТОМ НА УРОВНЕ пула, MAKER-ONLY (фил тейкером запрещён — " +
-                    "лимит снимается) · стоп = замороженный экстремум выноса с " +
-                    "полом max(1.2%, ${fmt(prefs.routerB4MinStopAtrMult, 2)}×ATR5м) · " +
-                    "выход: закрытие 5м за стопом (фитиль игнорируется) + ДИЗАСТЕР-КЕП " +
-                    "1.48R тиком · лестница от дистанции стопа: TP1 0.97R (фикс 50% → " +
-                    "Б/У) + TP2 1.94R, множители некруглые — антиманипуляция · " +
-                    "SWING|L выкл (WR 16%) · антинож: 2 провала модели → карантин 4ч · " +
-                    "TTL лимита 30 мин от возврата · тайм-бокс 90 мин от фила · свой журнал",
+                Text("B4 v2 · MANAGE всегда ведёт позиции и лимиты; DISCOVERY работает " +
+                    "только при свободном слоте (сейчас вселенная $universeSz). Свип → " +
+                    "60 с acceptance → один maker-лимит на пуле. Чек-листы: направление " +
+                    "1H/4H, funding, спред, дистанция/стоп, портфельная концентрация и " +
+                    "достижимость противоположной ликвидности ≥0.97R. TP1/TP2 — " +
+                    "структурные пулы, а не множители стопа. Выходы: инвалидация реклейма, " +
+                    "защитный стоп/дизастер, смена старшего ТФ, стагнация без нового MFE. " +
+                    "Раннер ведётся структурным трейлингом. Нетто включает maker/taker, " +
+                    "проскальзывание и funding; сделки хранятся отдельно от журнала сканера.",
                     color = AtMuted, style = MaterialTheme.typography.bodySmall)
             }
             Switch(enabled, {
@@ -1135,9 +1162,8 @@ private fun B4CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
                 maxOpen = next; prefs.b4cMaxOpen = next
             }) { Text("Изменить", color = AtBlue, style = MaterialTheme.typography.bodySmall) }
         }
-        Text("⚠️ Влияет на суммарный риск дня (слоты × риск/сделку) и на число " +
-            "коррелированных позиций: 5 слотов в падающем рынке = одна ставка ×5. " +
-            "Рекомендация: 3 в ножевые дни, 5 — в смешанный рынок.",
+        Text("При полном резерве DISCOVERY останавливается; MANAGE продолжается. " +
+            "Дополнительно действует жёсткий предел: не более 3 позиций одной стороны.",
             color = AtMuted, style = MaterialTheme.typography.labelSmall)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Риск на сделку: ${fmt(prefs.b4cRiskPct, 2)}% лимита (0.1–2.0)",
@@ -1154,17 +1180,17 @@ private fun B4CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             "Широкий стоп сам ужимает объём — риск в USDT постоянен. 0.5% — рабочая норма.",
             color = AtMuted, style = MaterialTheme.typography.labelSmall)
         Column {
-            Text("Лестница выходов (R403): TP1 = 0.97×дистанции стопа (фикс 50% → " +
-                "стоп в Б/У) · TP2 = 1.94× · тайм-бокс 90 мин",
+            Text("B4 v2: TP1 — ближайший противоположный пул ликвидности (не ближе " +
+                "0.97R); TP2 — следующий пул, если он есть. Без подходящей цели входа нет.",
                 color = AtMuted, style = MaterialTheme.typography.bodySmall)
-            Text("✅ Стоп чуть глубже TP1 (решение Ali): безубыток при WR≈51% " +
-                "вместо 65% эпохи TP1@0.6%. Множители некруглые — круглые уровни " +
-                "снимают манипуляторы. Профили ДЕФ/БАЗА/АТАКА упразднены.",
+            Text("После TP1 фиксируется 50%, стоп уходит в Б/У; остаток ведётся " +
+                "структурным трейлингом. Календарного тайм-бокса больше нет: выход " +
+                "по стагнации учитывает время последнего нового MFE.",
                 color = AtMuted, style = MaterialTheme.typography.labelSmall)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Раннер-бокс после TP1: ${prefs.routerB4RunnerBoxMin} мин " +
-                "(0 → фолбэк 300)",
+            Text("Стагнация раннера после TP1: ${prefs.routerB4RunnerBoxMin} мин " +
+                "без нового MFE (0 → 300)",
                 color = AtMuted, style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.weight(1f))
             TextButton(onClick = {
@@ -1173,8 +1199,8 @@ private fun B4CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
                 prefs.routerB4RunnerBoxMin = opts[(idx + 1) % opts.size]
             }) { Text("Бокс", color = AtBlue, style = MaterialTheme.typography.bodySmall) }
         }
-        Text("✅ Влияет на жизнь раннера к TP2 после фикса половины объёма: " +
-            "по истечении — безусловный маркет-выход. 300 мин — норма для 4H-сетапов.",
+        Text("Это не календарный срок жизни: каждый новый максимум благоприятного " +
+            "движения перезапускает отсчёт. Стоп, инвалидация и трейлинг остаются активны.",
             color = AtMuted, style = MaterialTheme.typography.labelSmall)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Волатильный пол стопа: ${fmt(prefs.routerB4MinStopAtrMult, 2)}×ATR5м (0–2)",
@@ -1292,15 +1318,15 @@ private fun B4CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
                 val unreal = if (price > 0)
                     (price - pos.entry) * dir * pos.qty -
                         pos.qty * (pos.entry * entryFee + price * 0.055) / 100.0 +
-                        pos.realizedNet
-                else pos.realizedNet
-                val tsLeftMin = ((pos.timeStopMs - nowMs) / 60_000L).coerceAtLeast(0)
+                        pos.realizedNet + pos.fundingNet
+                else pos.realizedNet + pos.fundingNet
+                val stagnantMin = ((nowMs - pos.lastProgressMs) / 60_000L).coerceAtLeast(0)
                 val stageTxt = if (pos.stage == 1)
-                    "после TP1 · стоп в Б/У · раннер ${(pos.qty / pos.initQty * 100).toInt()}%" +
+                    "после TP1 · структурный трейлинг · раннер ${(pos.qty / pos.initQty * 100).toInt()}%" +
                         (if (pos.tp2 > 0) " → TP2 ${cap.fmtP(pos.tp2)}" else "") +
-                        " · бокс $tsLeftMin мин"
-                else "полный объём · до TP1 · стоп = закрытие 5м за " +
-                    "${cap.fmtP(pos.sl)} · тайм-бокс $tsLeftMin мин"
+                        " · без нового MFE $stagnantMin мин"
+                else "полный объём · до структурного TP1 · защитный стоп ${cap.fmtP(pos.sl)}" +
+                    " · без нового MFE $stagnantMin мин"
                 Column {
                     Column(Modifier.fillMaxWidth().clickable {
                         // R388: карточка монеты — 1м-график, уровни, живой PnL
@@ -1315,7 +1341,7 @@ private fun B4CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
                             fmtP = { v -> cap.fmtP(v) },
                             pnlOf = { px -> (px - pos.entry) * dir * pos.qty -
                                 pos.qty * (pos.entry * entryFee + px * 0.055) / 100.0 +
-                                pos.realizedNet })
+                                pos.realizedNet + pos.fundingNet })
                     }) {
                         Text("${pos.symbol} ${if (pos.longSide) "ЛОНГ" else "ШОРТ"} " +
                             "[${pos.group}|${pos.profile}] ×${fmt2(pos.qty)}",
@@ -1329,7 +1355,7 @@ private fun B4CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
                             (if (pos.tp2 > 0) " · TP2 ${cap.fmtP(pos.tp2)}" else ""),
                             fontFamily = FontFamily.Monospace,
                             style = MaterialTheme.typography.bodySmall)
-                        Text(stageTxt +
+                        Text(stageTxt + " · MFE ${fmt(pos.mfeR, 2)}R / MAE ${fmt(pos.maeR, 2)}R" +
                             (if (pos.realizedNet != 0.0)
                                 " · зафиксировано ${fmtSigned2(pos.realizedNet)} USDT" else ""),
                             color = AtMuted, style = MaterialTheme.typography.bodySmall)
@@ -1367,6 +1393,19 @@ private fun B4CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
                     }
                     Spacer(Modifier.height(6.dp))
                 }
+            }
+        }
+    }
+
+    AccordionCardBlock("📒 Реестр сделок B4 v2 (${tradeLedger.size})",
+        expandedInit = false, persistKey = "b4_ledger") {
+        if (tradeLedger.isEmpty()) {
+            Text("Закрытых сделок пока нет. Реестр не вытесняется сообщениями сканера.",
+                color = AtMuted, style = MaterialTheme.typography.bodySmall)
+        } else {
+            tradeLedger.take(30).forEach { line ->
+                Text(line, fontFamily = FontFamily.Monospace,
+                    color = AtMuted, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -1438,13 +1477,15 @@ private class CoinCardParams(
     val infoLines: List<String> = emptyList(),  // стадия, тайм-бокс, сетап…
     val fmtP: (Double) -> String,        // ценовой форматтер своей капсулы
     val pnlOf: (Double) -> Double,       // PnL нетто от живой цены (формула капсулы)
+    val restOnly: Boolean = false,       // B3 v2: не создавать WS-подписку даже в диалоге
 )
 
 @Composable
 private fun CoinCardDialog(p: CoinCardParams, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    // Живая цена: WS-тикер (подписка как в карточке сигнала R86)
-    val wsPrice by LivePriceFeed.subscribe(p.symbol).collectAsState()
+    // B3 v2 не создаёт WS-подписку: её живой ценой служит последний REST-бар.
+    val wsPrice by if (p.restOnly) remember { mutableStateOf(0.0) }
+        else LivePriceFeed.subscribe(p.symbol).collectAsState()
     // Минутные свечи Bybit: первичная загрузка + обновление каждые 15 с
     val chartApi = remember { BybitApi("", "", BybitEnv.MAINNET) }
     val candles by produceState<List<Candle>>(emptyList(), p.symbol) {
@@ -1453,8 +1494,8 @@ private fun CoinCardDialog(p: CoinCardParams, onDismiss: () -> Unit) {
         value = fetch()
         while (true) { delay(15_000); value = fetch() }
     }
-    val live = if (wsPrice > 0) wsPrice
-        else LivePriceFeed.priceIfFresh(p.symbol)
+    val live = if (p.restOnly) candles.lastOrNull()?.close ?: 0.0
+        else if (wsPrice > 0) wsPrice else LivePriceFeed.priceIfFresh(p.symbol)
     val pnl = if (live > 0) p.pnlOf(live) else null
     val dir = if (p.longSide) 1.0 else -1.0
 

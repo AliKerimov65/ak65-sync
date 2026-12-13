@@ -55,7 +55,7 @@ class TradingService : Service() {
                 isAlive = true
                 // IHG/АЦТА-боты живут в том же сервисе — работают после закрытия UI
                 // R305: исключение одного контура не должно ронять подъём остальных
-                runCatching { com.cryptobot.app.engine.IhgBotManager.get(this).resumeIfNeeded() }
+                runCatching { com.cryptobot.app.engine.Ihg3Manager.get(this).resumeIfNeeded() }
                 runCatching { com.cryptobot.app.engine.ActaBotManager.get(this).resumeIfNeeded() }
                 // R271 (Б4): контур дирижёра — автостарт с сервисом при включённой
                 // настройке (по умолчанию ON; одновременно не более двух монет)

@@ -1,39 +1,23 @@
 package com.cryptobot.app.ui
 
-import com.cryptobot.app.engine.Ihg2Leg
-import com.cryptobot.app.engine.Ihg2LegStatus
-import com.cryptobot.app.engine.Ihg2Regime
-import com.cryptobot.app.engine.Ihg2State
-import com.cryptobot.app.engine.IhgLegSide
+import com.cryptobot.app.engine.Ihg3Direction
+import com.cryptobot.app.engine.Ihg3Side
+import com.cryptobot.app.engine.Ihg3State
 
-/** R343: текст карточки повторяет реальные ветки Ihg2EntryCore, а не старую сетку. */
-internal fun ihgRegimeRoute(regime: String): String = when (regime) {
-    Ihg2Regime.TREND_UP.name ->
-        "TREND_UP · ЛОНГ по откату; ШОРТ только в защищённом окне разворота"
-    Ihg2Regime.TREND_DOWN.name ->
-        "TREND_DOWN · ШОРТ по откату; ЛОНГ только в защищённом окне разворота"
-    Ihg2Regime.RANGE.name ->
-        "RANGE · только подтверждённые границы; середина диапазона запрещена"
-    Ihg2Regime.UNCERTAIN.name ->
-        "UNCERTAIN · только полный план в свежем защищённом окне разворота"
-    else -> "режим уточняется · самостоятельного сетапа нет"
+internal fun ihg3DirectionText(direction: Ihg3Direction): String = when (direction) {
+    Ihg3Direction.LONG -> "LONG · новые циклы только LONG"
+    Ihg3Direction.SHORT -> "SHORT · новые циклы только SHORT"
+    Ihg3Direction.MIXED -> "РАЗНОБОЙ · новых циклов нет"
 }
 
-internal fun ihgHtfDirection(direction: Int): String = when {
-    direction > 0 -> "вверх"
-    direction < 0 -> "вниз"
-    else -> "нейтрально"
+internal fun ihg3NearestText(state: Ihg3State, side: Ihg3Side, atr: Double): String {
+    val distance = state.nearestEntryAtr(side, atr) ?: return "входов нет"
+    val zone = when { distance <= 0.5 -> "БЛИЗКО"; distance <= 2.0 -> "РАБОЧАЯ"; else -> "ДАЛЕКО" }
+    return "%.2f ATR · %s".format(distance, zone)
 }
 
-/**
- * Последний реальный паспорт стороны: сначала по времени решения, затем по id.
- * PLACED — выставленный план, FILLED — паспорт уже открытой позиции. Старые
- * механические лоты без decisionId сюда не попадают и не выдаются за план мозга.
- */
-internal fun ihgLatestDecisionLeg(state: Ihg2State, side: IhgLegSide): Ihg2Leg? =
-    state.legs.asSequence()
-        .filter {
-            it.side == side && it.decisionId.isNotBlank() && it.qty > 0 &&
-                (it.status == Ihg2LegStatus.PLACED || it.status == Ihg2LegStatus.FILLED)
-        }
-        .maxWithOrNull(compareBy<Ihg2Leg> { it.placedMs }.thenBy { it.id })
+internal fun ihg3ProfitFactor(state: Ihg3State): Double {
+    val profit = state.recentRounds.filter { it.netPnl > 0 }.sumOf { it.netPnl }
+    val loss = -state.recentRounds.filter { it.netPnl < 0 }.sumOf { it.netPnl }
+    return if (loss > 0) profit / loss else if (profit > 0) Double.POSITIVE_INFINITY else 0.0
+}

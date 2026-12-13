@@ -1,0 +1,100 @@
+package com.cryptobot.app.capsule
+
+import com.cryptobot.app.data.Candle
+import com.cryptobot.app.scanner.SweepDetector
+import com.cryptobot.app.scanner.SweepEvent
+import com.cryptobot.app.scanner.SweepLevel
+
+/** Детерминированные правила B3 v2. Android, REST и WebSocket здесь отсутствуют. */
+object B3Logic {
+    const val ACCEPTANCE_MS = 60_000L
+    const val MAX_SAME_SIDE = 3
+    const val BASE_TF_MIN = 15
+
+    enum class EventState { ARMED, PIERCING, RETURNED, ACCEPTED, ENTRY, MANAGE, EXIT }
+
+    /** Позиции и активные события вместе резервируют слоты. */
+    fun discoveryEnabled(positionCount: Int, candidateCount: Int, maxOpen: Int): Boolean =
+        positionCount + candidateCount < maxOpen.coerceIn(1, 5)
+
+    fun correctSide(longSide: Boolean, level: Double, price: Double): Boolean =
+        level > 0.0 && price > 0.0 && if (longSide) price >= level else price <= level
+
+    /** Один quality gate для confirmed1h и openPierce. */
+    fun qualityAccepted(event: SweepEvent, funding: Double): Boolean =
+        event.pierceExtremum > 0.0 &&
+            event.depthPct >= SweepDetector.MIN_PIERCE_PCT * 100.0 &&
+            event.volRatio >= SweepDetector.VOL_MULT &&
+            event.wickPct >= SweepDetector.WICK_MIN_PCT &&
+            kotlin.math.abs(funding) < SweepDetector.FUNDING_CTX_MAX
+
+    fun directionalAllowed(longSide: Boolean, activeSides: List<Boolean>): Boolean =
+        activeSides.count { it == longSide } < MAX_SAME_SIDE
+
+    data class CandidateState(
+        val state: EventState,
+        val extremum: Double,
+        val awaitingRetest: Boolean,
+        val retestSeen: Boolean,
+        val returnedMs: Long,
+    )
+
+    /**
+     * REST-тик события. Исторический возврат с awaitingRetest=true не даёт вход:
+     * нужен новый уход за уровень и возврат. Повторная потеря уровня после
+     * обычного RETURNED отменяет событие. Только устойчивый reclaim → ACCEPTED.
+     */
+    fun candidateTick(
+        longSide: Boolean,
+        level: Double,
+        price: Double,
+        awaitingRetest: Boolean,
+        retestSeen: Boolean,
+        returnedMs: Long,
+        extremum: Double,
+        nowMs: Long,
+    ): CandidateState {
+        if (awaitingRetest) {
+            if (!correctSide(longSide, level, price)) {
+                val ext = if (extremum <= 0.0) price else if (longSide)
+                    minOf(extremum, price) else maxOf(extremum, price)
+                return CandidateState(EventState.RETURNED, ext, true, true, 0L)
+            }
+            if (retestSeen) {
+                return CandidateState(EventState.RETURNED, extremum, false, true, nowMs)
+            }
+            return CandidateState(EventState.RETURNED, extremum, true, false, 0L)
+        }
+        if (!correctSide(longSide, level, price)) {
+            return CandidateState(EventState.EXIT, extremum, false, retestSeen, returnedMs)
+        }
+        val accepted = returnedMs > 0L && nowMs - returnedMs >= ACCEPTANCE_MS
+        return CandidateState(if (accepted) EventState.ACCEPTED else EventState.RETURNED,
+            extremum, false, retestSeen, returnedMs)
+    }
+
+    /** Ближайшие реальные пулы противоположной ликвидности; TP1 обязателен. */
+    fun structuralTargets(
+        entry: Double,
+        stopPct: Double,
+        longSide: Boolean,
+        levels: List<SweepLevel>,
+    ): Pair<Double, Double>? = B4Logic.structuralTargets(entry, stopPct, longSide, levels)
+
+    fun netR(entry: Double, target: Double, stopPct: Double, longSide: Boolean,
+             roundFeePct: Double): Double {
+        if (entry <= 0.0 || stopPct <= 0.0) return Double.NEGATIVE_INFINITY
+        val dir = if (longSide) 1.0 else -1.0
+        val grossPct = (target - entry) * dir / entry * 100.0
+        return (grossPct - roundFeePct) / stopPct
+    }
+
+    fun reclaimInvalid(longSide: Boolean, level: Double, closed5m: List<Candle>): Boolean =
+        B4Logic.reclaimInvalid(longSide, level, closed5m)
+
+    fun trailingStop(longSide: Boolean, currentStop: Double, closed5m: List<Candle>): Double =
+        B4Logic.trailingStop(longSide, currentStop, closed5m)
+
+    fun stagnationDue(lastProgressMs: Long, limitMs: Long, nowMs: Long): Boolean =
+        B4Logic.stagnationDue(lastProgressMs, limitMs, nowMs)
+}

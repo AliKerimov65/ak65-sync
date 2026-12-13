@@ -3,7 +3,8 @@ package com.cryptobot.app
 import com.cryptobot.app.data.ActaRevival
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.engine.ActaBotEngine
-import com.cryptobot.app.engine.Ihg2Engine
+import com.cryptobot.app.engine.Ihg3Config
+import com.cryptobot.app.engine.Ihg3Grid
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
@@ -83,8 +84,9 @@ class ActaRevivalPlanTest {
     }
 
     @Test
-    fun `IHG MIN_EDGE_MULT - решение 4 аудита (четыре, основа maker плюс taker)`() {
-        assertEquals("аудит 01.12 Решение 4", 4.0, Ihg2Engine.MIN_EDGE_MULT, 1e-12)
+    fun `IHG-3 экономический шаг покрывает комиссии и проскальзывание`() {
+        val step = Ihg3Grid.step(100.0, 0.01, Ihg3Config("t", "BTCUSDT"))
+        assertEquals(0.42, step, 1e-9)
     }
 
     @Test

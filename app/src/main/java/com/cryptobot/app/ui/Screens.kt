@@ -49,7 +49,7 @@ import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.engine.ActaBotManager
 import com.cryptobot.app.engine.BotsPerfSummary
-import com.cryptobot.app.engine.IhgBotManager
+import com.cryptobot.app.engine.Ihg3Manager
 import com.cryptobot.app.engine.ScannerPerfStats
 import com.cryptobot.app.service.TradingService
 import kotlinx.coroutines.Dispatchers
@@ -154,11 +154,11 @@ fun DashboardScreen() {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
 
-    val gridManager = remember { IhgBotManager.get(context) }
+    val gridManager = remember { Ihg3Manager.get(context) }
     val actaManager = remember { ActaBotManager.get(context) }
     val gridBots by gridManager.bots.collectAsState()
     val actaBots by actaManager.bots.collectAsState()
-    val gridEnginesVer by gridManager.enginesVersion.collectAsState()
+    val gridEnginesVer = gridBots
     val scannerEngine = remember { com.cryptobot.app.engine.ScannerOrderEngine.get(context) }
     val scannerOrders by scannerEngine.orders.collectAsState()
     // R388 «ФИНАЛЬНЫЙ ДЕМОНТАЖ»: ScannerLoop изъят — сканирование ведут
@@ -176,7 +176,7 @@ fun DashboardScreen() {
     // Суммарные комиссии ботов (IHG + АЦТА)
     val botsFees by produceState<Double?>(null, gridBots, actaBots, gridEnginesVer) {
         val flows: List<kotlinx.coroutines.flow.Flow<Double>> =
-            gridBots.mapNotNull { gridManager.statesOf(it.id) }.map { f -> f.map { it.feesPaidTotal } } +
+            gridBots.mapNotNull { gridManager.statesOf(it.id) }.map { f -> f.map { it.feesPaid } } +
             actaBots.mapNotNull { actaManager.statesOf(it.id) }.map { f -> f.map { it.feesTotal } }
         if (flows.isNotEmpty()) {
             kotlinx.coroutines.flow.combine(flows) { it.sum() }.collect { value = it }
@@ -195,7 +195,7 @@ fun DashboardScreen() {
     // накопители персистятся движками); сканер — скопы «Сегодня»/«Всего»
     // ScannerPerfStats (накопитель вытесненных + живое окно ордеров), та же
     // методика, что в шапке AlgoTrading.
-    val ihgStates by produceState<List<com.cryptobot.app.engine.Ihg2State>>(
+    val ihgStates by produceState<List<com.cryptobot.app.engine.Ihg3State>>(
         emptyList(), gridBots, gridEnginesVer) {
         val flows = gridBots.mapNotNull { cfg -> gridManager.statesOf(cfg.id) }
         if (flows.isNotEmpty()) {
@@ -753,7 +753,7 @@ fun SettingsScreen() {
 @Composable
 private fun JournalsSection() {
     val context = LocalContext.current
-    val ihg = remember { com.cryptobot.app.engine.IhgBotManager.get(context) }
+    val ihg = remember { com.cryptobot.app.engine.Ihg3Manager.get(context) }
     val acta = remember { com.cryptobot.app.engine.ActaBotManager.get(context) }
     val scanner = remember { com.cryptobot.app.engine.ScannerOrderEngine.get(context) }
     val ihgBots by ihg.bots.collectAsState()
@@ -803,14 +803,6 @@ private fun JournalsSection() {
     ihgBots.forEach { cfg ->
         JournalEntryRow("IHG · " + cfg.symbol,
             botEvents[cfg.id] ?: emptyList()) { ihg.exportBotJournal(cfg.id) }
-        JournalEntryRow("IHG TCN · ${cfg.symbol} · читаемый ledger", emptyList(),
-            streamExport = { writer -> ihg.writeNeuralLedger(cfg.id, writer) }) {
-            ihg.exportNeuralLedger(cfg.id)
-        }
-        JournalEntryRow("IHG TCN · ${cfg.symbol} · JSONL для replay", emptyList(),
-            streamExport = { writer -> ihg.writeNeuralLedger(cfg.id, writer, jsonl = true) }) {
-            ihg.exportNeuralLedger(cfg.id, jsonl = true)
-        }
     }
     if (sharedEvents.isNotEmpty())
         JournalEntryRow("IHG · Общий (события без привязки к боту)", sharedEvents.asReversed()) {
@@ -997,7 +989,7 @@ private fun JournalExportInstruction() {
 private fun writeAllJournalsExport(
     out: java.io.Writer,
     context: android.content.Context,
-    ihg: com.cryptobot.app.engine.IhgBotManager,
+    ihg: com.cryptobot.app.engine.Ihg3Manager,
     acta: com.cryptobot.app.engine.ActaBotManager,
     scanEvents: List<String>,
 ) {
@@ -1020,9 +1012,6 @@ private fun writeAllJournalsExport(
         out.appendLine()
         out.appendLine("╔══ IHG · " + cfg.symbol + " · ОБЩИЙ ЖУРНАЛ ══")
         ihg.writeBotJournal(cfg.id, out)
-        out.appendLine()
-        out.appendLine("╔══ IHG TCN · " + cfg.symbol + " · EVENT LEDGER ══")
-        ihg.writeNeuralLedger(cfg.id, out)
     }
     out.appendLine()
     out.appendLine("╔══ IHG · ОБЩИЙ ЖУРНАЛ (события без привязки к боту) ══")

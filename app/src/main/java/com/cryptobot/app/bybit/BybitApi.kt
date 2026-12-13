@@ -363,6 +363,25 @@ class BybitApi(
         return if (bq + aq > 0) (bq - aq) / (bq + aq) else 0.0
     }
 
+    data class OrderbookSnapshot(val bid: Double, val ask: Double, val depthUsdt: Double)
+
+    /** IHG-3: только лучшие цены и денежная глубина top-N; CVD/OI не запрашиваются. */
+    suspend fun orderbookSnapshot(symbol: String, limit: Int = 25, category: String = "linear"): OrderbookSnapshot {
+        val result = get("/v5/market/orderbook", mapOf(
+            "category" to category, "symbol" to symbol, "limit" to limit.toString()))
+        val bids = result.getJSONArray("b"); val asks = result.getJSONArray("a")
+        fun level(a: org.json.JSONArray, i: Int): Pair<Double, Double> {
+            val row = a.getJSONArray(i)
+            return (row.optString(0).toDoubleOrNull() ?: 0.0) to (row.optString(1).toDoubleOrNull() ?: 0.0)
+        }
+        var depth = 0.0
+        for (i in 0 until bids.length()) level(bids, i).let { depth += it.first * it.second }
+        for (i in 0 until asks.length()) level(asks, i).let { depth += it.first * it.second }
+        val bid = if (bids.length() > 0) level(bids, 0).first else 0.0
+        val ask = if (asks.length() > 0) level(asks, 0).first else 0.0
+        return OrderbookSnapshot(bid, ask, depth / 2.0)
+    }
+
     /**
      * R184 Э1 «СЕНСОРЫ»: CVD-поток по публичным сделкам (GET /v5/market/recent-trade,
      * публичный, официальный эндпоинт v5; side — сторона ТЕЙКЕРА). Возвращает

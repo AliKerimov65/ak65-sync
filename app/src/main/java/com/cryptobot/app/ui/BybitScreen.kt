@@ -34,8 +34,8 @@ import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.BybitPortfolio
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.engine.ActaBotManager
-import com.cryptobot.app.engine.IhgBotManager
-import com.cryptobot.app.engine.ihgManagedMark
+import com.cryptobot.app.engine.Ihg3Manager
+import com.cryptobot.app.engine.ihg3ManagedMark
 import com.cryptobot.app.rescue.RescueBlock
 import com.cryptobot.app.scout.ScoutBlock
 import com.cryptobot.app.scout.ScoutWatcher
@@ -91,7 +91,7 @@ fun BybitScreen() {
     // R92: позиции под управлением ботов/сканера — для них «Спасатель» работает
     // в режиме «только анализ» (не трогаем чужие позиции)
     val actaMgr = remember { ActaBotManager.get(context) }
-    val ihgMgr = remember { IhgBotManager.get(context) }
+    val ihgMgr = remember { Ihg3Manager.get(context) }
     val actaBots by actaMgr.bots.collectAsState()
     val ihgBots by ihgMgr.bots.collectAsState()
     val managedSymbols: Map<String, String> = run {
@@ -103,7 +103,7 @@ fun BybitScreen() {
         // остановленный ("") позицию не блокирует — «Спасатель» доступен
         ihgBots.forEach { cfg ->
             val running = ihgMgr.statesOf(cfg.id)?.value?.running == true
-            m.putIfAbsent(cfg.symbol, ihgManagedMark(running))   // Ф4: только работающий держит символ
+            m.putIfAbsent(cfg.symbol, ihg3ManagedMark(running))   // Ф4: только работающий держит символ
         }
         prefs.loadScannerOrders().filter { it.isActive }
             .forEach { m.putIfAbsent(it.symbol, "сканер (AlgoTrading)") }

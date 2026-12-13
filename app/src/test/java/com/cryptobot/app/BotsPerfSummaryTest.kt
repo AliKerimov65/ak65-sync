@@ -2,7 +2,9 @@ package com.cryptobot.app
 
 import com.cryptobot.app.data.ActaState
 import com.cryptobot.app.engine.BotsPerfSummary
-import com.cryptobot.app.engine.Ihg2State
+import com.cryptobot.app.engine.Ihg3Round
+import com.cryptobot.app.engine.Ihg3Side
+import com.cryptobot.app.engine.Ihg3State
 import com.cryptobot.app.engine.ScannerPerfStats
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,6 +20,14 @@ import org.junit.Test
 class BotsPerfSummaryTest {
 
     private val nowMs = 1_700_000_000_000L   // фиксированный момент для тестов
+
+    private fun ihg(id: String, running: Boolean, day: Long, dayPnl: Double,
+        realized: Double, closed: Int, wins: Int): Ihg3State = Ihg3State(
+        botId = id, symbol = "BTCUSDT", running = running, equity = 1000.0,
+        dayKeyUtc = day, dayNetPnl = dayPnl, dayDeals = 3, dayWins = 2,
+        realizedPnl = realized,
+        recentRounds = List(closed) { i -> Ihg3Round("$id-$i", Ihg3Side.LONG, 100.0, nowMs,
+            if (i < wins) 1.0 else -1.0) })
 
     private fun perfTotals(closed: Int, wins: Int, pnl: Double) =
         ScannerPerfStats.PerfTotals(
@@ -71,18 +81,8 @@ class BotsPerfSummaryTest {
     @Test
     fun `ihgBlock сутки только от ботов с актуальным ключом суток`() {
         val dayKey = nowMs / 86_400_000L
-        val fresh = Ihg2State(
-            id = "f", running = true, dayKeyUtc = dayKey,
-            dayPnl = 5.5, dayNetPnl = 5.5, dayDeals = 3, dayWins = 2,
-            realizedPnl = 20.0,
-            cyclesClosedL = 6, cyclesClosedS = 2,
-            cyclesWonL = 4, cyclesWonS = 1)
-        val stale = Ihg2State(
-            id = "s", running = false, dayKeyUtc = dayKey - 1,
-            dayPnl = 9.0, dayDeals = 7, dayWins = 5,
-            realizedPnl = -2.5,
-            cyclesClosedL = 3, cyclesClosedS = 1,
-            cyclesWonL = 1)
+        val fresh = ihg("f", true, dayKey, 5.5, 20.0, 8, 5)
+        val stale = ihg("s", false, dayKey - 1, 9.0, -2.5, 4, 1)
         val b = BotsPerfSummary.ihgBlock(listOf(fresh, stale), nowMs)
         // сутки — только «свежий» бот: вчерашние накопители не засчитаны
         assertEquals(3, b.todayDeals); assertEquals(2, b.todayWins)
@@ -151,12 +151,7 @@ class BotsPerfSummaryTest {
         val scanner = BotsPerfSummary.scannerBlock(
             perfTotals(closed = 2, wins = 1, pnl = 4.5),
             perfTotals(closed = 9, wins = 5, pnl = -1.25), running = true)
-        val ihg = BotsPerfSummary.ihgBlock(listOf(Ihg2State(
-            id = "f", running = true, dayKeyUtc = dayKey,
-            dayPnl = 5.5, dayNetPnl = 5.5, dayDeals = 3, dayWins = 2,
-            realizedPnl = 20.0,
-            cyclesClosedL = 6, cyclesClosedS = 2,
-            cyclesWonL = 4, cyclesWonS = 1)), nowMs)
+        val ihg = BotsPerfSummary.ihgBlock(listOf(ihg("f", true, dayKey, 5.5, 20.0, 8, 5)), nowMs)
         val acta = BotsPerfSummary.actaBlock(listOf(ActaState(
             id = "f", status = "RUNNING", dayStamp = stamp, dayStartNet = 100.0,
             realizedNet = 108.25, dayDeals = 4, dayWins = 3,

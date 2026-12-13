@@ -51,6 +51,5 @@ data class PositionInfo(
 )
 
 // ============================== GRID BOT ==============================
-// v4.27.0: классический грид-бот (ограниченная сетка) полностью заменён на
-// Infinity Hedge Grid (IHG) по ТЗ — см. engine/IhgModels.kt, engine/IhgEngine.kt,
-// engine/IhgBotManager.kt. Старые модели удалены.
+// Актуальный хедж-грид находится в engine/Ihg3Models.kt и engine/Ihg3Manager.kt.
+// Старые ограниченные сетки и прежние модели удалены.

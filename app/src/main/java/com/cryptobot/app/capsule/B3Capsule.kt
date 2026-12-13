@@ -3,16 +3,16 @@ package com.cryptobot.app.capsule
 import android.content.Context
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
-import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.data.Ticker
 import com.cryptobot.app.engine.DirectionEngine
+import com.cryptobot.app.engine.SimFillModel
 import com.cryptobot.app.engine.WalletMirror
-import com.cryptobot.app.scanner.ScannerTfStats
 import com.cryptobot.app.scanner.SweepDetector
 import com.cryptobot.app.scanner.SweepDir
 import com.cryptobot.app.scanner.SweepEvent
+import com.cryptobot.app.scanner.SweepLevel
 import com.cryptobot.app.scanner.SweepLevels
 import com.cryptobot.app.scanner.SweepStats
 import kotlinx.coroutines.CoroutineScope
@@ -27,112 +27,103 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * R398 «Б3-СВИП-СНАЙПЕР» — контур Блока 3 перенесён с поздней цепочки
- * «CHoCH → OTE-ретрейс» на само событие ликвидности (причина: журнал
- * 10.12 — матожидание −0.51R/сд, TP1@1.5R недостижим 0/4, стопы ровно
- * 2.5% клампом внутри шума ATR 3–6%, смерть за 6–15 минут; ожидание
- * CHoCH+OTE давало и редкость, и запоздалость входа).
+ * B3 v2 «СВИП-СНАЙПЕР» — автономный REST-only SIM-контур Bybit V5.
  *
- * ДОКТРИНА (та же сторона, что у Б1/Б4/Б2-РЕВЕРС — против сбора
- * ликвидности; сильная сторона Б3 — карта ЗНАЧИМЫХ уровней и лестница
- * свинговых целей):
- *   ДЕТЕКТОР: свип уровня ликвидности 1H/4H (SweepLevels: вчерашний
- *     хай/лоу, Азия, EQH/EQL, свинг-кластеры 4H) — либо подтверждённый
- *     возвратом на 1H (свежесть ≤4ч), либо ЖИВОЙ прокол, по которому
- *     рабочий ТФ (≤30м) уже закрылся обратно за уровень.
- *   ВХОД: маркет по подтверждению возврата (taker), анти-догон — цена
- *     не дальше 0.75×ATR1h за уровнем. CHoCH НЕ требуется: ждём минуты
- *     (бар возврата), а не часы структуры — сетапов в разы больше.
- *   СТОП: за экстремум выноса + буфер max(p50 выносов ТФ, 0.3×ATR) +
- *     джиттер R135 + увод с круглых. Коридор риска 0.25–2.5% — ГЕЙТ
- *     (шире/уже — сделки нет), а не кламп: стоп внутри шума запрещён.
- *   ЦЕЛИ: TP1 = 1R (50% → Б/У+комиссии круга taker), TP2 = min(2.5R,
- *     медиана ног) 30%, раннер 20% — трал после TP3 min(3.5R, 1.5×медианы),
- *     дистанция max(0.25%, 0.75×ATR ТФ). Гейт экономики: RR до TP2 ≥ 1.8.
- *   Тайм-стоп min(mult×ожид., 6ч) с Б/У-продлением — как прежде.
- * Эмиссия ≤1/2ч на символ; антидубль R391; BTC-гейт |24ч| ≥ 5% против.
- * Сетапы R1/R2 (RSI-див/BOS после CHoCH) УПРАЗДНЕНЫ — та же поздняя
- * доктрина; статистика сетапов ведётся по линии R3.
- *
- * БАЗА ДАННЫХ: D1 tickers("linear"); D2 klines рабочего ТФ ×300 (AUTO,
- * дефолт 15м, KlineSeriesCache); D3 1H×220 + 4H×200 (уровни/свип, TTL
- * 15/60 мин); D4 живая цена — общий WebSocket (LivePriceFeed).
- * Настройки Ali: слоты 1..5 (Prefs.b3cMaxOpen); лимит депозита ручной/
- * АВТО; риск scannerB3RiskPct (0.5–1.0%); ТФ scannerTfB3Mode.
- *
- * Никаких связей: ScannerLoop, TwoBlockEngine, ScannerOrderEngine,
- * PositionAdvisor, RouterCore, AutoWatch к капсуле НЕ подключены.
+ * Событие levelId+direction+pierceTime проходит ARMED→PIERCING→RETURNED→
+ * ACCEPTED→ENTRY→MANAGE→EXIT. Исторический возврат 1H только вооружает
+ * свежий retest. Вход — после acceptance на правильной стороне уровня.
+ * Позиции и кандидаты резервируют слоты: 5/5 = MANAGE ONLY, ноль discovery.
+ * WebSocket, LivePriceFeed и tick-listeners не используются вообще.
  */
 object B3Capsule {
-
-    // ---- устав капсулы (перенос B3_* из TwoBlockEngine без форка) ----
-    const val BARS_TF = 300                 // глубина серии рабочего ТФ
+    const val BARS_TF = 300
     const val MIN_BARS_TF = 60
-    const val BARS_1H = 220                 // R3: полнота SweepStats ≥200
+    const val BARS_1H = 220
     const val MIN_BARS_1H = 200
-    const val BARS_4H = 200                 // R3: свинг-кластеры 30 суток + запас
+    const val BARS_4H = 200
     const val MIN_BARS_4H = 60
     const val TTL_1H_MS = 15L * 60_000L
     const val TTL_4H_MS = 60L * 60_000L
-    const val TTL_TF_MS = 180_000L          // пересекается с границей бара
-    const val SCAN_OFFSET_MS = 7_000L       // проход через 7с после закрытия бара ТФ
-    const val TICK_MS = 20_000L             // ведение позиций по WS-ценам
-    const val UNIVERSE_N = 60               // поле боя разворотника
+    const val TTL_TF_MS = 180_000L
+    const val SCAN_OFFSET_MS = 7_000L
+    const val TICK_MS = 20_000L
+    const val UNIVERSE_N = 80
     const val UNIVERSE_MIN_TURNOVER = 20_000_000.0
-    // геометрия/гейты R398 «СВИП-СНАЙПЕР»
-    const val SL_BUFFER_MIN_ATR = 0.3       // буфер SL: max(p50 выносов ТФ, 0.3×ATR)
-    const val SL_JITTER_MAX_FRAC = 0.35     // R135: джиттер анти-охоты (доля буфера)
-    const val RISK_MIN_PCT = 0.25           // коридор риска — ГЕЙТ (не кламп!):
-    const val RISK_MAX_PCT = 2.5            // стоп вне 0.25–2.5% → сделки нет
-    const val SWEEP_FRESH_MS = 4L * 3_600_000L  // свежесть 1H-подтверждённого свипа
-    const val CHASE_MAX_ATR1H = 0.75        // анти-догон: вход ≤0.75×ATR1h за уровнем
-    const val OPEN_PIERCE_TF_MAX_MIN = 30   // живой прокол + возврат рабочего ТФ ≤30м
-    const val TP1_R = 1.0                   // TP1 = 1R (достижимость доказана Б1/Б2Р)
-    const val TP2_R = 2.5                   // TP2 = min(2.5R, медиана ног)
-    const val TP3_REF_R = 3.5               // раннер-ориентир = min(3.5R, 1.5×медианы)
+    const val SL_BUFFER_MIN_ATR = 0.3
+    const val SL_JITTER_MAX_FRAC = 0.35
+    const val RISK_MIN_PCT = 0.25
+    const val RISK_MAX_PCT = 2.5
+    const val SWEEP_FRESH_MS = 4L * 3_600_000L
+    const val CHASE_MAX_ATR1H = 0.75
+    const val OPEN_PIERCE_TF_MAX_MIN = 30
     const val TP1_FRAC = 0.50
-    const val TP2_FRAC = 0.30               // раннер = 1 − TP1 − TP2 = 0.20
-    const val TP2_EXPECTED_FRAC = 1.0
-    const val TP3_EXPECTED_FRAC = 1.5
-    const val RR2_NET_MIN = 1.8             // гейт экономики: RR до TP2 нетто ≥ 1.8
+    const val TP2_FRAC = 0.30
+    const val RR2_NET_MIN = 1.8
     const val TIME_STOP_MAX_MS = 6L * 3_600_000L
-    const val R3_LIMIT_MS = 2L * 3_600_000L   // эмиссия ≤ 1/2ч на символ
-    const val BTC_HARD_PCT = 5.0            // |BTC 24ч| ≥ 5% против хода — стоп
-    const val TP3_TRAIL_PCT = 0.25          // дистанция трала раннера: max(0.25%,
-    const val TP3_TRAIL_ATR = 0.75          //   0.75×ATR ТФ) — бывш. ScannerRisk
-    const val MAKER_FEE_PCT = 0.02          // тейки лимитом — maker
-    const val TAKER_FEE_PCT = 0.055         // вход/стоп/тайм-стоп/трал маркетом — taker
-    const val BE_FEE_ROUND_PCT = 2.0 * TAKER_FEE_PCT * 1.1  // Б/У = круг taker ×1.1
+    const val R3_LIMIT_MS = 2L * 3_600_000L
+    const val BTC_HARD_PCT = 5.0
+    const val SPREAD_MAX_PCT = 0.10
+    const val MAKER_FEE_PCT = 0.02
+    const val TAKER_FEE_PCT = 0.055
+    const val BE_FEE_ROUND_PCT = 2.0 * TAKER_FEE_PCT * 1.1
     const val JOURNAL_CAP = 400
     const val DEPOSIT_DEF = 1000.0
 
     enum class Setup { R1, R2, R3 }
 
-    /** Открытая позиция капсулы (paper, нетто-учёт taker-вход/maker-тейки). */
-    data class Position(
-        val id: String, val symbol: String, val longSide: Boolean, val setup: Setup,
-        val entry: Double, val sl: Double, val initQty: Double, val qty: Double,
-        val tp1: Double, val tp2: Double, val tp3: Double,
-        val bornMs: Long, val riskUsdt: Double, val atrTf: Double,
-        val stage: Int,                 // 0 — до TP1, 1 — TP1 взят, 2 — TP2 взят (раннер)
-        val beMoved: Boolean, val timeStopMs: Long, val timeStopDurMs: Long,
-        val timeStopExtended: Boolean,
-        val trailArmed: Boolean, val peak: Double,
-        val realizedNet: Double,        // накопленный нетто частичных фиксаций
+    data class Candidate(
+        val id: String, val symbol: String, val longSide: Boolean,
+        val levelId: String, val levelType: String, val levelPrice: Double,
+        val pierceMs: Long, val state: B3Logic.EventState,
+        val extremum: Double, val returnedMs: Long,
+        val awaitingRetest: Boolean, val retestSeen: Boolean,
+        val deadlineMs: Long, val tfMin: Int, val atrTf: Double, val atr1h: Double,
+        val volRatio: Double, val wickPct: Double, val depthPct: Double,
+        val funding: Double, val nextFundingMs: Long, val confKind: String,
     )
 
-    // ---- состояние ----
+    data class Position(
+        val id: String, val symbol: String, val longSide: Boolean,
+        val setup: Setup = Setup.R3,
+        val eventId: String = id,
+        val levelPrice: Double = 0.0,
+        val entry: Double, val sl: Double, val initQty: Double, val qty: Double,
+        val tp1: Double, val tp2: Double,
+        val bornMs: Long, val riskUsdt: Double,
+        val riskPct0: Double = abs(entry - sl) / entry * 100.0,
+        val atrTf: Double = 0.0, val tfMin: Int = B3Logic.BASE_TF_MIN,
+        val timeStopDurMs: Long = TIME_STOP_MAX_MS,
+        val stage: Int = 0, val beMoved: Boolean = false,
+        val trailArmed: Boolean = false, val peak: Double = entry,
+        val realizedNet: Double = 0.0,
+        val mfeR: Double = 0.0, val maeR: Double = 0.0,
+        val lastProgressMs: Long = bornMs,
+        val fundingNet: Double = 0.0,
+        val nextFundingMs: Long = 0L, val lastFundingMs: Long = 0L,
+        val feesPaid: Double = initQty * entry * TAKER_FEE_PCT / 100.0,
+        val volRatio: Double = 0.0, val wickPct: Double = 0.0,
+        val depthPct: Double = 0.0,
+    )
+
+    internal data class Plan(
+        val entry: Double, val sl: Double, val slPct: Double,
+        val tp1: Double, val tp2: Double, val rrNet: Double,
+        val timeStopDurMs: Long, val why: String,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @Volatile private var started = false
     @Volatile private var prefs: Prefs? = null
-
     private val tfSeries = KlineSeriesCache(BARS_TF, MIN_BARS_TF, TTL_TF_MS)
     private val h1Series = KlineSeriesCache(BARS_1H, MIN_BARS_1H, TTL_1H_MS)
     private val h4Series = KlineSeriesCache(BARS_4H, MIN_BARS_4H, TTL_4H_MS)
+    private val m5Series = KlineSeriesCache(40, 8, 60_000L)
     @Volatile private var nextScanAtMs = 0L
-    @Volatile private var tfMinUsed = 15
+    @Volatile private var tfMinUsed = B3Logic.BASE_TF_MIN
+    private val handledEvents = LinkedHashSet<String>()
 
     @Volatile var positions: List<Position> = emptyList(); private set
+    @Volatile var activeCandidates: List<Candidate> = emptyList(); private set
     @Volatile var lastPassInfo: String = "ещё не было прохода"; private set
     @Volatile var todayNet: Double = 0.0; private set
     @Volatile var closedToday: Int = 0; private set
@@ -142,49 +133,40 @@ object B3Capsule {
 
     fun fmtP(v: Double): String = fmt(v)
 
-    /** Эффективный лимит депозита: авто (кошелёк Bybit, свежий снимок) или ручной. */
     fun depositLimit(p: Prefs): Double {
         if (p.b3cDepositAuto) {
             val snap = WalletMirror.snap.value
             if (snap != null && snap.isFresh(System.currentTimeMillis()) && snap.equity > 0)
                 return snap.equity
         }
-        return p.b3cDepositManualUsdt.takeIf { it > 0 } ?: DEPOSIT_DEF
+        return p.b3cDepositManualUsdt.takeIf { it > 0.0 } ?: DEPOSIT_DEF
     }
 
-    fun depositModeLabel(p: Prefs): String =
-        if (p.b3cDepositAuto) {
-            val snap = WalletMirror.snap.value
-            if (snap != null && snap.isFresh(System.currentTimeMillis()) && snap.equity > 0)
-                "авто · кошелёк Bybit"
-            else "авто · кошелёк недоступен → ручной"
-        } else "ручной"
+    fun depositModeLabel(p: Prefs): String = if (p.b3cDepositAuto) {
+        val snap = WalletMirror.snap.value
+        if (snap != null && snap.isFresh(System.currentTimeMillis()) && snap.equity > 0)
+            "авто · кошелёк Bybit" else "авто · кошелёк недоступен → ручной"
+    } else "ручной"
 
-    /** Раздельная статистика дня по сетапам: "R1 2/3 · +1.20$" на сетап. */
     fun setupStatsLines(p: Prefs): List<String> {
         val root = runCatching { JSONObject(p.b3cSetupStats) }.getOrElse { return emptyList() }
         return Setup.entries.map { s ->
             val a = root.optJSONArray(s.name)
-            if (a == null || a.optInt(0) == 0) "${s.name}: сделок нет"
-            else {
-                val cl = a.optInt(0); val w = a.optInt(1); val net = a.optDouble(2)
+            if (a == null || a.optInt(0) == 0) "${s.name}: сделок нет" else {
+                val cl = a.optInt(0); val w = a.optInt(1); val net = finite(a.optDouble(2))
                 "${s.name}: $cl сд. · WR ${w * 100 / cl}% · нетто ${fmtS(net)} USDT"
             }
         }
     }
 
-    // ================= РУБИЛЬНИК / ЗАПУСК =================
-
     fun isEnabled(context: Context): Boolean = Prefs(context).b3cEnabled
 
-    /** Единая точка запуска (CryptoBotApp). Идемпотентно. */
     fun ensureLoop(context: Context) {
         if (started) return
         started = true
         prefs = Prefs(context.applicationContext)
         restore()
         nextScanAtMs = System.currentTimeMillis() + 20_000L
-        // R386: вся сетевая работа капсулы — трафик контура «Б3 · Капсула»
         scope.launch(com.cryptobot.app.data.TrafficMeter.asElement(
             com.cryptobot.app.data.TrafficMeter.B3C)) {
             while (true) {
@@ -193,34 +175,46 @@ object B3Capsule {
                     runCatching { tick(p) }.onFailure { e ->
                         log("ОШИБКА", "—", "тик упал: ${e.javaClass.simpleName}: ${e.message}")
                     }
-                } else {
-                    LivePriceFeed.setWanted(WS_OWNER, emptySet())
                 }
                 delay(TICK_MS)
             }
         }
     }
 
-    // ================= ТИК: ведение + проход по границе бара =================
-
+    /** MANAGE не зависит от DISCOVERY. В паузе между проходами холостых запросов нет. */
     private suspend fun tick(p: Prefs) {
         val now = System.currentTimeMillis()
         rollDay(p, now)
-        manage(now)
-        // R386 «ДИЕТА WS»: подписки ленты — только активные символы капсулы
-        LivePriceFeed.setWanted(WS_OWNER, positions.map { it.symbol }.toSet())
-        if (now >= nextScanAtMs) {
-            runCatching { runPass(p, now) }.onFailure { e ->
+        val maxOpen = p.b3cMaxOpen.coerceIn(1, 5)
+        val discovery = B3Logic.discoveryEnabled(positions.size, activeCandidates.size, maxOpen)
+        val discoveryDue = discovery && now >= nextScanAtMs
+        if (positions.isEmpty() && activeCandidates.isEmpty() && !discoveryDue) return
+
+        val api = BybitApi("", "", BybitEnv.MAINNET)
+        val tickers = runCatching { api.tickers("linear") }.getOrElse {
+            lastPrices = emptyMap() // не показывать устаревший снимок как свежую REST-цену
+            lastPassInfo = "REST ticker недоступен — защитное состояние сохранено"
+            return
+        }
+        lastPrices = tickers.associate { it.symbol to it.lastPrice }
+        managePositions(p, api, tickers, now)
+        manageCandidates(p, api, tickers, now)
+
+        val discoveryNow = B3Logic.discoveryEnabled(
+            positions.size, activeCandidates.size, maxOpen)
+        if (discoveryNow && now >= nextScanAtMs) {
+            runCatching { runDiscovery(p, api, tickers, now) }.onFailure { e ->
                 log("ОШИБКА", "—", "проход упал: ${e.javaClass.simpleName}: ${e.message}")
             }
             val barMs = tfMinUsed * 60_000L
             nextScanAtMs = (now / barMs + 1) * barMs + SCAN_OFFSET_MS
+        } else if (!discoveryNow) {
+            lastPassInfo = "MANAGE ONLY · слоты ${positions.size + activeCandidates.size}/$maxOpen " +
+                "(позиции ${positions.size}, кандидаты ${activeCandidates.size}) · " +
+                "DISCOVERY OFF, поисковых запросов 0 · нетто дня ${fmtS(todayNet)}"
         }
     }
 
-    // ---- R400: воронка отсева за сутки (телеметрия, на торговлю не влияет) ----
-    // 1 карта уровней построена, 2 свип с возвратом найден, 3 анти-догон ок,
-    // 4 риск-коридор ок, 5 RR≥1.8 ок, 6 план построен
     @Volatile private var funnel = IntArray(7)
     private fun bump(idx: Int) { funnel[idx] = funnel[idx] + 1 }
 
@@ -235,436 +229,510 @@ object B3Capsule {
         }
     }
 
-    // ================= ДАТЧИК: проход после закрытия бара ТФ =================
+    // ================= DISCOVERY: только при свободных слотах =================
 
-    private suspend fun runPass(p: Prefs, now: Long) {
-        val api = BybitApi("", "", BybitEnv.MAINNET)
-        // рабочий ТФ: AUTO с гистерезисом (статистика «B3|ТФ») или ручной
-        val tfStats = ScannerTfStats.fromJson(p.scannerTfStatsJson)
-        val tfMin = ScannerTfStats.effectiveTf(p.scannerTfB3Mode,
-            ScannerTfStats.forBlock(tfStats, "B3"),
-            p.scannerTfB3AutoCurrent, p.scannerTfB3AutoPickMs, now)
-        tfMinUsed = tfMin
-        tfLabelNow = tfLabel(tfMin) + if (p.scannerTfB3Mode.equals("AUTO", true)) " (авто)" else ""
-        if (p.scannerTfB3Mode.equals("AUTO", true) && tfMin != p.scannerTfB3AutoCurrent) {
-            p.scannerTfB3AutoCurrent = tfMin
-            p.scannerTfB3AutoPickMs = now
-            log("ТФ", "—", "автовыбор рабочего ТФ: ${tfLabel(tfMin)} (гистерезис «B3|ТФ»)")
-        }
-        // D1: ОДИН вызов — вселенная/цена/фандинг/BTC 24ч
-        val tickers = runCatching { api.tickers("linear") }.getOrElse { return }
-        lastPrices = tickers.associate { it.symbol to it.lastPrice }
+    private suspend fun runDiscovery(p: Prefs, api: BybitApi,
+                                     tickers: List<Ticker>, now: Long) {
+        // AUTO переведён в shadow: базовый торговый ТФ всегда 15m. Статистика
+        // смены ТФ больше не управляет входами; TF входа замораживается в ledger.
+        tfMinUsed = if (p.scannerTfB3Mode.equals("AUTO", true)) B3Logic.BASE_TF_MIN
+            else p.scannerTfB3Mode.toIntOrNull()?.takeIf { it in listOf(5, 15, 30, 60, 240, 720) }
+                ?: B3Logic.BASE_TF_MIN
+        tfLabelNow = tfLabel(tfMinUsed) +
+            if (p.scannerTfB3Mode.equals("AUTO", true)) " · AUTO shadow" else " · ручной"
         val btc24hPct = (tickers.firstOrNull { it.symbol == "BTCUSDT" }
             ?.price24hPcnt ?: 0.0) * 100.0
-        val maxOpen = p.b3cMaxOpen.coerceIn(1, 5)
-        if (positions.size >= maxOpen) {
-            lastPassInfo = "слоты заняты ${positions.size}/$maxOpen — скан пауза"
-            return
-        }
         val universe = CapsuleCommon.battleUniverse(tickers, UNIVERSE_N, UNIVERSE_MIN_TURNOVER)
         val emissions = loadEmissions(p)
         var scanned = 0; var born = 0
         for (t in universe) {
-            if (positions.size >= maxOpen) break
-            if (positions.any { it.symbol == t.symbol }) continue
+            if (!B3Logic.discoveryEnabled(positions.size, activeCandidates.size,
+                    p.b3cMaxOpen)) break
+            if (positions.any { it.symbol == t.symbol } ||
+                activeCandidates.any { it.symbol == t.symbol }) continue
             scanned++
-            // D2: своя серия рабочего ТФ (инкрементальная догрузка)
-            val cTf = tfSeries.get(api, t.symbol, tfMin, now) ?: continue
+            val cTf = tfSeries.get(api, t.symbol, tfMinUsed, now) ?: continue
             val atrTf = SweepDetector.atr(cTf)
             if (atrTf <= 0.0) continue
-            // D3: карта уровней ликвидности 1H/4H — детектор капсулы (R398):
-            // свип значимого уровня — и есть сигнал; CHoCH не требуется
             val c1h = h1Series.get(api, t.symbol, 60, now) ?: continue
             val atr1h = SweepDetector.atr(c1h)
             if (atr1h <= 0.0) continue
             val c4h = h4Series.get(api, t.symbol, 240, now) ?: continue
             val levels = SweepLevels.build(c1h, now, atr1h, c4h)
             if (levels.isEmpty()) continue
-            bump(1)   // R400: карта уровней построена
-            // подтверждение возврата: готовое на 1H (свежее ≤4ч)…
-            var sweep: SweepEvent? = null
-            var confKind = ""
-            val swC = SweepDetector.detectConfirmed1h(levels, c1h, t.fundingRate)
-            if (swC != null && swC.returnTimeMs > 0 &&
-                now - swC.returnTimeMs <= SWEEP_FRESH_MS) {
-                sweep = swC; confKind = "возврат 1H"
+            bump(1)
+
+            var created = false
+            val confirmed = SweepDetector.detectConfirmed1h(levels, c1h, t.fundingRate)
+            if (confirmed != null && confirmed.returnTimeMs > 0L &&
+                now - confirmed.returnTimeMs <= SWEEP_FRESH_MS) {
+                created = beginCandidate(p, t, confirmed, tfMinUsed, atrTf, atr1h,
+                    now, awaitingRetest = true, returnedMs = 0L, confKind = "1H → свежий retest")
             }
-            // …либо живой прокол, по которому рабочий ТФ (≤30м) закрылся за уровень
-            if (sweep == null && tfMin <= OPEN_PIERCE_TF_MAX_MIN) {
-                val swO = SweepDetector.detectOpenPierce(levels, c1h, t.lastPrice,
+            if (!created && tfMinUsed <= OPEN_PIERCE_TF_MAX_MIN) {
+                val open = SweepDetector.detectOpenPierce(levels, c1h, t.lastPrice,
                     now, t.fundingRate)
-                if (swO != null) {
-                    val lvl = swO.level.price
-                    val backInside = if (swO.dir == SweepDir.DOWN)
-                        cTf.last().close > lvl else cTf.last().close < lvl
-                    if (backInside) { sweep = swO; confKind = "возврат ${tfLabel(tfMin)}" }
+                if (open != null) {
+                    val last = cTf.lastOrNull()
+                    val backInside = last != null && if (open.dir == SweepDir.DOWN)
+                        last.close > open.level.price else last.close < open.level.price
+                    if (backInside && last != null) {
+                        created = beginCandidate(p, t, open, tfMinUsed, atrTf, atr1h,
+                            now, awaitingRetest = false,
+                            returnedMs = last.startTime + tfMinUsed * 60_000L,
+                            confKind = "возврат ${tfLabel(tfMinUsed)}")
+                    }
                 }
             }
-            if (sweep == null) continue
-            bump(2)   // R400: свип с подтверждённым возвратом найден
-            val plan = kernelSweepBuild(t, sweep, cTf, atrTf, atr1h, tfMin, btc24hPct,
-                emissions, now, confKind) ?: continue
-            // R413 «ДИВИЗОР НАПРАВЛЕНИЯ»: вход только по согласию 1H/4H EMA20
-            if (p.directionFilterEnabled) {
-                val dir = DirectionEngine.direction(api, t.symbol, now)
-                if (!DirectionEngine.allow(dir, plan.longSide)) {
-                    log("ПРОПУСК", t.symbol,
-                        "R3 ${if (plan.longSide) "ЛОНГ" else "ШОРТ"} запрещён " +
-                            "надстройкой направления (R413): " +
-                            DirectionEngine.dirText(dir))
-                    continue
-                }
-            }
-            if (openPosition(p, plan, now)) {
-                emissions["${plan.setup.name}|${t.symbol}"] = now
-                registerSignalStat(p, tfMin)
+            if (created) {
+                bump(2)
+                emissions["${Setup.R3.name}|${t.symbol}"] = now
                 born++
             }
         }
-        if (born > 0) saveEmissions(p, emissions)
-        lastPassInfo = "ТФ ${tfLabel(tfMin)} · вселенная ${universe.size}, " +
-            "просканировано $scanned, новых входов $born, позиции ${positions.size} " +
-            "(слоты $maxOpen), нетто дня ${fmtS(todayNet)}\nворонка дня: " +
-            "уровни ${funnel[1]} → свип ${funnel[2]} → догон-ок ${funnel[3]} → " +
-            "риск ${funnel[4]} → RR≥1.8 ${funnel[5]} → план ${funnel[6]}"
+        if (born > 0) {
+            saveEmissions(p, emissions)
+            persist(p)
+        }
+        lastPassInfo = "REST · ТФ ${tfLabel(tfMinUsed)} · крипто-юнивёрс ${universe.size}, " +
+            "просканировано $scanned, новых событий $born · позиции ${positions.size}, " +
+            "кандидаты ${activeCandidates.size}, слоты ${p.b3cMaxOpen} · нетто дня ${fmtS(todayNet)}\n" +
+            "воронка: уровни ${funnel[1]} → события ${funnel[2]} → догон-ок ${funnel[3]} → " +
+            "риск ${funnel[4]} → экономика ${funnel[5]} → ENTRY ${funnel[6]}"
     }
 
-    // ================= МОЗГ: геометрия и гейты (порт buildR без форка) =================
+    private fun eventId(t: Ticker, sw: SweepEvent): String =
+        "B3|${t.symbol}|${sw.level.id}|${sw.dir.name}|${sw.pierceTimeMs}"
 
-    internal data class Plan(
-        val symbol: String, val longSide: Boolean, val setup: Setup,
-        val entry: Double, val sl: Double, val slPct: Double,
-        val tp1: Double, val tp2: Double, val tp3: Double,
-        val rrNet: Double, val atrTf: Double,
-        val timeStopDurMs: Long, val why: String,
-    )
+    /** Одно событие = один кандидат; reject/expiry помечаются обработанными без спама. */
+    private fun beginCandidate(
+        p: Prefs, t: Ticker, sw: SweepEvent, tfMin: Int, atrTf: Double, atr1h: Double,
+        now: Long, awaitingRetest: Boolean, returnedMs: Long, confKind: String,
+    ): Boolean {
+        val id = eventId(t, sw)
+        if (id in handledEvents || activeCandidates.any { it.id == id } ||
+            positions.any { it.eventId == id }) return false
+        val longSide = sw.dir == SweepDir.DOWN
+        fun reject(reason: String): Boolean {
+            markHandled(p, id)
+            log("ПРОПУСК", t.symbol, "$id · $reason")
+            return false
+        }
+        if (!B3Logic.qualityAccepted(sw, t.fundingRate))
+            return reject("quality gate: объём ×${fmt(sw.volRatio)}, фитиль ${fmt(sw.wickPct)}, " +
+                "глубина ${fmt(sw.depthPct)}%, funding ${fmt(t.fundingRate * 100.0)}%")
+        if (t.spreadPct > SPREAD_MAX_PCT)
+            return reject("execution: спред ${fmt(t.spreadPct)}% > $SPREAD_MAX_PCT%")
+        if (!B3Logic.discoveryEnabled(positions.size, activeCandidates.size, p.b3cMaxOpen))
+            return false
+        if (!B3Logic.directionalAllowed(longSide,
+                positions.map { it.longSide } + activeCandidates.map { it.longSide }))
+            return reject("портфельный cap: уже ${B3Logic.MAX_SAME_SIDE} события этой стороны")
+        val lastEmission = emissionsSnapshot(p)["${Setup.R3.name}|${t.symbol}"] ?: 0L
+        if (now - lastEmission < R3_LIMIT_MS) return reject("эмиссия R3 ≤1/2ч на символ")
+        if (abs(t.fundingRate) >= SweepDetector.FUNDING_CTX_MAX)
+            return reject("экстремальный funding")
+        if (!CapsuleExposure.tryAcquire("B3", t.symbol, longSide))
+            return reject("монета занята капсулой ${CapsuleExposure.holder(t.symbol, longSide) ?: "?"}")
+        val c = Candidate(id, t.symbol, longSide, sw.level.id, sw.level.type.ruName,
+            sw.level.price, sw.pierceTimeMs, B3Logic.EventState.RETURNED,
+            sw.pierceExtremum, returnedMs, awaitingRetest, retestSeen = false,
+            deadlineMs = now + tfMin * 60_000L, tfMin = tfMin, atrTf = atrTf, atr1h = atr1h,
+            volRatio = sw.volRatio, wickPct = sw.wickPct, depthPct = sw.depthPct,
+            funding = t.fundingRate, nextFundingMs = t.nextFundingTime, confKind = confKind)
+        activeCandidates = activeCandidates + c
+        log("СОБЫТИЕ", t.symbol,
+            "${if (longSide) "ЛОНГ" else "ШОРТ"} · ${sw.level.type.ruName} ${fmt(sw.level.price)} · " +
+                "$confKind · слот зарезервирован · event ${c.id}")
+        return true
+    }
 
-    /** R135: детерминированный джиттер 0..1 по символу (анти-охота за стопами). */
+    private suspend fun manageCandidates(p: Prefs, api: BybitApi,
+                                         tickers: List<Ticker>, now: Long) {
+        for (snapshot in activeCandidates.toList()) {
+            var c = activeCandidates.firstOrNull { it.id == snapshot.id } ?: continue
+            val t = tickers.firstOrNull { it.symbol == c.symbol }
+            if (t == null) {
+                if (now > c.deadlineMs) completeCandidate(p, c, "REST ticker отсутствует, TTL истёк")
+                continue
+            }
+            val step = B3Logic.candidateTick(c.longSide, c.levelPrice, t.lastPrice,
+                c.awaitingRetest, c.retestSeen, c.returnedMs, c.extremum, now)
+            c = c.copy(state = step.state, extremum = step.extremum,
+                awaitingRetest = step.awaitingRetest, retestSeen = step.retestSeen,
+                returnedMs = step.returnedMs, nextFundingMs = t.nextFundingTime)
+            if (step.state == B3Logic.EventState.EXIT) {
+                completeCandidate(p, c, "повторная потеря уровня ${fmt(c.levelPrice)} — reclaim отменён")
+                continue
+            }
+            if (now > c.deadlineMs) {
+                completeCandidate(p, c, "свежий retest/acceptance не завершён за рабочий ТФ")
+                continue
+            }
+            if (step.state != B3Logic.EventState.ACCEPTED) {
+                activeCandidates = activeCandidates.map { if (it.id == c.id) c else it }
+                continue
+            }
+            log("ACCEPTED", c.symbol, "${c.id} · возврат устойчив ${B3Logic.ACCEPTANCE_MS / 1000}с")
+            val cTf = tfSeries.get(api, c.symbol, c.tfMin, now)
+            val c1h = h1Series.get(api, c.symbol, 60, now)
+            val c4h = h4Series.get(api, c.symbol, 240, now)
+            val atr1h = c1h?.let { SweepDetector.atr(it) } ?: 0.0
+            val levels = if (c1h != null && atr1h > 0.0 && c4h != null)
+                SweepLevels.build(c1h, now, atr1h, c4h) else emptyList()
+            val btc24hPct = (tickers.firstOrNull { it.symbol == "BTCUSDT" }
+                ?.price24hPcnt ?: 0.0) * 100.0
+            val plan = if (cTf != null) buildPlan(p, c, t, cTf, levels, atr1h,
+                btc24hPct, now) else null
+            if (plan == null) {
+                completeCandidate(p, c, "ACCEPTED отклонён: сторона/догон/риск/ликвидность/экономика")
+                continue
+            }
+            if (p.directionFilterEnabled) {
+                val dir = DirectionEngine.direction(api, c.symbol, now)
+                if (!DirectionEngine.allow(dir, c.longSide)) {
+                    completeCandidate(p, c, "надстройка направления: ${DirectionEngine.dirText(dir)}")
+                    continue
+                }
+            }
+            openPosition(p, c, plan, t, now)
+        }
+        persist(p)
+    }
+
+    private fun completeCandidate(p: Prefs, c: Candidate, reason: String) {
+        activeCandidates = activeCandidates.filter { it.id != c.id }
+        CapsuleExposure.release("B3", c.symbol, c.longSide)
+        markHandled(p, c.id)
+        log("EXIT-СОБЫТИЕ", c.symbol, "${c.id} · $reason")
+        persist(p)
+    }
+
+    // ================= МОЗГ: фактический fill, стоп и структурные цели =================
+
     private fun symJitter(symbol: String): Double =
         ((symbol.hashCode() and 0x7fffffff) % 1000) / 1000.0
 
-    /** R135: увод стопа с круглой психологической отметки (только ДАЛЬШЕ от входа). */
     private fun avoidRound(sl: Double, dir: Double, price: Double): Double {
-        if (sl <= 0 || price <= 0) return sl
+        if (sl <= 0.0 || price <= 0.0) return sl
         val step = Math.pow(10.0, Math.floor(Math.log10(price / 2.0)))
         val nearest = Math.round(sl / step) * step
         val gap = abs(sl - nearest)
         return if (gap < 0.0008 * price) sl - dir * (0.0010 * price - gap) else sl
     }
 
-    /**
-     * Конструктор плана Б3 «СВИП-СНАЙПЕР» (R398):
-     * вход МАРКЕТ по подтверждённому возврату за свипнутый уровень (taker);
-     * анти-догон ≤0.75×ATR1h за уровнем; SL за экстремумом выноса с буфером
-     * max(p50 выносов ТФ, 0.3×ATR) + джиттер R135 + увод с круглых; коридор
-     * риска 0.25–2.5% — ГЕЙТ (не кламп); TP1 = 1R + круг taker; TP2/TP3 по
-     * медиане ног с потолками 2.5R/3.5R; гейт RR до TP2 ≥ 1.8 нетто; эмиссия
-     * R3|символ ≤1/2ч; BTC-гейт §2.7.
-     */
-    internal fun kernelSweepBuild(
-        t: Ticker, sw: SweepEvent, cTf: List<Candle>, atrTf: Double, atr1h: Double,
-        tfMin: Int, btc24hPct: Double, emissions: MutableMap<String, Long>,
-        now: Long, confKind: String,
+    private fun buildPlan(
+        p: Prefs, c: Candidate, t: Ticker, cTf: List<Candle>, levels: List<SweepLevel>,
+        atr1h: Double, btc24hPct: Double, now: Long,
     ): Plan? {
-        val p = prefs ?: return null
-        val longSide = sw.dir == SweepDir.DOWN   // вынос лоёв → ЛОНГ, хаёв → ШОРТ
-        val dir = if (longSide) 1.0 else -1.0
-        val price = t.lastPrice
-        if (price <= 0.0) return null
-        val level = sw.level.price
-        val atrTfPct = atrTf / price * 100.0
-        val atr1hPct = atr1h / price * 100.0
-
-        // --- анти-догон: цена ушла за уровень дальше 0.75×ATR1h — поздно ---
-        val chasePct = (price - level) * dir / price * 100.0
-        if (chasePct > CHASE_MAX_ATR1H * atr1hPct) return null
-        bump(3)   // R400: анти-догон ок
-
-        // --- стоп за экстремумом выноса (R108/R135 буфер, БЕЗ клампа риска) ---
+        val dir = if (c.longSide) 1.0 else -1.0
+        if (!B3Logic.correctSide(c.longSide, c.levelPrice, t.lastPrice)) return null
+        val entry = SimFillModel.takerFill(c.longSide, t.lastPrice).price
+        if (!B3Logic.correctSide(c.longSide, c.levelPrice, entry)) return null
+        val chasePct = (t.lastPrice - c.levelPrice) * dir / t.lastPrice * 100.0
+        val chaseMaxPct = CHASE_MAX_ATR1H * atr1h / t.lastPrice * 100.0
+        if (chasePct < 0.0 || chasePct > chaseMaxPct) return null
+        bump(3)
         val depthTf = runCatching {
-            SweepStats.compute(cTf, now, 24 * 60 / tfMin) }.getOrNull()
+            SweepStats.compute(cTf, now, 24 * 60 / c.tfMin) }.getOrNull()
         val p50Buf = depthTf?.takeIf { it.samples >= SweepStats.MIN_SAMPLES }?.p50 ?: 0.0
+        val atrTfPct = c.atrTf / entry * 100.0
         val slBufPct = max(p50Buf, SL_BUFFER_MIN_ATR * atrTfPct) *
-            (1.0 + SL_JITTER_MAX_FRAC * symJitter(t.symbol))
-        val sl = avoidRound(sw.pierceExtremum * (1.0 - dir * slBufPct / 100.0), dir, price)
-        val risk = abs(price - sl)
-        if (risk <= 0.0) return null
-        val riskPct = risk / price * 100.0
-        // коридор риска — ГЕЙТ: стоп внутри шума (<0.25%) или за пределами
-        // разумной инвалидации (>2.5%) → сделки нет, стоп НЕ поджимаем
+            (1.0 + SL_JITTER_MAX_FRAC * symJitter(c.symbol))
+        val sl = avoidRound(c.extremum * (1.0 - dir * slBufPct / 100.0), dir, entry)
+        val risk = abs(entry - sl)
+        if (risk <= 0.0 || (entry - sl) * dir <= 0.0) return null
+        val riskPct = risk / entry * 100.0
         if (riskPct < RISK_MIN_PCT || riskPct > RISK_MAX_PCT) return null
-        bump(4)   // R400: риск-коридор ок
-
-        // --- цели: TP1 = 1R + комиссии круга; TP2/TP3 — медиана ног с потолком ---
-        val entry = price
-        val feeRt = entry * TAKER_FEE_PCT / 100.0 * 2.0
-        val legOv = ScannerTfStats.legGet(p.scannerLegStatsJson, t.symbol, tfMin, now)
-        val eAbs = (legOv?.second ?: 0.0) * atrTf
-        val tp1 = entry + dir * (TP1_R * risk + feeRt)
-        val tp2Dist = if (eAbs > 0.0) min(TP2_R * risk, TP2_EXPECTED_FRAC * eAbs)
-            else TP2_R * risk
-        val tp3Dist = if (eAbs > 0.0) min(TP3_REF_R * risk, TP3_EXPECTED_FRAC * eAbs)
-            else TP3_REF_R * risk
-        var tp2 = entry + dir * tp2Dist
-        var tp3 = entry + dir * tp3Dist
-        if ((tp2 - tp1) * dir <= 0.0) tp2 = tp1 + dir * maxOf(0.2 * risk, feeRt)
-        if ((tp3 - tp2) * dir <= 0.0) tp3 = tp2 + dir * maxOf(0.2 * risk, feeRt)
-        val rrNet2 = ((tp2 - entry) * dir - feeRt) / risk
-
-        // --- тайм-стоп: множитель × медиане длительности ноги, потолок 6ч ---
-        val tfMs = tfMin * 60_000L
-        val holdBars = legOv?.first ?: 6.0
-        val timeStopDurMs = min(
-            (p.scannerB3TimeStopMult.coerceIn(1.0, 3.0) * holdBars * tfMs).toLong(),
-            TIME_STOP_MAX_MS)
-
-        // --- гейты авто-входа ---
-        if (rrNet2 < RR2_NET_MIN - 1e-9) return null
-        bump(5)   // R400: RR до TP2 ≥1.8 ок
-        val last = emissions["${Setup.R3.name}|${t.symbol}"] ?: 0L
-        if (now - last < R3_LIMIT_MS) return null
-        // §2.7: |BTC 24ч| ≥ 5% ПРОТИВ направления сделки
+        bump(4)
+        val targets = B3Logic.structuralTargets(entry, riskPct, c.longSide, levels) ?: return null
+        val roundFeePct = TAKER_FEE_PCT + MAKER_FEE_PCT
+        val rr1 = B3Logic.netR(entry, targets.first, riskPct, c.longSide, roundFeePct)
+        if (rr1 <= 0.0) return null
+        val rr2 = if (targets.second > 0.0)
+            B3Logic.netR(entry, targets.second, riskPct, c.longSide, roundFeePct) else 0.0
+        if (targets.second > 0.0 && rr2 < RR2_NET_MIN) return null
         if (abs(btc24hPct) >= BTC_HARD_PCT &&
-            ((longSide && btc24hPct < 0.0) || (!longSide && btc24hPct > 0.0))) return null
-        bump(6)   // R400: эмиссия/BTC ок — план построен
-
-        val sideRu = if (longSide) "ЛОНГ" else "ШОРТ"
-        return Plan(t.symbol, longSide, Setup.R3, entry, sl, riskPct,
-            tp1, tp2, tp3, rrNet2, atrTf, timeStopDurMs,
-            "R3-СВИП · $sideRu: вынос ${sw.level.type.ruName} ${fmt(level)} → " +
-                "$confKind, вход по возврату (taker), стоп за экстремум " +
-                "${fmt(sw.pierceExtremum)} (${fmt(riskPct)}%), RR до TP2 " +
-                "${"%.2f".format(rrNet2)}, объём выноса ×${"%.1f".format(sw.volRatio)}")
+            ((c.longSide && btc24hPct < 0.0) || (!c.longSide && btc24hPct > 0.0))) return null
+        bump(5)
+        val holdBars = 6.0 // никакой фиктивной «медианы» из мёртвого legStats
+        val stagnationMs = min((p.scannerB3TimeStopMult.coerceIn(1.0, 3.0) *
+            holdBars * c.tfMin * 60_000L).toLong(), TIME_STOP_MAX_MS)
+        return Plan(entry, sl, riskPct, targets.first, targets.second, rr2, stagnationMs,
+            "${c.confKind} · уровень ${c.levelType} ${fmt(c.levelPrice)} · " +
+                "структурный TP1 ${fmt(targets.first)} (${fmt(rr1)}R нетто)" +
+                (if (targets.second > 0.0) ", TP2 ${fmt(targets.second)} (${fmt(rr2)}R)" else ", TP2 нет → раннер") +
+                " · качество vol×${fmt(c.volRatio)}/wick ${fmt(c.wickPct)}")
     }
 
-    // ================= ИСПОЛНИТЕЛЬ (paper) =================
-
-    /** R398: немедленный вход МАРКЕТ по плану свип-снайпера (paper, taker). */
-    private fun openPosition(p: Prefs, plan: Plan, now: Long): Boolean {
-        // R391 «АНТИ-ДУБЛЬ»: слот «монета|направление» занят другой капсулой
-        if (!CapsuleExposure.tryAcquire("B3", plan.symbol, plan.longSide)) {
-            log("ПРОПУСК", plan.symbol,
-                "R3 ${if (plan.longSide) "ЛОНГ" else "ШОРТ"} не открыт: " +
-                    "монета занята капсулой " +
-                    "${CapsuleExposure.holder(plan.symbol, plan.longSide) ?: "?"} " +
-                    "(R391 анти-дубль)")
+    private fun openPosition(p: Prefs, c: Candidate, plan: Plan, t: Ticker, now: Long): Boolean {
+        if (positions.size >= p.b3cMaxOpen.coerceIn(1, 5) ||
+            positions.any { it.symbol == c.symbol }) {
+            completeCandidate(p, c, "свободный слот исчез до ENTRY")
+            return false
+        }
+        val otherSides = positions.map { it.longSide } +
+            activeCandidates.filter { it.id != c.id }.map { it.longSide }
+        if (!B3Logic.directionalAllowed(c.longSide, otherSides)) {
+            completeCandidate(p, c, "directional cap перед ENTRY")
+            return false
+        }
+        // Exposure уже захвачен кандидатом; повторный tryAcquire не нужен.
+        if (CapsuleExposure.holder(c.symbol, c.longSide) != "B3") {
+            completeCandidate(p, c, "потерян exposure перед ENTRY")
             return false
         }
         val deposit = depositLimit(p)
         val riskUsdt = deposit * p.scannerB3RiskPct / 100.0
         val qty = riskUsdt / (plan.slPct / 100.0) / plan.entry
+        if (!qty.isFinite() || qty <= 0.0) {
+            completeCandidate(p, c, "патологический qty")
+            return false
+        }
         val id = "b3c-" + now.toString(36) + "-" + (100..999).random()
-        val pos = Position(id, plan.symbol, plan.longSide, plan.setup,
-            plan.entry, plan.sl, qty, qty, plan.tp1, plan.tp2, plan.tp3,
-            now, riskUsdt, plan.atrTf, stage = 0, beMoved = false,
-            timeStopMs = now + plan.timeStopDurMs,
-            timeStopDurMs = plan.timeStopDurMs, timeStopExtended = false,
-            trailArmed = false, peak = plan.entry, realizedNet = 0.0)
+        val pos = Position(id = id, symbol = c.symbol, longSide = c.longSide,
+            eventId = c.id, levelPrice = c.levelPrice, entry = plan.entry, sl = plan.sl,
+            initQty = qty, qty = qty, tp1 = plan.tp1, tp2 = plan.tp2,
+            bornMs = now, riskUsdt = riskUsdt, riskPct0 = plan.slPct,
+            atrTf = c.atrTf, tfMin = c.tfMin, timeStopDurMs = plan.timeStopDurMs,
+            lastProgressMs = now, nextFundingMs = t.nextFundingTime,
+            volRatio = c.volRatio, wickPct = c.wickPct, depthPct = c.depthPct)
+        activeCandidates = activeCandidates.filter { it.id != c.id }
         positions = positions + pos
-        registerOrderStat(p)
-        log("ВХОД", plan.symbol,
-            "R3-СВИП ${if (plan.longSide) "ЛОНГ" else "ШОРТ"} маркет @ " +
-                "${fmt(plan.entry)} (taker) · SL ${fmt(plan.sl)} " +
-                "(${fmt(plan.slPct)}%) · TP1 ${fmt(plan.tp1)}/TP2 " +
-                "${fmt(plan.tp2)}/TP3 ${fmt(plan.tp3)} (50/30/раннер 20%) · " +
-                "риск ${"%.2f".format(riskUsdt)} USDT " +
-                "(${"%.0f".format(deposit)}×${p.scannerB3RiskPct}%) · " +
-                "т-стоп ${plan.timeStopDurMs / 60_000} мин — ${plan.why}")
+        markHandled(p, c.id)
+        bump(6)
+        log("ENTRY", c.symbol,
+            "${if (c.longSide) "ЛОНГ" else "ШОРТ"} taker fill ${fmt(plan.entry)} · " +
+                "SL ${fmt(plan.sl)} (${fmt(plan.slPct)}%) · риск ${fmt(riskUsdt)} USDT · " +
+                "стагнация ${plan.timeStopDurMs / 60_000} мин · ${plan.why}")
         persist(p)
         return true
     }
 
-    /** Ведение по живым WS-ценам (ноль REST): лестница TP, Б/У,
-     *  тайм-стоп, трал раннера. WS молчит по символу → пропуск тика. */
-    private fun manage(now: Long) {
-        val p = prefs ?: return
-        if (positions.isEmpty()) return
+    // ================= MANAGE: REST на каждом активном тике =================
+
+    private suspend fun managePositions(p: Prefs, api: BybitApi,
+                                        tickers: List<Ticker>, now: Long) {
         var dirty = false
+        for (snapshot in positions.toList()) {
+            var cur = positions.firstOrNull { it.id == snapshot.id } ?: continue
+            val t = tickers.firstOrNull { it.symbol == cur.symbol } ?: continue
+            val price = t.lastPrice
+            val dir = if (cur.longSide) 1.0 else -1.0
 
-        // ---- ведение позиций ----
-        if (positions.isNotEmpty()) {
-            val kept = ArrayList<Position>()
-            for (pos in positions) {
-                val price = LivePriceFeed.priceIfFresh(pos.symbol)
-                if (price <= 0) { kept += pos; continue }
-                val dir = if (pos.longSide) 1.0 else -1.0
-                var cur = pos
-
-                // стоп (модельный до TP1; после TP1 — это безубыток) — тейкер
-                if ((price - cur.sl) * dir <= 0) {
-                    closePosition(p, cur, if (cur.stage == 0) "СТОП" else "Б/У-СТОП",
-                        cur.sl, now, takerExit = true)
-                    dirty = true; continue
-                }
-                // TP1 50% → безубыток (вход + круг комиссий ×1.1)
-                if (cur.stage == 0 && (price - cur.tp1) * dir >= 0) {
-                    val q1 = cur.initQty * TP1_FRAC
-                    val net1 = (cur.tp1 - cur.entry) * dir * q1 -
-                        q1 * cur.tp1 * MAKER_FEE_PCT / 100.0
-                    val beStop = cur.entry * (1.0 + dir * BE_FEE_ROUND_PCT / 100.0)
-                    cur = cur.copy(stage = 1, qty = cur.qty - q1, sl = beStop,
-                        beMoved = true, realizedNet = cur.realizedNet + net1)
-                    CapsuleCum.recordTp(p, "B3", 1)
-                    log("TP1", cur.symbol, "${cur.setup.name} фикс 50% @ ${fmt(cur.tp1)} " +
-                        "(maker) → стоп в безубыток ${fmt(beStop)}")
-                    dirty = true
-                }
-                // TP2 30% → раннер ждёт TP3 с тралом
-                if (cur.stage == 1 && (price - cur.tp2) * dir >= 0) {
-                    val q2 = cur.initQty * TP2_FRAC
-                    val net2 = (cur.tp2 - cur.entry) * dir * q2 -
-                        q2 * cur.tp2 * MAKER_FEE_PCT / 100.0
-                    cur = cur.copy(stage = 2, qty = cur.qty - q2,
-                        realizedNet = cur.realizedNet + net2)
-                    CapsuleCum.recordTp(p, "B3", 2)
-                    log("TP2", cur.symbol, "${cur.setup.name} фикс 30% @ ${fmt(cur.tp2)} " +
-                        "(maker) · раннер 20% — трал после TP3 ${fmt(cur.tp3)}")
-                    dirty = true
-                }
-                // раннер: арм тралом касанием TP3, дистанция max(0.25%, 0.75×ATR ТФ)
-                if (cur.stage == 2) {
-                    if (!cur.trailArmed && (price - cur.tp3) * dir >= 0) {
-                        cur = cur.copy(trailArmed = true, peak = price)
-                        CapsuleCum.recordTp(p, "B3", 3)
-                        log("ТРАЛ-АРМ", cur.symbol,
-                            "${cur.setup.name} TP3 ${fmt(cur.tp3)} коснут — трал раннера активен")
-                        dirty = true
-                    }
-                    if (cur.trailArmed) {
-                        val newPeak = if (cur.longSide) max(cur.peak, price)
-                            else min(cur.peak, price)
-                        if (newPeak != cur.peak) { cur = cur.copy(peak = newPeak); dirty = true }
-                        val dist = max(TP3_TRAIL_PCT / 100.0 * cur.peak,
-                            TP3_TRAIL_ATR * cur.atrTf)
-                        val stopPx = cur.peak - dir * dist
-                        if ((price - stopPx) * dir <= 0) {
-                            closePosition(p, cur, "ТРАЛ", price, now, takerExit = true)
-                            dirty = true; continue
-                        }
-                    }
-                }
-                // тайм-стоп (только до TP1): профит > flatR без TP1 → Б/У + одно
-                // продление; к дедлайну |pnl| < flatR → выход маркетом
-                if (cur.stage == 0) {
-                    val flatR = p.scannerB3TimeStopFlatR
-                    val pnlR = (price - cur.entry) * dir * cur.qty / cur.riskUsdt
-                    if (pnlR > flatR) {
-                        var upd = cur
-                        if (!upd.beMoved) {
-                            val beStop = cur.entry * (1.0 + dir * BE_FEE_ROUND_PCT / 100.0)
-                            upd = upd.copy(sl = beStop, beMoved = true)
-                        }
-                        if (!upd.timeStopExtended) {
-                            val ext = (p.scannerB3TimeStopExtMult *
-                                cur.timeStopDurMs).toLong()
-                            upd = upd.copy(timeStopMs = cur.timeStopMs + ext,
-                                timeStopExtended = true)
-                            log("ТАЙМ-СТОП+", cur.symbol,
-                                "профит > +${"%.2f".format(flatR)}R без TP1 — стоп в " +
-                                    "безубыток" + (if (ext > 0) ", продление " +
-                                    "+${ext / 60_000} мин (однократно)" else ""))
-                        }
-                        cur = upd; dirty = true
-                    }
-                    if (now >= cur.timeStopMs && abs(pnlR) < p.scannerB3TimeStopFlatR) {
-                        closePosition(p, cur, "ТАЙМ-СТОП", price, now, takerExit = true)
-                        dirty = true; continue
-                    }
-                }
-                kept += cur
+            if (cur.nextFundingMs > 0L && now >= cur.nextFundingMs &&
+                cur.lastFundingMs < cur.nextFundingMs) {
+                val signedRate = if (cur.longSide) -t.fundingRate else t.fundingRate
+                val delta = signedRate * cur.entry * cur.qty
+                cur = cur.copy(fundingNet = cur.fundingNet + delta,
+                    lastFundingMs = cur.nextFundingMs, nextFundingMs = 0L)
+                positions = positions.map { if (it.id == cur.id) cur else it }
+                log("FUNDING", cur.symbol, "учтено ${fmtS(delta)} USDT")
+                dirty = true
+            } else if (cur.nextFundingMs == 0L && t.nextFundingTime > now) {
+                cur = cur.copy(nextFundingMs = t.nextFundingTime)
+                positions = positions.map { if (it.id == cur.id) cur else it }
+                dirty = true
             }
-            positions = kept
+
+            val exc = B4Logic.excursion(cur.entry, cur.riskPct0, cur.longSide, price,
+                cur.mfeR, cur.maeR, cur.lastProgressMs, now)
+            cur = cur.copy(mfeR = exc.mfeR, maeR = exc.maeR,
+                lastProgressMs = exc.lastProgressMs)
+            positions = positions.map { if (it.id == cur.id) cur else it }
+            dirty = true
+
+            if ((price - cur.sl) * dir <= 0.0) {
+                closePosition(p, cur, if (cur.stage == 0) "СТОП" else "Б/У-СТОП",
+                    price, now, "REST-тик защитного стопа ${fmt(cur.sl)}")
+                continue
+            }
+
+            val c5 = m5Series.get(api, cur.symbol, 5, now)
+            val closed = c5?.filter { it.startTime + 300_000L <= now }.orEmpty()
+            if (cur.levelPrice > 0.0 && B3Logic.reclaimInvalid(cur.longSide, cur.levelPrice, closed)) {
+                closePosition(p, cur, "ИНВАЛИДАЦИЯ", price, now,
+                    "два закрытых 5m-бара обратно за уровнем ${fmt(cur.levelPrice)}")
+                continue
+            }
+            if (p.directionFilterEnabled) {
+                val higher = DirectionEngine.direction(api, cur.symbol, now)
+                if (!DirectionEngine.allow(higher, cur.longSide)) {
+                    closePosition(p, cur, "ИНВАЛИДАЦИЯ_ТФ", price, now,
+                        DirectionEngine.dirText(higher))
+                    continue
+                }
+            }
+
+            if (cur.stage == 0 && (price - cur.tp1) * dir >= 0.0) {
+                cur = partialTp(p, cur, 1, price)
+                positions = positions.map { if (it.id == cur.id) cur else it }
+                dirty = true
+            }
+            if (cur.stage == 1 && cur.tp2 > 0.0 && (price - cur.tp2) * dir >= 0.0) {
+                cur = partialTp(p, cur, 2, price)
+                positions = positions.map { if (it.id == cur.id) cur else it }
+                dirty = true
+            }
+            if (cur.stage == 2 || (cur.stage == 1 && cur.tp2 <= 0.0)) {
+                val trail = B3Logic.trailingStop(cur.longSide, cur.sl, closed)
+                if (trail != cur.sl && (price - trail) * dir > 0.0) {
+                    cur = cur.copy(sl = trail)
+                    positions = positions.map { if (it.id == cur.id) cur else it }
+                    log("ТРЕЙЛИНГ", cur.symbol, "структурный стоп раннера → ${fmt(trail)}")
+                    dirty = true
+                }
+            }
+            if (B3Logic.stagnationDue(cur.lastProgressMs, cur.timeStopDurMs, now)) {
+                closePosition(p, cur, "СТАГНАЦИЯ", price, now,
+                    "нет нового MFE ${cur.timeStopDurMs / 60_000} мин · " +
+                        "MFE ${fmt(cur.mfeR)}R / MAE ${fmt(cur.maeR)}R")
+                continue
+            }
         }
         if (dirty) persist(p)
     }
 
-    /** Полное закрытие позиции (оставшегося qty) с нетто-учётом по ногам. */
-    private fun closePosition(p: Prefs, pos: Position, tag: String, exit: Double,
-                              now: Long, takerExit: Boolean) {
+    /** Частичный TP через единый SimFillModel: гэп >0.5% не записывается maker по цели. */
+    private fun partialTp(p: Prefs, pos: Position, number: Int, marketPrice: Double): Position {
+        val target = if (number == 1) pos.tp1 else pos.tp2
         val dir = if (pos.longSide) 1.0 else -1.0
-        val feePct = if (takerExit) TAKER_FEE_PCT else MAKER_FEE_PCT
-        val netLeg = (exit - pos.entry) * dir * pos.qty -
-            pos.qty * exit * feePct / 100.0
-        // R398: вход теперь маркетом — комиссия входа taker (для позиций
-        // старой эпохи это чуть завысит комиссию — консервативно, допустимо)
+        val fill = SimFillModel.limitFill(!pos.longSide, target, marketPrice)
+        val feePct = if (fill.isMaker) MAKER_FEE_PCT else TAKER_FEE_PCT
+        val fraction = if (number == 1) TP1_FRAC else TP2_FRAC
+        val q = min(pos.initQty * fraction, pos.qty).coerceAtLeast(0.0)
+        val fee = q * fill.price * feePct / 100.0
+        val net = (fill.price - pos.entry) * dir * q - fee
+        val nextStage = number
+        val beStop = if (number == 1) pos.entry * (1.0 + dir * BE_FEE_ROUND_PCT / 100.0) else pos.sl
+        CapsuleCum.recordTp(p, "B3", number)
+        log("TP$number", pos.symbol,
+            "фикс ${(fraction * 100).toInt()}% @ ${fmt(fill.price)} " +
+                "(${if (fill.isMaker) "maker" else "taker/gap"})" +
+                (if (number == 1) " → Б/У ${fmt(beStop)}" else " → структурный раннер"))
+        return pos.copy(stage = nextStage, qty = pos.qty - q, sl = beStop,
+            beMoved = pos.beMoved || number == 1,
+            trailArmed = pos.trailArmed || number == 2,
+            realizedNet = pos.realizedNet + net, feesPaid = pos.feesPaid + fee,
+            lastProgressMs = System.currentTimeMillis())
+    }
+
+    @Synchronized
+    private fun closePosition(p: Prefs, pos: Position, tag: String, exit: Double,
+                              now: Long, detail: String) {
+        if (positions.none { it.id == pos.id }) return
+        val dir = if (pos.longSide) 1.0 else -1.0
+        val actualExit = SimFillModel.takerFill(!pos.longSide, exit).price
+        val exitFee = pos.qty * actualExit * TAKER_FEE_PCT / 100.0
+        val netLeg = (actualExit - pos.entry) * dir * pos.qty - exitFee
         val entryFees = pos.initQty * pos.entry * TAKER_FEE_PCT / 100.0
-        val net = pos.realizedNet + netLeg - entryFees
-        todayNet += net
+        val net = finite(pos.realizedNet + netLeg - entryFees + pos.fundingNet)
+        todayNet = finite(todayNet + net)
         closedToday++
-        if (net > 0) winsToday++
+        if (net > 0.0) winsToday++
         addSetupStat(p, pos.setup, net)
-        registerCloseStat(p, net)
         CapsuleCum.recordClose(p, "B3", pos.symbol, net, now)
         CapsuleExposure.release("B3", pos.symbol, pos.longSide)
         positions = positions.filter { it.id != pos.id }
+        markHandled(p, pos.eventId)
         log(tag, pos.symbol,
-            "${pos.setup.name} ${if (pos.longSide) "ЛОНГ" else "ШОРТ"} закрыт @ " +
-                "${fmt(exit)} → нетто ${fmtS(net)} USDT (жизнь " +
-                "${(now - pos.bornMs) / 60_000} мин, стадия ${pos.stage})")
+            "${if (pos.longSide) "ЛОНГ" else "ШОРТ"} закрыт taker ${fmt(actualExit)} → " +
+                "нетто ${fmtS(net)} USDT · жизнь ${(now - pos.bornMs) / 60_000} мин · " +
+                "MFE ${fmt(pos.mfeR)}R / MAE ${fmt(pos.maeR)}R · $detail")
+        recordTrade(p, pos, tag, actualExit, net, exitFee, now, detail)
         persist(p)
     }
 
-    // ---- статистика: раздельно по сетапам + реестр «B3|ТФ» для автовыбора ----
+    /** Ручное закрытие карточки: свежий публичный REST ticker, затем taker SIM. */
+    suspend fun manualClose(p: Prefs, positionId: String): Boolean {
+        val pos = positions.firstOrNull { it.id == positionId } ?: return false
+        val api = BybitApi("", "", BybitEnv.MAINNET)
+        val ticker = runCatching { api.tickers("linear", pos.symbol).firstOrNull() }
+            .getOrNull() ?: return false
+        return manualCloseAt(p, positionId, ticker.lastPrice, System.currentTimeMillis())
+    }
+
+    /** Детерминированная точка регресса: сеть уже заменена фактической ценой. */
+    internal fun manualCloseAt(p: Prefs, positionId: String, price: Double, now: Long): Boolean {
+        val pos = positions.firstOrNull { it.id == positionId } ?: return false
+        if (price <= 0.0 || !price.isFinite()) return false
+        closePosition(p, pos, "РУЧНОЕ", price, now,
+            "ручное закрытие из REST-only карточки монеты")
+        return true
+    }
+
+    private fun recordTrade(p: Prefs, pos: Position, reason: String, exit: Double,
+                            net: Double, finalExitFee: Double, now: Long, detail: String) {
+        val arr = runCatching { JSONArray(p.b3cTradeLedger) }.getOrElse { JSONArray() }
+        val risk = pos.riskUsdt.takeIf { it > 0.0 }
+            ?: (pos.initQty * pos.entry * pos.riskPct0 / 100.0)
+        val o = JSONObject()
+        o.put("ts", now); o.put("id", pos.id); o.put("event", pos.eventId)
+        o.put("s", pos.symbol); o.put("side", if (pos.longSide) "L" else "S")
+        o.put("tf", pos.tfMin); o.put("entry", finite(pos.entry)); o.put("exit", finite(exit))
+        o.put("net", finite(net)); o.put("r", if (risk > 0.0) finite(net / risk) else 0.0)
+        o.put("mfe", finite(pos.mfeR)); o.put("mae", finite(pos.maeR))
+        o.put("fees", finite(pos.feesPaid + finalExitFee)); o.put("funding", finite(pos.fundingNet))
+        o.put("vol", finite(pos.volRatio)); o.put("wick", finite(pos.wickPct))
+        o.put("depth", finite(pos.depthPct)); o.put("stage", pos.stage)
+        o.put("reason", reason); o.put("detail", detail)
+        arr.put(o)
+        while (arr.length() > 2000) arr.remove(0)
+        p.b3cTradeLedger = arr.toString()
+    }
+
+    fun tradeLedger(): List<String> {
+        val p = prefs ?: return emptyList()
+        val arr = runCatching { JSONArray(p.b3cTradeLedger) }.getOrElse { return emptyList() }
+        val f = java.text.SimpleDateFormat("dd.MM HH:mm:ss", java.util.Locale.US)
+        return (arr.length() - 1 downTo 0).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            "${f.format(java.util.Date(o.optLong("ts")))} | ${o.optString("s")} " +
+                "${o.optString("side")} ${o.optInt("tf")}m | ${o.optString("reason")} | " +
+                "${fmtS(finite(o.optDouble("net")))} USDT | ${fmt(finite(o.optDouble("r")))}R | " +
+                "MFE ${fmt(finite(o.optDouble("mfe")))} / MAE ${fmt(finite(o.optDouble("mae")))} | " +
+                "fees ${fmt(finite(o.optDouble("fees")))} / funding ${fmtS(finite(o.optDouble("funding")))}"
+        }
+    }
 
     private fun addSetupStat(p: Prefs, setup: Setup, net: Double) {
         val root = runCatching { JSONObject(p.b3cSetupStats) }.getOrElse { JSONObject() }
         val a = root.optJSONArray(setup.name) ?: JSONArray().put(0).put(0).put(0.0)
         root.put(setup.name, JSONArray().put(a.optInt(0) + 1)
-            .put(a.optInt(1) + if (net > 0) 1 else 0)
-            .put(a.optDouble(2) + net))
+            .put(a.optInt(1) + if (net > 0.0) 1 else 0)
+            .put(finite(a.optDouble(2)) + net))
         p.b3cSetupStats = root.toString()
     }
 
-    private fun registerSignalStat(p: Prefs, tfMin: Int) {
-        runCatching {
-            val s = ScannerTfStats.registerSignals(
-                ScannerTfStats.fromJson(p.scannerTfStatsJson), "B3", tfMin, 1)
-            p.scannerTfStatsJson = ScannerTfStats.toJson(s)
-        }
-    }
+    private fun loadEmissions(p: Prefs): MutableMap<String, Long> = emissionsSnapshot(p)
 
-    private fun registerOrderStat(p: Prefs) {
-        runCatching {
-            val s = ScannerTfStats.registerOrderOpened(
-                ScannerTfStats.fromJson(p.scannerTfStatsJson), "B3", tfMinUsed)
-            p.scannerTfStatsJson = ScannerTfStats.toJson(s)
-        }
-    }
-
-    private fun registerCloseStat(p: Prefs, net: Double) {
-        runCatching {
-            val s = ScannerTfStats.registerClose(
-                ScannerTfStats.fromJson(p.scannerTfStatsJson), "B3", tfMinUsed, net)
-            p.scannerTfStatsJson = ScannerTfStats.toJson(s)
-        }
-    }
-
-    // ---- лимиты эмиссии сетапов (свои метки, персист) ----
-
-    private fun loadEmissions(p: Prefs): MutableMap<String, Long> {
+    private fun emissionsSnapshot(p: Prefs): MutableMap<String, Long> {
         val out = HashMap<String, Long>()
         runCatching {
             val root = JSONObject(p.b3cEmissions)
             val now = System.currentTimeMillis()
             root.keys().forEach { k ->
                 val ts = root.optLong(k, 0L)
-                if (ts > 0 && now - ts < 86_400_000L) out[k] = ts
+                if (ts > 0L && now - ts < 86_400_000L) out[k] = ts
             }
         }
         return out
     }
 
     private fun saveEmissions(p: Prefs, m: Map<String, Long>) {
-        runCatching {
-            val root = JSONObject()
-            m.forEach { (k, v) -> root.put(k, v) }
-            p.b3cEmissions = root.toString()
-        }
+        val root = JSONObject()
+        m.forEach { (k, v) -> root.put(k, v) }
+        p.b3cEmissions = root.toString()
     }
 
-    // ================= ЖУРНАЛ (своё кольцо) =================
-
-    private const val WS_OWNER = "B3C"
+    private fun markHandled(p: Prefs, id: String) {
+        if (id.isEmpty() || handledEvents.contains(id)) return
+        handledEvents += id
+        while (handledEvents.size > 500) handledEvents.remove(handledEvents.first())
+        val arr = JSONArray()
+        handledEvents.forEach { arr.put(it) }
+        p.b3cEventHistory = arr.toString()
+    }
 
     private fun log(kind: String, symbol: String, text: String) {
         val p = prefs ?: return
@@ -690,28 +758,44 @@ object B3Capsule {
         return out
     }
 
-    // ================= СТОЙКОСТЬ =================
+    // ================= СТОЙКОСТЬ: legacy R398 + candidates + event history =================
 
     private fun persist(p: Prefs) {
         val arr = JSONArray()
         for (x in positions) {
             val o = JSONObject()
             o.put("id", x.id); o.put("s", x.symbol); o.put("l", x.longSide)
-            o.put("st", x.setup.name); o.put("e", x.entry); o.put("sl", x.sl)
-            o.put("iq", x.initQty); o.put("q", x.qty)
-            o.put("t1", x.tp1); o.put("t2", x.tp2); o.put("t3", x.tp3)
-            o.put("b", x.bornMs); o.put("r", x.riskUsdt); o.put("at", x.atrTf)
-            o.put("g", x.stage); o.put("be", x.beMoved)
-            o.put("ts", x.timeStopMs); o.put("td", x.timeStopDurMs)
-            o.put("tx", x.timeStopExtended)
-            o.put("ta", x.trailArmed); o.put("pk", x.peak); o.put("rn", x.realizedNet)
+            o.put("st", x.setup.name); o.put("event", x.eventId); o.put("lvl", finite(x.levelPrice))
+            o.put("e", finite(x.entry)); o.put("sl", finite(x.sl))
+            o.put("iq", finite(x.initQty)); o.put("q", finite(x.qty))
+            o.put("t1", finite(x.tp1)); o.put("t2", finite(x.tp2))
+            o.put("b", x.bornMs); o.put("r", finite(x.riskUsdt)); o.put("rp", finite(x.riskPct0))
+            o.put("at", finite(x.atrTf)); o.put("tf", x.tfMin); o.put("td", x.timeStopDurMs)
+            o.put("g", x.stage); o.put("be", x.beMoved); o.put("ta", x.trailArmed)
+            o.put("pk", finite(x.peak)); o.put("rn", finite(x.realizedNet))
+            o.put("mfe", finite(x.mfeR)); o.put("mae", finite(x.maeR)); o.put("prog", x.lastProgressMs)
+            o.put("fund", finite(x.fundingNet)); o.put("nf", x.nextFundingMs); o.put("lf", x.lastFundingMs)
+            o.put("fees", finite(x.feesPaid)); o.put("vol", finite(x.volRatio))
+            o.put("wick", finite(x.wickPct)); o.put("depth", finite(x.depthPct))
             arr.put(o)
         }
         p.b3cPositions = arr.toString()
-        // R398: лимитных заявок OTE больше нет — ключ обнуляем, чтобы
-        // унаследованные заявки старой эпохи не воскресали после рестарта
-        p.b3cPending = "[]"
-        p.b3cTodayNet = todayNet
+        val ca = JSONArray()
+        for (x in activeCandidates) {
+            val o = JSONObject()
+            o.put("id", x.id); o.put("s", x.symbol); o.put("l", x.longSide)
+            o.put("lid", x.levelId); o.put("lt", x.levelType); o.put("lvl", finite(x.levelPrice))
+            o.put("pm", x.pierceMs); o.put("state", x.state.name); o.put("ex", finite(x.extremum))
+            o.put("ret", x.returnedMs); o.put("await", x.awaitingRetest); o.put("seen", x.retestSeen)
+            o.put("dead", x.deadlineMs); o.put("tf", x.tfMin)
+            o.put("at", finite(x.atrTf)); o.put("a1", finite(x.atr1h))
+            o.put("vol", finite(x.volRatio)); o.put("wick", finite(x.wickPct)); o.put("depth", finite(x.depthPct))
+            o.put("fund", finite(x.funding)); o.put("nf", x.nextFundingMs); o.put("kind", x.confKind)
+            ca.put(o)
+        }
+        p.b3cCandidates = ca.toString()
+        p.b3cPending = "[]" // OTE-заявки старой эпохи не воскрешаем
+        p.b3cTodayNet = finite(todayNet)
         p.b3cClosedToday = closedToday
         p.b3cWinsToday = winsToday
     }
@@ -719,26 +803,62 @@ object B3Capsule {
     private fun restore() {
         val p = prefs ?: return
         val arr = runCatching { JSONArray(p.b3cPositions) }.getOrElse { JSONArray() }
-        val pos = ArrayList<Position>()
+        val restored = ArrayList<Position>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            pos += Position(o.optString("id"), o.optString("s"), o.optBoolean("l", true),
-                runCatching { Setup.valueOf(o.optString("st")) }.getOrDefault(Setup.R2),
-                o.optDouble("e"), o.optDouble("sl"), o.optDouble("iq"), o.optDouble("q"),
-                o.optDouble("t1"), o.optDouble("t2"), o.optDouble("t3"),
-                o.optLong("b"), o.optDouble("r"), o.optDouble("at"),
-                o.optInt("g"), o.optBoolean("be"), o.optLong("ts"), o.optLong("td"),
-                o.optBoolean("tx"), o.optBoolean("ta"),
-                o.optDouble("pk", o.optDouble("e")), o.optDouble("rn"))
+            val entry = finite(o.optDouble("e")); val sl = finite(o.optDouble("sl"))
+            val qty = finite(o.optDouble("q")); val initQty = finite(o.optDouble("iq"))
+            val born = o.optLong("b")
+            if (entry <= 0.0 || sl <= 0.0 || qty <= 0.0 || initQty <= 0.0) continue
+            val id = o.optString("id")
+            val riskPct = finite(o.optDouble("rp", abs(entry - sl) / entry * 100.0))
+            restored += Position(id = id, symbol = o.optString("s"),
+                longSide = o.optBoolean("l", true),
+                setup = runCatching { Setup.valueOf(o.optString("st")) }.getOrDefault(Setup.R3),
+                eventId = o.optString("event", id), levelPrice = finite(o.optDouble("lvl")),
+                entry = entry, sl = sl, initQty = initQty, qty = qty,
+                tp1 = finite(o.optDouble("t1")), tp2 = finite(o.optDouble("t2")),
+                bornMs = born, riskUsdt = finite(o.optDouble("r")), riskPct0 = riskPct,
+                atrTf = finite(o.optDouble("at")), tfMin = o.optInt("tf", B3Logic.BASE_TF_MIN),
+                timeStopDurMs = o.optLong("td", TIME_STOP_MAX_MS).takeIf { it > 0L } ?: TIME_STOP_MAX_MS,
+                stage = o.optInt("g"), beMoved = o.optBoolean("be"),
+                trailArmed = o.optBoolean("ta"), peak = finite(o.optDouble("pk", entry)),
+                realizedNet = finite(o.optDouble("rn")), mfeR = finite(o.optDouble("mfe")),
+                maeR = finite(o.optDouble("mae")), lastProgressMs = o.optLong("prog", born),
+                fundingNet = finite(o.optDouble("fund")), nextFundingMs = o.optLong("nf"),
+                lastFundingMs = o.optLong("lf"),
+                feesPaid = finite(o.optDouble("fees", initQty * entry * TAKER_FEE_PCT / 100.0)),
+                volRatio = finite(o.optDouble("vol")), wickPct = finite(o.optDouble("wick")),
+                depthPct = finite(o.optDouble("depth")))
         }
-        positions = pos
-        // R398: унаследованные лимитные заявки OTE старой эпохи не воскрешаем —
-        // слоты их символов освобождены, свежий проход найдёт новые входы
-        todayNet = p.b3cTodayNet
+        positions = restored
+        val ca = runCatching { JSONArray(p.b3cCandidates) }.getOrElse { JSONArray() }
+        val candidates = ArrayList<Candidate>()
+        for (i in 0 until ca.length()) {
+            val o = ca.optJSONObject(i) ?: continue
+            val state = runCatching { B3Logic.EventState.valueOf(o.optString("state")) }
+                .getOrDefault(B3Logic.EventState.RETURNED)
+            if (state == B3Logic.EventState.EXIT || state == B3Logic.EventState.ENTRY) continue
+            candidates += Candidate(o.optString("id"), o.optString("s"), o.optBoolean("l", true),
+                o.optString("lid"), o.optString("lt"), finite(o.optDouble("lvl")),
+                o.optLong("pm"), state, finite(o.optDouble("ex")), o.optLong("ret"),
+                o.optBoolean("await"), o.optBoolean("seen"), o.optLong("dead"),
+                o.optInt("tf", B3Logic.BASE_TF_MIN), finite(o.optDouble("at")),
+                finite(o.optDouble("a1")), finite(o.optDouble("vol")), finite(o.optDouble("wick")),
+                finite(o.optDouble("depth")), finite(o.optDouble("fund")), o.optLong("nf"),
+                o.optString("kind"))
+        }
+        activeCandidates = candidates
+        handledEvents.clear()
+        runCatching {
+            val h = JSONArray(p.b3cEventHistory)
+            for (i in 0 until h.length()) handledEvents += h.optString(i)
+        }
+        todayNet = finite(p.b3cTodayNet)
         closedToday = p.b3cClosedToday
         winsToday = p.b3cWinsToday
-        // R391: перерегистрация занятых слотов после рестарта
-        pos.forEach { CapsuleExposure.rehydrate("B3", it.symbol, it.longSide) }
+        restored.forEach { CapsuleExposure.rehydrate("B3", it.symbol, it.longSide) }
+        candidates.forEach { CapsuleExposure.rehydrate("B3", it.symbol, it.longSide) }
     }
 
     private fun tfLabel(tfMin: Int): String = when {
@@ -747,10 +867,15 @@ object B3Capsule {
         else -> "${tfMin / 720}×12ч"
     }
 
+    private fun finite(v: Double, fallback: Double = 0.0): Double =
+        if (v.isFinite()) v else fallback
+
     private fun fmt(v: Double): String {
-        val a = abs(v)
+        val safe = finite(v)
+        val a = abs(safe)
         val d = when { a >= 100 -> 2; a >= 1 -> 4; a >= 0.01 -> 6; else -> 8 }
-        return "%.${d}f".format(v)
+        return "%.${d}f".format(safe)
     }
-    private fun fmtS(v: Double): String = (if (v >= 0) "+" else "") + "%.2f".format(v)
+
+    private fun fmtS(v: Double): String = (if (v >= 0.0) "+" else "") + "%.2f".format(finite(v))
 }

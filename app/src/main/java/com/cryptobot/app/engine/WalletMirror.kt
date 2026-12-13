@@ -79,9 +79,9 @@ object WalletMirror {
             while (isActive) {
                 val now = System.currentTimeMillis()
                 val primary = runCatching {
-                    IhgBotManager.peek()?.simPortfolio?.value?.let { sp ->
+                    Ihg3Manager.peek()?.simPortfolio?.value?.let { sp ->
                         if (sp.tsMs > 0) Snap(sp.equity, sp.available, sp.marginUsed,
-                            sp.positions.size, sp.tsMs, "зеркало IHG") else null
+                            sp.positions, sp.tsMs, "зеркало IHG-3") else null
                     }
                 }.getOrNull()
                 val fresh = chooseFresh(primary, now)

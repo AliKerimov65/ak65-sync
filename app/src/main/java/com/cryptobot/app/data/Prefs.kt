@@ -426,88 +426,37 @@ class Prefs(context: Context) {
         get() = plain.getString("last_run_version_name", "") ?: ""
         set(v) = plain.edit().putString("last_run_version_name", v).apply()
 
-    // ---- IHG (Infinity Hedge Grid) bots persistence ----
-    // R74: конфиг приведён к актуальному ТЗ «Бесконечный хеджированный грид-бот».
-    // Ключи удалённых доктрин (maxPosPerSide, rebuildMinutes, maxLegsPerSide,
-    // maxNetLegs, runawayGuardLevels, scratchExitEnabled, progressiveRho,
-    // legSizeLambda, ladderBudgetPct, minProfitPct, pendingDepth, adaptiveK,
-    // maxLegsPerSideHard, classicMode) в JSON старых версий просто игнорируются.
+    // ---- IHG-3 persistence: schema v1, старые миры не мигрируются ----
+    fun saveIhg3State(id: String, json: String): Boolean =
+        plain.edit().putString("ihg3_state_$id", json).commit()
 
-    // ── R301: персист ядра IHG-2 (ЕДИНСТВЕННОЕ состояние бота) и опыта
-    //    нейросети (EWMA-ведра контекстов). Снимки IHG-1 («ihg_state_») и тени
-    //    («ihg2_shadow_») удалены навсегда вместе с их движками; сироты-ключи
-    //    старых установок выметаются менеджером при миграции. ──
-    // ── R304: apply() («выстрелил и забыл», без сигнала неудачи) заменён на
-    //    commit() — запись либо подтверждена, либо вызывающий видит false и
-    //    кричит в журнал. Молчаливой потери снимка больше не существует. ──
-    /** Возвращает true, только если снимок фактически записан на диск. */
-    fun saveIhg2State(id: String, json: String): Boolean =
-        plain.edit().putString("ihg2_state_$id", json).commit()
+    fun loadIhg3State(id: String): String? = plain.getString("ihg3_state_$id", null)
 
-    fun loadIhg2State(id: String): String? = plain.getString("ihg2_state_$id", null)
+    fun deleteIhg3State(id: String) { plain.edit().remove("ihg3_state_$id").apply() }
 
-    fun deleteIhg2State(id: String) {
-        plain.edit().remove("ihg2_state_$id").apply()
-    }
-
-    // ── R304: накопитель дельт реализованного ПнЛ ПО БОТУ — второй независимый
-    //    канал правды для скаляра realizedPnl. Снимок может отстать от диска
-    //    (сбой записи), накопитель позволяет это обнаружить и честно
-    //    восстановить сумму при старте. ──
-    fun ihg2RealizedAccumOrNull(id: String): Double? =
-        if (!plain.contains("ihg2_raccum_$id")) null
-        else java.lang.Double.longBitsToDouble(plain.getLong("ihg2_raccum_$id", 0L))
-
-    fun addIhg2RealizedDelta(id: String, delta: Double) {
-        val cur = ihg2RealizedAccumOrNull(id) ?: 0.0
-        plain.edit().putLong("ihg2_raccum_$id",
-            java.lang.Double.doubleToLongBits(cur + delta)).apply()
-    }
-
-    fun setIhg2RealizedAccum(id: String, v: Double) {
-        plain.edit().putLong("ihg2_raccum_$id",
-            java.lang.Double.doubleToLongBits(v)).apply()
-    }
-
-    fun deleteIhg2RealizedAccum(id: String) {
-        plain.edit().remove("ihg2_raccum_$id").apply()
-    }
-
-    /** R301: выметает сироты-ключи упразднённых миров — снимки IHG-1
-     *  («ihg_state_») и тени («ihg2_shadow_»). Вызывается один раз при
-     *  миграции менеджера; идемпотентно. */
     fun purgeLegacyIhgKeys() {
         val dead = plain.all.keys.filter {
-            it.startsWith("ihg_state_") || it.startsWith("ihg2_shadow_") }
+            it.startsWith("ihg_state_") || it.startsWith("ihg2_") ||
+                it == "ihg_bots" || it.startsWith("ihg_feed_") || it == "ihg_concept_migration_v"
+        }
         if (dead.isEmpty()) return
-        val e = plain.edit()
-        dead.forEach { e.remove(it) }
-        e.apply()
+        val e = plain.edit(); dead.forEach { e.remove(it) }; e.apply()
     }
 
-    fun saveIhg2Brain(id: String, json: String) =
-        plain.edit().putString("ihg2_brain_$id", json).apply()
-
-    fun loadIhg2Brain(id: String): String? = plain.getString("ihg2_brain_$id", null)
-
-    fun deleteIhg2Brain(id: String) {
-        plain.edit().remove("ihg2_brain_$id").apply()
-    }
-
-    fun loadIhgBots(): List<com.cryptobot.app.engine.IhgConfig> {
-        val json = plain.getString("ihg_bots", "[]") ?: "[]"
+    fun loadIhgBots(): List<com.cryptobot.app.engine.Ihg3Config> {
+        val json = plain.getString("ihg3_bots", "[]") ?: "[]"
         return runCatching {
             val arr = org.json.JSONArray(json)
             (0 until arr.length()).map { i ->
-                com.cryptobot.app.engine.ihgConfigFromJson(arr.getJSONObject(i))
+                com.cryptobot.app.engine.ihg3ConfigFromJson(arr.getJSONObject(i))
             }
         }.getOrDefault(emptyList())
     }
 
-    fun saveIhgBots(bots: List<com.cryptobot.app.engine.IhgConfig>) {
+    fun saveIhgBots(bots: List<com.cryptobot.app.engine.Ihg3Config>) {
         val arr = org.json.JSONArray()
-        bots.forEach { arr.put(com.cryptobot.app.engine.ihgConfigToJson(it)) }
-        plain.edit().putString("ihg_bots", arr.toString()).apply()
+        bots.forEach { arr.put(com.cryptobot.app.engine.ihg3ConfigToJson(it)) }
+        plain.edit().putString("ihg3_bots", arr.toString()).apply()
     }
 
     /** Есть ли устаревшие классические грид-боты (алгоритм до v4.27.0). */
@@ -1283,6 +1232,21 @@ class Prefs(context: Context) {
         get() = plain.getString("b3c_emissions", "{}") ?: "{}"
         set(v) = plain.edit().putString("b3c_emissions", v).apply()
 
+    /** B3 v2: активные события RETURNED/ACCEPTED, резервирующие слоты (JSON). */
+    var b3cCandidates: String
+        get() = plain.getString("b3c_candidates", "[]") ?: "[]"
+        set(v) = plain.edit().putString("b3c_candidates", v).apply()
+
+    /** B3 v2: постоянный реестр закрытых SIM-сделок (JSON, до 2000 записей). */
+    var b3cTradeLedger: String
+        get() = plain.getString("b3c_trade_ledger", "[]") ?: "[]"
+        set(v) = plain.edit().putString("b3c_trade_ledger", v).apply()
+
+    /** B3 v2: терминальные event-ID против повторной эмиссии и журнального спама. */
+    var b3cEventHistory: String
+        get() = plain.getString("b3c_event_history", "[]") ?: "[]"
+        set(v) = plain.edit().putString("b3c_event_history", v).apply()
+
     // ---- R387 «Б4-КАПСУЛА»: состояние капсулы Блока 4 «Лимитник» ----
 
     /** Рубильник капсулы Б4 (дефолт ВКЛ — SIM-замер по ячейкам группа×сторона). */
@@ -1329,6 +1293,11 @@ class Prefs(context: Context) {
     var b4cJournal: String
         get() = plain.getString("b4c_journal", "[]") ?: "[]"
         set(v) = plain.edit().putString("b4c_journal", v).apply()
+
+    /** Постоянный реестр закрытых сделок Б4: отдельно от диагностики сканера. */
+    var b4cTradeLedger: String
+        get() = plain.getString("b4c_trade_ledger", "[]") ?: "[]"
+        set(v) = plain.edit().putString("b4c_trade_ledger", v).apply()
 
     /** Ключ UTC-дня счётчиков капсулы Б4 (epoch-day). */
     var b4cDayKey: Long
