@@ -590,9 +590,10 @@ object B3Capsule {
                 if (!DirectionEngine.allow(higher, cur.longSide)) {
                     // vc412 SHADOW: противоречие согласия ТФ НЕ закрывает позицию.
                     // Одна запись на смену состояния; структурные стоп/TP/стагнация
-                    // продолжают работать. Выгода отключения выходов не доказана
-                    // (журнал 14.12: 7/8 закрытий с жизнью 0 мин, малые выборки) —
-                    // режим накопления статистики.
+                    // продолжают работать (без continue — TP/трейлинг не пропускаются).
+                    // Выгода отключения выходов не доказана (журнал 14.12: 7/8
+                    // закрытий с жизнью 0 мин, малые выборки) — режим накопления
+                    // статистики.
                     if (!cur.tfInvalid) {
                         cur = cur.copy(tfInvalid = true)
                         positions = positions.map { if (it.id == cur.id) cur else it }
@@ -601,7 +602,6 @@ object B3Capsule {
                                 "forced-exit отключён (vc412), учёт в shadow")
                         dirty = true
                     }
-                    continue
                 } else if (cur.tfInvalid) {
                     cur = cur.copy(tfInvalid = false)
                     positions = positions.map { if (it.id == cur.id) cur else it }
