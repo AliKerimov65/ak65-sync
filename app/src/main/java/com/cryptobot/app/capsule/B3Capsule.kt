@@ -34,6 +34,11 @@ import kotlin.math.min
  * свежий retest. Вход — после acceptance на правильной стороне уровня.
  * Позиции и кандидаты резервируют слоты: 5/5 = MANAGE ONLY, ноль discovery.
  * WebSocket, LivePriceFeed и tick-listeners не используются вообще.
+ *
+ * vc412 (решение Ali 14.12): ИНВАЛИДАЦИЯ_ТФ больше НЕ закрывает позицию —
+ * противоречие с UI (R413 заявлен фильтром входа). Противоречие согласия
+ * 1H/4H учитывается в shadow («ТФ-ТЕНЬ», один раз на смену состояния),
+ * позиция живёт до структурных выходов (стоп/reclaim/TP/стагнация).
  */
 object B3Capsule {
     const val BARS_TF = 300
@@ -68,6 +73,7 @@ object B3Capsule {
     const val BE_FEE_ROUND_PCT = 2.0 * TAKER_FEE_PCT * 1.1
     const val JOURNAL_CAP = 400
     const val DEPOSIT_DEF = 1000.0
+    const val HEARTBEAT_MS = 5L * 60_000L   // vc412: «СКАН» в журнал не чаще раза в 5 мин
 
     enum class Setup { R1, R2, R3 }
 
@@ -103,6 +109,8 @@ object B3Capsule {
         val feesPaid: Double = initQty * entry * TAKER_FEE_PCT / 100.0,
         val volRatio: Double = 0.0, val wickPct: Double = 0.0,
         val depthPct: Double = 0.0,
+        // vc412: маркер shadow-учёта противоречия согласия ТФ (без закрытия)
+        val tfInvalid: Boolean = false,
     )
 
     internal data class Plan(
@@ -120,6 +128,8 @@ object B3Capsule {
     private val m5Series = KlineSeriesCache(40, 8, 60_000L)
     @Volatile private var nextScanAtMs = 0L
     @Volatile private var tfMinUsed = B3Logic.BASE_TF_MIN
+    @Volatile private var lastHeartbeatMs = 0L
+    @Volatile private var restFails = 0
     private val handledEvents = LinkedHashSet<String>()
 
     @Volatile var positions: List<Position> = emptyList(); private set
@@ -192,10 +202,13 @@ object B3Capsule {
 
         val api = BybitApi("", "", BybitEnv.MAINNET)
         val tickers = runCatching { api.tickers("linear") }.getOrElse {
+            restFails++
             lastPrices = emptyMap() // не показывать устаревший снимок как свежую REST-цену
             lastPassInfo = "REST ticker недоступен — защитное состояние сохранено"
+            heartbeat(p, now, "REST ОШИБКА (подряд $restFails)")
             return
         }
+        restFails = 0
         lastPrices = tickers.associate { it.symbol to it.lastPrice }
         managePositions(p, api, tickers, now)
         manageCandidates(p, api, tickers, now)
@@ -213,9 +226,22 @@ object B3Capsule {
                 "(позиции ${positions.size}, кандидаты ${activeCandidates.size}) · " +
                 "DISCOVERY OFF, поисковых запросов 0 · нетто дня ${fmtS(todayNet)}"
         }
+        heartbeat(p, now, if (discoveryNow) "discovery вкл" else "MANAGE ONLY")
+    }
+
+    /** vc412: агрегированный heartbeat «СКАН» — ноль сделок диагностируем из журнала. */
+    private fun heartbeat(p: Prefs, now: Long, note: String) {
+        if (now - lastHeartbeatMs < HEARTBEAT_MS) return
+        lastHeartbeatMs = now
+        log("СКАН", "—",
+            "поз ${positions.size} · канд ${activeCandidates.size}/${p.b3cMaxOpen} · " +
+                "закрыто сегодня $closedToday · нетто ${fmtS(todayNet)} · " +
+                "воронка ${funnel.joinToString("/")} · R413-reject $r413Rejects · " +
+                "REST-ошибок $restFails · $note")
     }
 
     @Volatile private var funnel = IntArray(7)
+    @Volatile private var r413Rejects = 0
     private fun bump(idx: Int) { funnel[idx] = funnel[idx] + 1 }
 
     private fun rollDay(p: Prefs, now: Long) {
@@ -224,6 +250,8 @@ object B3Capsule {
             p.b3cDayKey = dayKey
             todayNet = 0.0; closedToday = 0; winsToday = 0
             funnel = IntArray(7)
+            r413Rejects = 0
+            restFails = 0
             p.b3cSetupStats = "{}"
             persist(p)
         }
@@ -335,7 +363,7 @@ object B3Capsule {
         if (!CapsuleExposure.tryAcquire("B3", t.symbol, longSide))
             return reject("монета занята капсулой ${CapsuleExposure.holder(t.symbol, longSide) ?: "?"}")
         val c = Candidate(id, t.symbol, longSide, sw.level.id, sw.level.type.ruName,
-            sw.level.price, sw.pierceTimeMs, B3Logic.EventState.RETURNED,
+            sw.level.price, sw.pierceMs, B3Logic.EventState.RETURNED,
             sw.pierceExtremum, returnedMs, awaitingRetest, retestSeen = false,
             deadlineMs = now + tfMin * 60_000L, tfMin = tfMin, atrTf = atrTf, atr1h = atr1h,
             volRatio = sw.volRatio, wickPct = sw.wickPct, depthPct = sw.depthPct,
@@ -391,7 +419,9 @@ object B3Capsule {
             if (p.directionFilterEnabled) {
                 val dir = DirectionEngine.direction(api, c.symbol, now)
                 if (!DirectionEngine.allow(dir, c.longSide)) {
-                    completeCandidate(p, c, "надстройка направления: ${DirectionEngine.dirText(dir)}")
+                    // vc412: shadow-учёт отклонённых надстройкой сетапов
+                    r413Rejects++
+                    completeCandidate(p, c, "надстройка направления (R413): ${DirectionEngine.dirText(dir)}")
                     continue
                 }
             }
@@ -558,9 +588,26 @@ object B3Capsule {
             if (p.directionFilterEnabled) {
                 val higher = DirectionEngine.direction(api, cur.symbol, now)
                 if (!DirectionEngine.allow(higher, cur.longSide)) {
-                    closePosition(p, cur, "ИНВАЛИДАЦИЯ_ТФ", price, now,
-                        DirectionEngine.dirText(higher))
+                    // vc412 SHADOW: противоречие согласия ТФ НЕ закрывает позицию.
+                    // Одна запись на смену состояния; структурные стоп/TP/стагнация
+                    // продолжают работать. Выгода отключения выходов не доказана
+                    // (журнал 14.12: 7/8 закрытий с жизнью 0 мин, малые выборки) —
+                    // режим накопления статистики.
+                    if (!cur.tfInvalid) {
+                        cur = cur.copy(tfInvalid = true)
+                        positions = positions.map { if (it.id == cur.id) cur else it }
+                        log("ТФ-ТЕНЬ", cur.symbol,
+                            "позиция против согласия: ${DirectionEngine.dirText(higher)} — " +
+                                "forced-exit отключён (vc412), учёт в shadow")
+                        dirty = true
+                    }
                     continue
+                } else if (cur.tfInvalid) {
+                    cur = cur.copy(tfInvalid = false)
+                    positions = positions.map { if (it.id == cur.id) cur else it }
+                    log("ТФ-ТЕНЬ", cur.symbol,
+                        "согласие восстановлено: ${DirectionEngine.dirText(higher)}")
+                    dirty = true
                 }
             }
 
@@ -777,6 +824,7 @@ object B3Capsule {
             o.put("fund", finite(x.fundingNet)); o.put("nf", x.nextFundingMs); o.put("lf", x.lastFundingMs)
             o.put("fees", finite(x.feesPaid)); o.put("vol", finite(x.volRatio))
             o.put("wick", finite(x.wickPct)); o.put("depth", finite(x.depthPct))
+            o.put("tfi", x.tfInvalid)
             arr.put(o)
         }
         p.b3cPositions = arr.toString()
@@ -829,7 +877,8 @@ object B3Capsule {
                 lastFundingMs = o.optLong("lf"),
                 feesPaid = finite(o.optDouble("fees", initQty * entry * TAKER_FEE_PCT / 100.0)),
                 volRatio = finite(o.optDouble("vol")), wickPct = finite(o.optDouble("wick")),
-                depthPct = finite(o.optDouble("depth")))
+                depthPct = finite(o.optDouble("depth")),
+                tfInvalid = o.optBoolean("tfi"))
         }
         positions = restored
         val ca = runCatching { JSONArray(p.b3cCandidates) }.getOrElse { JSONArray() }
