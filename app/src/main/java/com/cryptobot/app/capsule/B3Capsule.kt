@@ -9,6 +9,7 @@ import com.cryptobot.app.data.Ticker
 import com.cryptobot.app.engine.DirectionEngine
 import com.cryptobot.app.engine.SimFillModel
 import com.cryptobot.app.engine.WalletMirror
+import com.cryptobot.app.scanner.ScannerTfStats
 import com.cryptobot.app.scanner.SweepDetector
 import com.cryptobot.app.scanner.SweepDir
 import com.cryptobot.app.scanner.SweepEvent
@@ -128,9 +129,9 @@ object B3Capsule {
     private val m5Series = KlineSeriesCache(40, 8, 60_000L)
     @Volatile private var nextScanAtMs = 0L
     @Volatile private var tfMinUsed = B3Logic.BASE_TF_MIN
+    private val handledEvents = LinkedHashSet<String>()
     @Volatile private var lastHeartbeatMs = 0L
     @Volatile private var restFails = 0
-    private val handledEvents = LinkedHashSet<String>()
 
     @Volatile var positions: List<Position> = emptyList(); private set
     @Volatile var activeCandidates: List<Candidate> = emptyList(); private set
@@ -221,12 +222,13 @@ object B3Capsule {
             }
             val barMs = tfMinUsed * 60_000L
             nextScanAtMs = (now / barMs + 1) * barMs + SCAN_OFFSET_MS
-        } else if (!discoveryNow) {
+        }
+        heartbeat(p, now, if (discoveryNow) "discovery вкл" else "MANAGE ONLY")
+        if (!discoveryNow) {
             lastPassInfo = "MANAGE ONLY · слоты ${positions.size + activeCandidates.size}/$maxOpen " +
                 "(позиции ${positions.size}, кандидаты ${activeCandidates.size}) · " +
                 "DISCOVERY OFF, поисковых запросов 0 · нетто дня ${fmtS(todayNet)}"
         }
-        heartbeat(p, now, if (discoveryNow) "discovery вкл" else "MANAGE ONLY")
     }
 
     /** vc412: агрегированный heartbeat «СКАН» — ноль сделок диагностируем из журнала. */
@@ -363,12 +365,13 @@ object B3Capsule {
         if (!CapsuleExposure.tryAcquire("B3", t.symbol, longSide))
             return reject("монета занята капсулой ${CapsuleExposure.holder(t.symbol, longSide) ?: "?"}")
         val c = Candidate(id, t.symbol, longSide, sw.level.id, sw.level.type.ruName,
-            sw.level.price, sw.pierceMs, B3Logic.EventState.RETURNED,
+            sw.level.price, sw.pierceTimeMs, B3Logic.EventState.RETURNED,
             sw.pierceExtremum, returnedMs, awaitingRetest, retestSeen = false,
             deadlineMs = now + tfMin * 60_000L, tfMin = tfMin, atrTf = atrTf, atr1h = atr1h,
             volRatio = sw.volRatio, wickPct = sw.wickPct, depthPct = sw.depthPct,
             funding = t.fundingRate, nextFundingMs = t.nextFundingTime, confKind = confKind)
         activeCandidates = activeCandidates + c
+        registerSignalStat(p, c.tfMin)
         log("СОБЫТИЕ", t.symbol,
             "${if (longSide) "ЛОНГ" else "ШОРТ"} · ${sw.level.type.ruName} ${fmt(sw.level.price)} · " +
                 "$confKind · слот зарезервирован · event ${c.id}")
@@ -529,6 +532,7 @@ object B3Capsule {
             volRatio = c.volRatio, wickPct = c.wickPct, depthPct = c.depthPct)
         activeCandidates = activeCandidates.filter { it.id != c.id }
         positions = positions + pos
+        registerOrderStat(p, pos.tfMin)
         markHandled(p, c.id)
         bump(6)
         log("ENTRY", c.symbol,
@@ -552,8 +556,7 @@ object B3Capsule {
 
             if (cur.nextFundingMs > 0L && now >= cur.nextFundingMs &&
                 cur.lastFundingMs < cur.nextFundingMs) {
-                val signedRate = if (cur.longSide) -t.fundingRate else t.fundingRate
-                val delta = signedRate * cur.entry * cur.qty
+                val delta = B3Logic.fundingDelta(cur.longSide, cur.qty, price, t.fundingRate)
                 cur = cur.copy(fundingNet = cur.fundingNet + delta,
                     lastFundingMs = cur.nextFundingMs, nextFundingMs = 0L)
                 positions = positions.map { if (it.id == cur.id) cur else it }
@@ -590,10 +593,7 @@ object B3Capsule {
                 if (!DirectionEngine.allow(higher, cur.longSide)) {
                     // vc412 SHADOW: противоречие согласия ТФ НЕ закрывает позицию.
                     // Одна запись на смену состояния; структурные стоп/TP/стагнация
-                    // продолжают работать (без continue — TP/трейлинг не пропускаются).
-                    // Выгода отключения выходов не доказана (журнал 14.12: 7/8
-                    // закрытий с жизнью 0 мин, малые выборки) — режим накопления
-                    // статистики.
+                    // продолжают работать (без continue — выходы не пропускаются).
                     if (!cur.tfInvalid) {
                         cur = cur.copy(tfInvalid = true)
                         positions = positions.map { if (it.id == cur.id) cur else it }
@@ -678,6 +678,7 @@ object B3Capsule {
         closedToday++
         if (net > 0.0) winsToday++
         addSetupStat(p, pos.setup, net)
+        registerCloseStat(p, pos.tfMin, net)
         CapsuleCum.recordClose(p, "B3", pos.symbol, net, now)
         CapsuleExposure.release("B3", pos.symbol, pos.longSide)
         positions = positions.filter { it.id != pos.id }
@@ -740,6 +741,25 @@ object B3Capsule {
                 "MFE ${fmt(finite(o.optDouble("mfe")))} / MAE ${fmt(finite(o.optDouble("mae")))} | " +
                 "fees ${fmt(finite(o.optDouble("fees")))} / funding ${fmtS(finite(o.optDouble("funding")))}"
         }
+    }
+
+    /** Shadow-статистика: AUTO не торгует, но воронка и результат атрибутируются TF события/входа. */
+    private fun registerSignalStat(p: Prefs, tfMin: Int) {
+        val stats = ScannerTfStats.fromJson(p.scannerTfStatsJson)
+        p.scannerTfStatsJson = ScannerTfStats.toJson(
+            ScannerTfStats.registerSignals(stats, "B3", tfMin, 1))
+    }
+
+    private fun registerOrderStat(p: Prefs, tfMin: Int) {
+        val stats = ScannerTfStats.fromJson(p.scannerTfStatsJson)
+        p.scannerTfStatsJson = ScannerTfStats.toJson(
+            ScannerTfStats.registerOrderOpened(stats, "B3", tfMin))
+    }
+
+    private fun registerCloseStat(p: Prefs, tfMin: Int, net: Double) {
+        val stats = ScannerTfStats.fromJson(p.scannerTfStatsJson)
+        p.scannerTfStatsJson = ScannerTfStats.toJson(
+            ScannerTfStats.registerClose(stats, "B3", tfMin, finite(net)))
     }
 
     private fun addSetupStat(p: Prefs, setup: Setup, net: Double) {
