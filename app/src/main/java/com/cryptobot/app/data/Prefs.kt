@@ -1160,6 +1160,21 @@ class Prefs(context: Context) {
         get() = plain.getInt("b2c_wins_today", 0)
         set(v) = plain.edit().putInt("b2c_wins_today", v).apply()
 
+    /** B2 v2: постоянный реестр закрытых сделок (JSON, кольцо 2000). */
+    var b2cTradeLedger: String
+        get() = plain.getString("b2c_trade_ledger", "[]") ?: "[]"
+        set(v) = plain.edit().putString("b2c_trade_ledger", v).apply()
+
+    /** B2 v2: versioned event-ID/state persistence; одно событие = один вход. */
+    var b2cEvents: String
+        get() = plain.getString("b2c_events", "{\"v\":1,\"items\":[]}") ?: "{\"v\":1,\"items\":[]}"
+        set(v) = plain.edit().putString("b2c_events", v).apply()
+
+    /** B2 v2: cooldown после закрытия переживает restart. */
+    var b2cCooldowns: String
+        get() = plain.getString("b2c_cooldowns", "{\"v\":1,\"items\":[]}") ?: "{\"v\":1,\"items\":[]}"
+        set(v) = plain.edit().putString("b2c_cooldowns", v).apply()
+
     // ---- R386 «Б3-КАПСУЛА»: состояние капсулы Блока 3 «Разворотный скальпер» ----
 
     /** Рубильник капсулы Б3 (дефолт ВКЛ — SIM-замер сетапов R1/R2/R3). */

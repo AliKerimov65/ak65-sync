@@ -23,6 +23,10 @@ object CapsuleCommon {
         "MSFTUSDT", "NBISUSDT", "NVDAUSDT", "QQQUSDT", "SAMSUNGUSDT",
         "SKHYUSDT", "SKHYNIXUSDT", "SOXLUSDT", "SPYUSDT", "STONKUSDT", "TQQQUSDT",
         "XAUUSDT", "XAUTUSDT", "XAGUSDT", "CLUSDT", "BTCPERP",
+        // Фактические stock/ETF/FX-токены Bybit из журнала B2 и публичного REST 14.12.2026.
+        "TSLAUSDT", "SOXSUSDT", "PDDUSDT", "NUSTOCKUSDT", "QBTSUSDT",
+        "EURUSDUSDT", "KLACUSDT", "XLEUSDT", "SPXLUSDT", "RIOTUSDT",
+        "MCDUSDT", "VKTXUSDT", "PYPLUSDT", "LITEUSDT",
     )
 
     /** Поле боя: крипто-USDT-перпы с оборотом ≥ [minTurnover], топ-[n] по |24ч%|. */

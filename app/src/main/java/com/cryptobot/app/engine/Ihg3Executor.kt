@@ -20,18 +20,19 @@ class Ihg3Executor(
         orderLinkId = leg.clientOrderId,
     )
 
-    suspend fun placeTakeProfit(config: Ihg3Config, leg: Ihg3Leg): String = api.placeLimitPostOnly(
-        symbol = config.symbol, side = if (leg.side == Ihg3Side.LONG) Side.SELL else Side.BUY,
-        qtyText = leg.qty.toPlainStringFixed(8), price = leg.tpPrice, tickSize = rules.tickSize,
-        positionIdx = if (leg.side == Ihg3Side.LONG) 1 else 2, reduceOnly = true,
-        orderLinkId = (leg.clientOrderId + "-TP").take(36),
+    /** Один reduceOnly TP на весь Q стороны. Вызов остаётся отключённым менеджером. */
+    suspend fun placeBasketTakeProfit(config: Ihg3Config, state: Ihg3State, side: Ihg3Side): String = api.placeLimitPostOnly(
+        symbol = config.symbol, side = if (side == Ihg3Side.LONG) Side.SELL else Side.BUY,
+        qtyText = state.qty(side).toPlainStringFixed(8), price = state.takeProfit(side), tickSize = rules.tickSize,
+        positionIdx = if (side == Ihg3Side.LONG) 1 else 2, reduceOnly = true,
+        orderLinkId = "${config.id}-${side.name}-TP-v${state.tpVersion(side)}".take(36),
     )
 
-    suspend fun closeTaker(config: Ihg3Config, leg: Ihg3Leg, disasterPrice: Double): String = api.placeMarketOrder(
-        symbol = config.symbol, side = if (leg.side == Ihg3Side.LONG) Side.SELL else Side.BUY,
-        qtyText = leg.qty.toPlainStringFixed(8), stopLoss = null, takeProfit = null,
-        tickSize = rules.tickSize, positionIdx = if (leg.side == Ihg3Side.LONG) 1 else 2,
-        orderLinkId = (leg.clientOrderId + "-X").take(36),
+    suspend fun closeBasketTaker(config: Ihg3Config, state: Ihg3State, side: Ihg3Side): String = api.placeMarketOrder(
+        symbol = config.symbol, side = if (side == Ihg3Side.LONG) Side.SELL else Side.BUY,
+        qtyText = state.qty(side).toPlainStringFixed(8), stopLoss = null, takeProfit = null,
+        tickSize = rules.tickSize, positionIdx = if (side == Ihg3Side.LONG) 1 else 2,
+        orderLinkId = "${config.id}-${side.name}-X".take(36), reduceOnly = true,
     )
 
     suspend fun cancel(orderId: String, symbol: String) {

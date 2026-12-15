@@ -3,7 +3,7 @@ package com.cryptobot.app.engine
 import kotlin.math.floor
 import kotlin.math.max
 
-/** Чистая геометрия грида: никаких ручек состояния, сети и wall-clock. */
+/** Чистая геометрия грида. Нога не получает и никогда не владеет TP. */
 object Ihg3Grid {
     fun step(anchor: Double, atr: Double, config: Ihg3Config): Double = max(
         atr * config.stepAtrMult,
@@ -35,12 +35,10 @@ object Ihg3Grid {
             val rawQty = equity * config.legEquityPct / 100.0 * config.leverage / price
             val qty = roundDown(rawQty, rules.qtyStep)
             if (qty < rules.minQty || qty * price < rules.minNotional) return@mapNotNull null
-            val tp = roundDown(if (side == Ihg3Side.LONG) price + step else price - step, rules.tickSize)
-            if (tp <= 0) return@mapNotNull null
             val id = "$botId-$cycleId-${side.name}-$level-$generation"
             Ihg3Leg(
                 id = id, cycleId = cycleId, side = side, level = level, generation = generation.toInt(),
-                qty = qty, limitPrice = price, tpPrice = tp, status = Ihg3LegStatus.PLACED,
+                qty = qty, limitPrice = price, status = Ihg3LegStatus.PLACED,
                 createdMs = nowMs, clientOrderId = id.take(36),
             )
         }

@@ -3,6 +3,7 @@ package com.cryptobot.app
 import android.content.SharedPreferences
 import com.cryptobot.app.capsule.B3Capsule
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.scanner.ScannerTfStats
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -131,6 +132,10 @@ class B3LegacyRestoreCloseTest {
             assertEquals("R398-DOGE", trade.getString("event"))
             assertEquals(15, trade.getInt("tf"))
             assertEquals("РУЧНОЕ", trade.getString("reason"))
+            val tfStat = ScannerTfStats.fromJson(p.scannerTfStatsJson)["B3|15"]!!
+            assertEquals(1, tfStat.closed)
+            assertEquals(if (trade.getDouble("net") > 0.0) 1 else 0, tfStat.wins)
+            assertEquals(trade.getDouble("net"), tfStat.pnl, 1e-9)
         } finally {
             B3Capsule::class.java.getDeclaredField("positions").apply { isAccessible = true }
                 .set(B3Capsule, emptyList<B3Capsule.Position>())

@@ -31,6 +31,10 @@ object B3Logic {
     fun directionalAllowed(longSide: Boolean, activeSides: List<Boolean>): Boolean =
         activeSides.count { it == longSide } < MAX_SAME_SIDE
 
+    /** Funding начисляется на фактический остаток по mark price, не по цене входа. */
+    fun fundingDelta(longSide: Boolean, qty: Double, markPrice: Double, rate: Double): Double =
+        (if (longSide) -rate else rate) * qty * markPrice
+
     data class CandidateState(
         val state: EventState,
         val extremum: Double,

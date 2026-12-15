@@ -20,6 +20,10 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
+/** Bybit передаёт числа строками; NaN/Infinity не являются допустимыми рыночными данными. */
+internal fun bybitFiniteDouble(raw: String): Double =
+    raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+
 /**
  * Классификатор ошибок Bybit v5 (P0-9): отделяет фатальные от временных,
  * чтобы движки не спамили ретраями при битом ключе и отдыхали при rate-limit.
@@ -292,16 +296,16 @@ class BybitApi(
             val o = list.getJSONObject(i)
             Ticker(
                 symbol = o.getString("symbol"),
-                lastPrice = o.optString("lastPrice", "0").toDoubleOrNull() ?: 0.0,
-                price24hPcnt = o.optString("price24hPcnt", "0").toDoubleOrNull() ?: 0.0,
-                volume24h = o.optString("volume24h", "0").toDoubleOrNull() ?: 0.0,
-                turnover24h = o.optString("turnover24h", "0").toDoubleOrNull() ?: 0.0,
-                highPrice24h = o.optString("highPrice24h", "0").toDoubleOrNull() ?: 0.0,
-                lowPrice24h = o.optString("lowPrice24h", "0").toDoubleOrNull() ?: 0.0,
-                fundingRate = o.optString("fundingRate", "0").toDoubleOrNull() ?: 0.0,
+                lastPrice = bybitFiniteDouble(o.optString("lastPrice", "0")),
+                price24hPcnt = bybitFiniteDouble(o.optString("price24hPcnt", "0")),
+                volume24h = bybitFiniteDouble(o.optString("volume24h", "0")),
+                turnover24h = bybitFiniteDouble(o.optString("turnover24h", "0")),
+                highPrice24h = bybitFiniteDouble(o.optString("highPrice24h", "0")),
+                lowPrice24h = bybitFiniteDouble(o.optString("lowPrice24h", "0")),
+                fundingRate = bybitFiniteDouble(o.optString("fundingRate", "0")),
                 nextFundingTime = o.optString("nextFundingTime", "0").toLongOrNull() ?: 0L,
-                bid1Price = o.optString("bid1Price", "0").toDoubleOrNull() ?: 0.0,
-                ask1Price = o.optString("ask1Price", "0").toDoubleOrNull() ?: 0.0,
+                bid1Price = bybitFiniteDouble(o.optString("bid1Price", "0")),
+                ask1Price = bybitFiniteDouble(o.optString("ask1Price", "0")),
             )
         }.filter { it.lastPrice > 0 }
     }
@@ -712,6 +716,7 @@ class BybitApi(
         positionIdx: Int? = null,
         slTriggerByMark: Boolean = false,   // R71: SL по mark price (ТЗ §5.3 Блока 1)
         orderLinkId: String? = null,        // R112: стартовая нога IHG — fill придёт по linkId
+        reduceOnly: Boolean = false,
     ): String {
         val body = JSONObject().apply {
             put("category", category)
@@ -729,6 +734,7 @@ class BybitApi(
             put("tpslMode", "Full")
             put("positionIdx", positionIdx ?: positionIdxFor(side))
             if (orderLinkId != null) put("orderLinkId", orderLinkId)
+            if (reduceOnly) put("reduceOnly", true)
         }
         val result = withOrderErrorControl(symbol, category) { post("/v5/order/create", body) }
         return result.optString("orderId", "")

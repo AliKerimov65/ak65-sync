@@ -1,11 +1,15 @@
 package com.cryptobot.app.engine
 
-import com.cryptobot.app.data.Candle
 import kotlin.math.abs
 
-/** Детерминированные чек-листы КриптоГуру: правила только запрещают или сжимают риск. */
+/** Чек-листы только запрещают/сжимают риск; вызываются и для плана, и для каждого fill. */
 object Ihg3Risk {
-    data class Verdict(val scenario: String, val blocks: List<String>, val storm: Boolean) {
+    data class Verdict(
+        val scenarioCode: Ihg3ScenarioCode,
+        val blocks: List<String>,
+        val storm: Boolean,
+    ) {
+        val scenario: String get() = Ihg3ScenarioLibrary.template(scenarioCode).title
         val allowed: Boolean get() = blocks.isEmpty()
     }
 
@@ -16,6 +20,11 @@ object Ihg3Risk {
         config: Ihg3Config,
         atr: Double,
         nowMs: Long,
+        candidateQty: Double = 0.0,
+        candidatePrice: Double = 0.0,
+        portfolioEquity: Double = 0.0,
+        portfolioMargin: Double = 0.0,
+        recovering: Boolean = false,
     ): Verdict {
         val blocks = mutableListOf<String>()
         val age = nowMs - snapshot.priceAtMs
@@ -26,8 +35,9 @@ object Ihg3Risk {
         val spreadLimit = if (major) 0.05 else 0.15
         if (snapshot.bookAtMs > 0 && spreadPct > spreadLimit) blocks += "C2: спред ${"%.3f".format(spreadPct)}%"
         if (snapshot.bookAtMs > 0 && nowMs - snapshot.bookAtMs > 90_000L) blocks += "C12: стакан протух"
-        val legNotional = state.equity * config.legEquityPct / 100.0 * config.leverage
-        if (snapshot.bookDepthUsdt > 0 && snapshot.bookDepthUsdt < legNotional * 10.0)
+        val candidateNotional = if (candidateQty > 0 && candidatePrice > 0) candidateQty * candidatePrice
+            else state.equity * config.legEquityPct / 100.0 * config.leverage
+        if (snapshot.bookDepthUsdt > 0 && snapshot.bookDepthUsdt < candidateNotional * 10.0)
             blocks += "C2: тонкий стакан"
         if (snapshot.turnover24h > 0 && snapshot.turnover24h < 1_000_000.0) blocks += "C2: тонкая лента"
         val atrPct = if (snapshot.price > 0) atr / snapshot.price else 0.0
@@ -45,21 +55,31 @@ object Ihg3Risk {
             (side == Ihg3Side.SHORT && snapshot.fundingRate8h < -0.001)
         val fundingWindow = snapshot.nextFundingMs > 0 && abs(snapshot.nextFundingMs - nowMs) <= 900_000L
         if (paysFunding && fundingWindow) blocks += "C5: платящая сторона у funding"
-        val dayLoss = state.dayStartEquity - (state.equity + state.floatingPnl)
+        val currentEquity = state.equity + state.floatingPnl
+        val dayLoss = state.dayStartEquity - currentEquity
         if (state.dayStartEquity > 0 && dayLoss / state.dayStartEquity * 100.0 >= config.dailyLossPct)
             blocks += "дневной стоп"
-        val margin = state.marginUsed + legNotional / config.leverage
-        if (state.equity > 0 && margin / state.equity * 100.0 > config.symbolMarginPct)
-            blocks += "потолок маржи символа"
-        if (state.openLegs(side).isNotEmpty()) blocks += "C11: цикл стороны уже открыт"
-        val scenario = when {
-            storm -> "ШТОРМ"
-            snapshot.bookDepthUsdt > 0 && snapshot.bookDepthUsdt < legNotional * 10.0 -> "ТОНКАЯ ЛЕНТА"
-            paysFunding -> "FUNDING-ЭКСТРЕМУМ"
-            state.direction == Ihg3Direction.MIXED -> "RANGE"
-            else -> "TREND"
-        }
-        return Verdict(scenario, blocks.distinct(), storm)
+        if (!Ihg3PositionGovernor.allows(state.governor, side)) blocks += "GOVERNOR: сторона запрещена режимом ${state.governor}"
+        if (recovering) blocks += "RESTORE: первый снимок только сверяет риск, fills пропущены"
+
+        // Перед КАЖДЫМ фактическим добором пересчитываются symbol gross/net и fleet margin.
+        val longExposure = state.qty(Ihg3Side.LONG) * snapshot.price +
+            if (side == Ihg3Side.LONG) candidateNotional else 0.0
+        val shortExposure = state.qty(Ihg3Side.SHORT) * snapshot.price +
+            if (side == Ihg3Side.SHORT) candidateNotional else 0.0
+        val grossExposure = longExposure + shortExposure
+        val netExposure = abs(longExposure - shortExposure)
+        val projectedMargin = state.marginUsed + candidateNotional / config.leverage
+        if (currentEquity > 0 && projectedMargin / currentEquity * 100.0 > config.symbolMarginPct + 1e-9)
+            blocks += "потолок маржи/gross символа"
+        if (currentEquity > 0 && netExposure / config.leverage / currentEquity * 100.0 > config.symbolMarginPct + 1e-9)
+            blocks += "потолок net exposure"
+        if (currentEquity > 0 && grossExposure <= 0 && candidateNotional <= 0) blocks += "C1: пустой номинал"
+        if (portfolioEquity > 0 && portfolioMargin >= 0 &&
+            (portfolioMargin + candidateNotional / config.leverage) / portfolioEquity * 100.0 > config.grossMarginPct + 1e-9)
+            blocks += "потолок маржи флота"
+        val scenarioCode = Ihg3ScenarioLibrary.select(snapshot, state, config, atr, nowMs, recovering)
+        return Verdict(scenarioCode, blocks.distinct(), storm)
     }
 
     fun resolveCounterfactual(c: Ihg3Counterfactual, price: Double, nowMs: Long): Ihg3Counterfactual {

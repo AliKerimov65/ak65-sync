@@ -172,4 +172,5 @@ class Ihg3Scanner private constructor(context: Context) {
     }
 }
 
-private fun com.cryptobot.app.data.Ticker.fundingRate8hOrZero(): Double = fundingRate
+private fun com.cryptobot.app.data.Ticker.fundingRate8hOrZero(): Double =
+    fundingRate.takeIf { it.isFinite() } ?: 0.0

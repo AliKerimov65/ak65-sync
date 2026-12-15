@@ -83,8 +83,7 @@ object BotsPerfSummary {
     )
 
     /** Боты (IHG-3): сутки — сумма дневных накопителей ядер с актуальным
-     *  ключом суток UTC; итого — lifetime-счётчики закрытых циклов сторон
-     *  (парные разводы входят через циклы своих сторон — двойного учёта нет). */
+     *  ключом суток UTC; итого — lifetime-счётчики завершённых корзин сторон. */
     fun ihgBlock(states: List<Ihg3State>, nowMs: Long): BlockRow {
         val dayKey = nowMs / 86_400_000L
         val fresh = states.filter { it.dayKeyUtc == dayKey }

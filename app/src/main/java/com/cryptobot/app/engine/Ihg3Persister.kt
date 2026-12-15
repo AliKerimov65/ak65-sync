@@ -7,7 +7,9 @@ import com.cryptobot.app.data.Prefs
 class Ihg3Persister(context: Context) {
     private val prefs = Prefs(context.applicationContext)
 
-    fun save(state: Ihg3State): Boolean = prefs.saveIhg3State(state.botId, ihg3StateToJson(state))
+    /** Последний барьер: дефект сериализации не должен отменять coroutine всего бота. */
+    fun save(state: Ihg3State): Boolean =
+        runCatching { prefs.saveIhg3State(state.botId, ihg3StateToJson(state)) }.getOrDefault(false)
 
     fun load(config: Ihg3Config): Ihg3State? = prefs.loadIhg3State(config.id)?.let { raw ->
         runCatching { ihg3StateFromJson(raw, config.paperEquityUsdt) }.getOrNull()

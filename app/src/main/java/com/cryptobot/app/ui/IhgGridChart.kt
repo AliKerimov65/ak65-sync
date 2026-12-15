@@ -14,14 +14,15 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
-import com.cryptobot.app.data.Candle
 import com.cryptobot.app.engine.*
+import kotlin.math.abs
 
 private val GcGreen = Color(0xFF2EBD85)
 private val GcRed = Color(0xFFF6465D)
 private val GcBlue = Color(0xFF58A6FF)
 private val GcGold = Color(0xFFF7A600)
 private val GcMuted = Color(0xFF8B949E)
+private val GcWhite = Color(0xFFE6EDF3)
 private val GcBg = Color(0xFF121212)
 private val GcGrid = Color(0x14FFFFFF)
 
@@ -30,7 +31,10 @@ private val GcGrid = Color(0x14FFFFFF)
 fun IhgGridChart(state: Ihg3State, config: Ihg3Config, modifier: Modifier = Modifier) {
     val candles = state.chartCandles.takeLast(96)
     Column(modifier.fillMaxWidth()) {
-        Text("1м · лента сканера · входы/TP/позиции", color = GcMuted, style = MaterialTheme.typography.labelSmall)
+        Text("1м · общий BE/TP · входы, доборы и защитные выходы", color = GcMuted,
+            style = MaterialTheme.typography.labelSmall)
+        Text("В — вход · + — добор · TP — корзина · X — инвалидация · D — disaster · T — timeout",
+            color = GcMuted, style = MaterialTheme.typography.labelSmall)
         Spacer(Modifier.height(4.dp))
         if (candles.size < 2 || state.lastPrice <= 0) {
             Box(Modifier.fillMaxWidth().height(210.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
@@ -38,14 +42,23 @@ fun IhgGridChart(state: Ihg3State, config: Ihg3Config, modifier: Modifier = Modi
             }
             return@Column
         }
+        val firstMs = candles.first().startTime
+        val lastMs = candles.last().startTime + 60_000L
+        val markers = state.tradeEvents.filter { it.atMs in (firstMs - 60_000L)..(lastMs + 60_000L) }.takeLast(24)
         val levels = mutableListOf(state.lastPrice)
         state.legs.filter { it.activeEntry || it.openPosition }.forEach {
-            levels += it.limitPrice; if (it.tpPrice > 0) levels += it.tpPrice; if (it.fillPrice > 0) levels += it.fillPrice
+            levels += it.limitPrice
+            if (it.fillPrice > 0) levels += it.fillPrice
         }
+        Ihg3Side.entries.forEach { side ->
+            if (state.takeProfit(side) > 0) levels += state.takeProfit(side)
+            if (state.breakeven(side) > 0) levels += state.breakeven(side)
+        }
+        markers.forEach { if (it.price > 0) levels += it.price }
         candles.forEach { levels += it.high; levels += it.low }
         val minP = levels.minOrNull() ?: return@Column
         val maxP = levels.maxOrNull() ?: return@Column
-        Canvas(Modifier.fillMaxWidth().height(230.dp)) {
+        Canvas(Modifier.fillMaxWidth().height(250.dp)) {
             drawRect(GcBg)
             val left = 8f; val right = size.width - 72f; val top = 8f; val bottom = size.height - 20f
             val range = (maxP - minP).coerceAtLeast(minP * 0.0001)
@@ -73,11 +86,40 @@ fun IhgGridChart(state: Ihg3State, config: Ihg3Config, modifier: Modifier = Modi
             }
             state.legs.filter { it.activeEntry }.forEach { line(it.limitPrice,
                 if (it.side == Ihg3Side.LONG) GcGreen else GcRed, dashed = true) }
-            state.legs.filter { it.openPosition }.forEach {
-                line(it.fillPrice, if (it.side == Ihg3Side.LONG) GcGreen else GcRed, width = 3f)
-                line(it.tpPrice, GcGold, dashed = true)
+            Ihg3Side.entries.forEach { side ->
+                val color = if (side == Ihg3Side.LONG) GcGreen else GcRed
+                if (state.qty(side) > 0) {
+                    line(state.avg(side), color, width = 3f)
+                    line(state.breakeven(side), GcWhite, dashed = true, width = 1.6f)
+                    line(state.takeProfit(side), GcGold, dashed = true, width = 2.5f)
+                }
             }
             line(state.lastPrice, GcBlue, width = 2.5f)
+            markers.forEachIndexed { index, event ->
+                val nearest = candles.indices.minByOrNull { abs(candles[it].startTime - event.atMs) } ?: return@forEachIndexed
+                val x = left + slot * nearest + slot / 2f
+                val color = when (event.type) {
+                    Ihg3TradeEventType.ENTRY, Ihg3TradeEventType.ADD -> if (event.side == Ihg3Side.LONG) GcGreen else GcRed
+                    Ihg3TradeEventType.BASKET_TP -> GcGold
+                    else -> GcWhite
+                }
+                val label = when (event.type) {
+                    Ihg3TradeEventType.ENTRY -> "В"
+                    Ihg3TradeEventType.ADD -> "+"
+                    Ihg3TradeEventType.BASKET_TP -> "TP"
+                    Ihg3TradeEventType.INVALIDATION -> "X"
+                    Ihg3TradeEventType.DISASTER -> "D"
+                    Ihg3TradeEventType.TIMEOUT -> "T"
+                }
+                val yy = y(event.price).coerceIn(top + 12f, bottom - 12f) + if (index % 2 == 0) -7f else 7f
+                drawCircle(color, radius = 10f, center = Offset(x, yy))
+                drawIntoCanvas {
+                    it.nativeCanvas.drawText(label, x - if (label.length > 1) 9f else 4f, yy + 4f,
+                        android.graphics.Paint().apply {
+                            this.color = GcBg.toArgb(); textSize = if (label.length > 1) 15f else 18f; isFakeBoldText = true
+                        })
+                }
+            }
             drawIntoCanvas {
                 it.nativeCanvas.drawText(gcPrice(state.lastPrice), right + 6f, y(state.lastPrice) - 5f,
                     android.graphics.Paint().apply { color = GcBlue.toArgb(); textSize = 23f; isFakeBoldText = true })

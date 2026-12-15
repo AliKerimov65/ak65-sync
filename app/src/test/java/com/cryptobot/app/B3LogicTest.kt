@@ -83,6 +83,12 @@ class B3LogicTest {
         assertEquals(B3Logic.EventState.ACCEPTED, late.state)
     }
 
+    @Test fun `funding зависит от стороны остатка и mark price`() {
+        assertEquals(-2.0, B3Logic.fundingDelta(true, 10.0, 200.0, 0.001), 1e-9)
+        assertEquals(2.0, B3Logic.fundingDelta(false, 10.0, 200.0, 0.001), 1e-9)
+        assertEquals(0.5, B3Logic.fundingDelta(true, 5.0, 100.0, -0.001), 1e-9)
+    }
+
     @Test fun `структурные цели берутся у противоположной ликвидности`() {
         val long = B3Logic.structuralTargets(100.0, 1.0, true,
             listOf(level(99.0, true), level(102.0, false), level(101.5, false)))

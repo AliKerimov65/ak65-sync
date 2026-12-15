@@ -32,7 +32,6 @@ class Ihg3Manager private constructor(context: Context) {
     private val engines = ConcurrentHashMap<String, Ihg3Engine>()
     private val jobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
     private val lastErrorEvent = ConcurrentHashMap<String, Long>()
-    private val knownLegStatus = ConcurrentHashMap<String, String>()
 
     private val _bots = MutableStateFlow<List<Ihg3Config>>(emptyList())
     val bots: StateFlow<List<Ihg3Config>> = _bots
@@ -96,6 +95,10 @@ class Ihg3Manager private constructor(context: Context) {
             scanner.snapshotFlow(id).collect { snapshot ->
                 if (snapshot == null) return@collect
                 val before = engine.state.value
+                val fleet = engines.values.map { it.state.value }
+                val fleetEquity = fleet.sumOf { it.equity + it.floatingPnl }
+                val fleetMargin = fleet.sumOf { it.marginUsed }
+                engines.values.forEach { it.updatePortfolioRisk(fleetEquity, fleetMargin) }
                 engine.onSnapshot(snapshot)
                 val after = engine.state.value
                 journalLegChanges(config, before, after)
@@ -106,7 +109,7 @@ class Ihg3Manager private constructor(context: Context) {
                         pushEvent(id, "СБОЙ ТАКТА: ${after.tickError}")
                     }
                 }
-                if (!persister.save(after)) pushEvent(id, "ОШИБКА ДИСКА: снимок не подтверждён")
+                if (!persister.save(after)) pushEvent(id, "ОШИБКА СНИМКА: состояние не сохранено, поток не остановлен")
                 if (after.phase != Ihg3Phase.T4 && after.phase != scannerTaskPhase(id)) {
                     scanner.upsertTask(id, config.symbol, after.phase)
                 }
@@ -136,7 +139,7 @@ class Ihg3Manager private constructor(context: Context) {
 
     fun removeBot(id: String): Boolean {
         val state = engines[id]?.state?.value ?: return false
-        if (state.legs.any { it.openPosition }) { pushEvent(id, "Удаление запрещено: есть открытая нога"); return false }
+        if (state.legs.any { it.openPosition }) { pushEvent(id, "Удаление запрещено: есть открытая корзина"); return false }
         stopBot(id)
         jobs.remove(id)?.cancel(); engines.remove(id); scanner.removeTask(id)
         _bots.value = _bots.value.filterNot { it.id == id }
@@ -155,20 +158,17 @@ class Ihg3Manager private constructor(context: Context) {
     }
 
     private fun journalLegChanges(config: Ihg3Config, before: Ihg3State, after: Ihg3State) {
-        after.legs.forEach { leg ->
-            val key = "${config.id}:${leg.id}"
-            val old = knownLegStatus[key]
-            if (old != leg.status.name) {
-                knownLegStatus[key] = leg.status.name
-                when (leg.status) {
-                    Ihg3LegStatus.TP_PLACED -> pushEvent(config.id,
-                        "${leg.side} L${leg.level + 1} исполнена ${fmt(leg.fillPrice)} · TP ${fmt(leg.tpPrice)} неподвижен")
-                    Ihg3LegStatus.CLOSED -> pushEvent(config.id,
-                        "${leg.side} L${leg.level + 1} закрыта · нетто ${"%+.4f".format(Locale.US, leg.netPnl)} USDT")
-                    Ihg3LegStatus.CANCELLED -> if (old != null) pushEvent(config.id, "${leg.side} L${leg.level + 1} вход снят")
-                    else -> {}
-                }
+        // Ledger уже персистнут: после restore старые события не журналируются повторно.
+        after.tradeEvents.drop(before.tradeEvents.size).forEach { event ->
+            val text = when (event.type) {
+                Ihg3TradeEventType.ENTRY -> "${event.side} вход ${fmt(event.price)} · qty ${event.qty} · общий TP v${after.tpVersion(event.side)} ${fmt(after.takeProfit(event.side))}"
+                Ihg3TradeEventType.ADD -> "${event.side} добор L${event.level + 1} ${fmt(event.price)} · qty ${event.qty} · TP v${after.tpVersion(event.side)} ${fmt(after.takeProfit(event.side))}"
+                Ihg3TradeEventType.BASKET_TP -> "${event.side} КОРЗИНА закрыта по общему TP ${fmt(event.price)} · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
+                Ihg3TradeEventType.INVALIDATION -> "${event.side} корзина закрыта по инвалидации · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
+                Ihg3TradeEventType.DISASTER -> "${event.side} DISASTER · вся корзина закрыта · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
+                Ihg3TradeEventType.TIMEOUT -> "${event.side} TIMEOUT · вся корзина закрыта · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
             }
+            pushEvent(config.id, text)
         }
         if (before.anchorL > 0 && after.anchorL != before.anchorL && after.anchorL > 0)
             pushEvent(config.id, "Пустая LONG-сетка переякорена: ${fmt(before.anchorL)} → ${fmt(after.anchorL)}")

@@ -1,20 +1,28 @@
 package com.cryptobot.app.engine
 
 import com.cryptobot.app.data.Candle
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
 
-/** IHG-3: компактная модель хедж-грида. Схема несовместима со старыми снимками. */
-const val IHG3_SCHEMA = 1
+/** BASKET-HEDGE: конфиг v1 сохраняется, торговое состояние имеет новую схему v2. */
+const val IHG3_CONFIG_SCHEMA = 1
+const val IHG3_SCHEMA = 2
 const val IHG3_MAKER = 0.0002
 const val IHG3_TAKER = 0.00055
 
 enum class Ihg3Side { LONG, SHORT }
 enum class Ihg3Direction { LONG, SHORT, MIXED }
+enum class Ihg3Governor { TREND_LONG, TREND_SHORT, RANGE_CONFIRMED, TRANSITION }
 enum class Ihg3Phase { T0, T1, T2, T3, T4 }
 enum class Ihg3LegStatus { PLANNED, PLACED, FILLED, TP_PLACED, CLOSED, CANCELLED }
+enum class Ihg3TradeEventType { ENTRY, ADD, BASKET_TP, INVALIDATION, DISASTER, TIMEOUT }
+enum class Ihg3ScenarioCode {
+    TREND_LONG, TREND_SHORT, RANGE_CONFIRMED, TRANSITION,
+    LONG_TO_SHORT, SHORT_TO_LONG, STORM_CLIMAX, THIN_LIQUIDITY,
+    FUNDING_EXTREME, GAP_DISASTER, RESTORE_RECOVERY, STAGNATION_TIMEOUT,
+    EXPOSURE_HEDGE_LIMIT, ORDER_REJECTION,
+}
 
 data class Ihg3Config(
     val id: String,
@@ -70,6 +78,14 @@ data class Ihg3Snapshot(
     val candles4h: List<Candle> = emptyList(),
 )
 
+/** Числовая граница ядра: повреждённый REST-снимок не должен менять торговое состояние. */
+internal fun Ihg3Snapshot.hasFiniteMarketData(): Boolean {
+    if (!listOf(price, fundingRate8h, turnover24h, bid, ask, bookDepthUsdt).all { it.isFinite() }) return false
+    return listOf(candles1m, candles15m, candles1h, candles4h).all { series ->
+        series.all { c -> listOf(c.open, c.high, c.low, c.close, c.volume).all { it.isFinite() } }
+    }
+}
+
 data class Ihg3ScanTask(
     val botId: String,
     val symbol: String,
@@ -103,6 +119,7 @@ data class Ihg3ScannerStatus(
     val totalRequests: Long = 0L,
 ) { val trafficZero: Boolean get() = tasks.isEmpty() }
 
+/** Нога — история pending/fill/fee; tpPrice сохранён только для чтения legacy JSON. */
 data class Ihg3Leg(
     val id: String,
     val cycleId: String,
@@ -111,7 +128,7 @@ data class Ihg3Leg(
     val generation: Int,
     val qty: Double,
     val limitPrice: Double,
-    val tpPrice: Double,
+    val tpPrice: Double = 0.0,
     val status: Ihg3LegStatus = Ihg3LegStatus.PLANNED,
     val createdMs: Long,
     val updatedMs: Long = createdMs,
@@ -127,12 +144,29 @@ data class Ihg3Leg(
     val openPosition: Boolean get() = status == Ihg3LegStatus.FILLED || status == Ihg3LegStatus.TP_PLACED
 }
 
+/** Атрибуция результата — завершённая корзина, а не отдельная нога. */
 data class Ihg3Round(
     val legId: String,
     val side: Ihg3Side,
     val closePrice: Double,
     val closedMs: Long,
     val netPnl: Double,
+    val qty: Double = 0.0,
+    val entryFees: Double = 0.0,
+    val fundingPnl: Double = 0.0,
+    val exitFee: Double = 0.0,
+    val reason: String = "",
+)
+
+data class Ihg3TradeEvent(
+    val id: String,
+    val side: Ihg3Side,
+    val type: Ihg3TradeEventType,
+    val price: Double,
+    val qty: Double,
+    val atMs: Long,
+    val level: Int = -1,
+    val netPnl: Double = 0.0,
 )
 
 data class Ihg3Counterfactual(
@@ -155,12 +189,16 @@ data class Ihg3State(
     val lastPriceMs: Long = 0L,
     val tickError: String = "",
     val direction: Ihg3Direction = Ihg3Direction.MIXED,
-    val scenario: String = "ОЖИДАНИЕ",
+    val governor: Ihg3Governor = Ihg3Governor.TRANSITION,
+    val scenario: String = "MIXED / TRANSITION",
+    val scenarioCode: Ihg3ScenarioCode = Ihg3ScenarioCode.TRANSITION,
     val riskBlocks: List<String> = emptyList(),
     val equity: Double,
     val realizedPnl: Double = 0.0,
     val feesPaid: Double = 0.0,
     val fundingPnl: Double = 0.0,
+    val fundingL: Double = 0.0,
+    val fundingS: Double = 0.0,
     val floatingPnl: Double = 0.0,
     val marginUsed: Double = 0.0,
     val dayKeyUtc: Long = 0L,
@@ -170,6 +208,7 @@ data class Ihg3State(
     val dayNetPnl: Double = 0.0,
     val legs: List<Ihg3Leg> = emptyList(),
     val recentRounds: List<Ihg3Round> = emptyList(),
+    val tradeEvents: List<Ihg3TradeEvent> = emptyList(),
     val counterfactuals: List<Ihg3Counterfactual> = emptyList(),
     val chartCandles: List<Candle> = emptyList(),
     val anchorL: Double = 0.0,
@@ -178,6 +217,14 @@ data class Ihg3State(
     val cycleStartedS: Long = 0L,
     val disasterL: Double = 0.0,
     val disasterS: Double = 0.0,
+    val breakevenL: Double = 0.0,
+    val breakevenS: Double = 0.0,
+    val takeProfitL: Double = 0.0,
+    val takeProfitS: Double = 0.0,
+    val takeProfitNetL: Double = 0.0,
+    val takeProfitNetS: Double = 0.0,
+    val tpVersionL: Long = 0L,
+    val tpVersionS: Long = 0L,
     val quarantineUntilMs: Long = 0L,
     val stormUntilMs: Long = 0L,
     val lastFundingMs: Long = 0L,
@@ -186,6 +233,7 @@ data class Ihg3State(
     val lastReanchorL: Long = 0L,
     val lastReanchorS: Long = 0L,
     val generation: Long = 0L,
+    val migrationNote: String = "",
     val persistError: String = "",
 ) {
     fun legsOf(side: Ihg3Side) = legs.filter { it.side == side }
@@ -199,6 +247,14 @@ data class Ihg3State(
     fun floating(side: Ihg3Side): Double = openLegs(side).sumOf {
         (if (it.side == Ihg3Side.LONG) lastPrice - it.fillPrice else it.fillPrice - lastPrice) * it.qty
     }
+    fun funding(side: Ihg3Side) = if (side == Ihg3Side.LONG) fundingL else fundingS
+    fun breakeven(side: Ihg3Side) = if (side == Ihg3Side.LONG) breakevenL else breakevenS
+    fun takeProfit(side: Ihg3Side) = if (side == Ihg3Side.LONG) takeProfitL else takeProfitS
+    fun takeProfitNet(side: Ihg3Side) = if (side == Ihg3Side.LONG) takeProfitNetL else takeProfitNetS
+    fun tpVersion(side: Ihg3Side) = if (side == Ihg3Side.LONG) tpVersionL else tpVersionS
+    fun grossExposure(price: Double = lastPrice): Double = Ihg3Side.entries.sumOf { qty(it) * price }
+    fun netExposure(price: Double = lastPrice): Double = (qty(Ihg3Side.LONG) - qty(Ihg3Side.SHORT)) * price
+    fun equityDelta(): Double = realizedPnl + floatingPnl
     fun totalClosed(): Int = recentRounds.size
     fun netPnl(): Double = realizedPnl
     fun nearestEntryAtr(side: Ihg3Side, atr: Double): Double? {
@@ -207,8 +263,14 @@ data class Ihg3State(
     }
 }
 
+/** Restore-граница: отсутствующие, текстовые NaN/Infinity и повреждённые числа получают безопасный fallback. */
+private fun JSONObject.finiteDouble(key: String, fallback: Double = 0.0): Double {
+    val safeFallback = fallback.takeIf { it.isFinite() } ?: 0.0
+    return optDouble(key, safeFallback).takeIf { it.isFinite() } ?: safeFallback
+}
+
 fun ihg3ConfigToJson(c: Ihg3Config): JSONObject = JSONObject().apply {
-    put("schema", IHG3_SCHEMA); put("id", c.id); put("symbol", c.symbol)
+    put("schema", IHG3_CONFIG_SCHEMA); put("id", c.id); put("symbol", c.symbol)
     put("paperMode", c.paperMode); put("paperEquityUsdt", c.paperEquityUsdt)
     put("leverage", c.leverage); put("levels", c.levels); put("legEquityPct", c.legEquityPct)
     put("stepAtrMult", c.stepAtrMult); put("stopAtrMult", c.stopAtrMult)
@@ -217,15 +279,15 @@ fun ihg3ConfigToJson(c: Ihg3Config): JSONObject = JSONObject().apply {
 }
 
 fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
-    require(o.optInt("schema", 0) == IHG3_SCHEMA) { "legacy IHG snapshot rejected" }
+    require(o.optInt("schema", 0) == IHG3_CONFIG_SCHEMA) { "legacy IHG config rejected" }
     return Ihg3Config(
         id = o.getString("id"), symbol = o.getString("symbol"),
-        paperMode = o.optBoolean("paperMode", true), paperEquityUsdt = o.optDouble("paperEquityUsdt", 1000.0),
+        paperMode = o.optBoolean("paperMode", true), paperEquityUsdt = o.finiteDouble("paperEquityUsdt", 1000.0),
         leverage = o.optInt("leverage", 5), levels = o.optInt("levels", 4),
-        legEquityPct = o.optDouble("legEquityPct", 1.5), stepAtrMult = o.optDouble("stepAtrMult", 1.0),
-        stopAtrMult = o.optDouble("stopAtrMult", 1.5), maxCycleHours = o.optInt("maxCycleHours", 24),
-        dailyLossPct = o.optDouble("dailyLossPct", 10.0), grossMarginPct = o.optDouble("grossMarginPct", 35.0),
-        symbolMarginPct = o.optDouble("symbolMarginPct", 20.0),
+        legEquityPct = o.finiteDouble("legEquityPct", 1.5), stepAtrMult = o.finiteDouble("stepAtrMult", 1.0),
+        stopAtrMult = o.finiteDouble("stopAtrMult", 1.5), maxCycleHours = o.optInt("maxCycleHours", 24),
+        dailyLossPct = o.finiteDouble("dailyLossPct", 10.0), grossMarginPct = o.finiteDouble("grossMarginPct", 35.0),
+        symbolMarginPct = o.finiteDouble("symbolMarginPct", 20.0),
     ).normalized()
 }
 
@@ -239,55 +301,94 @@ internal fun Ihg3Leg.toJson(): JSONObject = JSONObject().apply {
 
 internal fun ihg3LegFromJson(o: JSONObject): Ihg3Leg = Ihg3Leg(
     id = o.getString("id"), cycleId = o.getString("cycleId"), side = Ihg3Side.valueOf(o.getString("side")),
-    level = o.getInt("level"), generation = o.optInt("generation"), qty = o.getDouble("qty"),
-    limitPrice = o.getDouble("limitPrice"), tpPrice = o.getDouble("tpPrice"),
+    level = o.getInt("level"), generation = o.optInt("generation"), qty = o.finiteDouble("qty"),
+    limitPrice = o.finiteDouble("limitPrice"), tpPrice = o.finiteDouble("tpPrice"),
     status = Ihg3LegStatus.valueOf(o.getString("status")), createdMs = o.getLong("createdMs"),
-    updatedMs = o.optLong("updatedMs", o.getLong("createdMs")), fillPrice = o.optDouble("fillPrice"),
-    filledMs = o.optLong("filledMs"), closePrice = o.optDouble("closePrice"), closedMs = o.optLong("closedMs"),
-    entryFee = o.optDouble("entryFee"), netPnl = o.optDouble("netPnl"), clientOrderId = o.optString("clientOrderId"),
+    updatedMs = o.optLong("updatedMs", o.getLong("createdMs")), fillPrice = o.finiteDouble("fillPrice"),
+    filledMs = o.optLong("filledMs"), closePrice = o.finiteDouble("closePrice"), closedMs = o.optLong("closedMs"),
+    entryFee = o.finiteDouble("entryFee"), netPnl = o.finiteDouble("netPnl"), clientOrderId = o.optString("clientOrderId"),
 )
+
+private fun Ihg3Round.toJson(): JSONObject = JSONObject().apply {
+    put("legId", legId); put("side", side.name); put("closePrice", closePrice); put("closedMs", closedMs)
+    put("netPnl", netPnl); put("qty", qty); put("entryFees", entryFees); put("fundingPnl", fundingPnl)
+    put("exitFee", exitFee); put("reason", reason)
+}
+
+private fun Ihg3TradeEvent.toJson(): JSONObject = JSONObject().apply {
+    put("id", id); put("side", side.name); put("type", type.name); put("price", price); put("qty", qty)
+    put("atMs", atMs); put("level", level); put("netPnl", netPnl)
+}
 
 fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("schema", IHG3_SCHEMA); put("botId", s.botId); put("symbol", s.symbol); put("running", s.running)
     put("phase", s.phase.name); put("lastPrice", s.lastPrice); put("lastPriceMs", s.lastPriceMs)
-    put("direction", s.direction.name); put("scenario", s.scenario); put("riskBlocks", JSONArray(s.riskBlocks))
+    put("direction", s.direction.name); put("governor", s.governor.name)
+    put("scenario", s.scenario); put("scenarioCode", s.scenarioCode.name); put("riskBlocks", JSONArray(s.riskBlocks))
     put("equity", s.equity); put("realizedPnl", s.realizedPnl); put("feesPaid", s.feesPaid)
-    put("fundingPnl", s.fundingPnl); put("dayKeyUtc", s.dayKeyUtc); put("dayStartEquity", s.dayStartEquity)
+    put("fundingPnl", s.fundingPnl); put("fundingL", s.fundingL); put("fundingS", s.fundingS)
+    put("dayKeyUtc", s.dayKeyUtc); put("dayStartEquity", s.dayStartEquity)
     put("dayDeals", s.dayDeals); put("dayWins", s.dayWins); put("dayNetPnl", s.dayNetPnl)
     put("legs", JSONArray().also { a -> s.legs.takeLast(160).forEach { a.put(it.toJson()) } })
-    put("rounds", JSONArray().also { a -> s.recentRounds.takeLast(80).forEach { r ->
-        a.put(JSONObject().apply { put("legId", r.legId); put("side", r.side.name); put("closePrice", r.closePrice)
-            put("closedMs", r.closedMs); put("netPnl", r.netPnl) }) } })
+    // Lifetime SIM-эпоха не обрезается при save/restore.
+    put("rounds", JSONArray().also { a -> s.recentRounds.forEach { a.put(it.toJson()) } })
+    put("events", JSONArray().also { a -> s.tradeEvents.forEach { a.put(it.toJson()) } })
     put("anchorL", s.anchorL); put("anchorS", s.anchorS); put("cycleStartedL", s.cycleStartedL)
     put("cycleStartedS", s.cycleStartedS); put("disasterL", s.disasterL); put("disasterS", s.disasterS)
+    put("breakevenL", s.breakevenL); put("breakevenS", s.breakevenS)
+    put("takeProfitL", s.takeProfitL); put("takeProfitS", s.takeProfitS)
+    put("takeProfitNetL", s.takeProfitNetL); put("takeProfitNetS", s.takeProfitNetS)
+    put("tpVersionL", s.tpVersionL); put("tpVersionS", s.tpVersionS)
     put("quarantineUntilMs", s.quarantineUntilMs); put("stormUntilMs", s.stormUntilMs)
-    put("lastFundingMs", s.lastFundingMs); put("generation", s.generation)
+    put("lastFundingMs", s.lastFundingMs); put("generation", s.generation); put("migrationNote", s.migrationNote)
 }.toString()
 
 fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
     val o = JSONObject(raw)
-    require(o.optInt("schema", 0) == IHG3_SCHEMA) { "legacy IHG snapshot rejected" }
+    val schema = o.optInt("schema", 0)
+    require(schema == 1 || schema == IHG3_SCHEMA) { "legacy IHG snapshot rejected" }
+    val legacy = schema == 1
     val la = o.optJSONArray("legs") ?: JSONArray()
     val ra = o.optJSONArray("rounds") ?: JSONArray()
-    return Ihg3State(
+    val ea = o.optJSONArray("events") ?: JSONArray()
+    val parsed = Ihg3State(
         botId = o.getString("botId"), symbol = o.getString("symbol"), running = o.optBoolean("running"),
         phase = runCatching { Ihg3Phase.valueOf(o.optString("phase")) }.getOrDefault(Ihg3Phase.T4),
-        lastPrice = o.optDouble("lastPrice"), lastPriceMs = o.optLong("lastPriceMs"),
+        lastPrice = o.finiteDouble("lastPrice"), lastPriceMs = o.optLong("lastPriceMs"),
         direction = runCatching { Ihg3Direction.valueOf(o.optString("direction")) }.getOrDefault(Ihg3Direction.MIXED),
-        scenario = o.optString("scenario", "ОЖИДАНИЕ"),
+        governor = runCatching { Ihg3Governor.valueOf(o.optString("governor")) }.getOrDefault(Ihg3Governor.TRANSITION),
+        scenario = o.optString("scenario", "MIXED / TRANSITION"),
+        scenarioCode = runCatching { Ihg3ScenarioCode.valueOf(o.optString("scenarioCode")) }.getOrDefault(Ihg3ScenarioCode.TRANSITION),
         riskBlocks = (o.optJSONArray("riskBlocks") ?: JSONArray()).let { a -> (0 until a.length()).map { a.getString(it) } },
-        equity = o.optDouble("equity", fallbackEquity), realizedPnl = o.optDouble("realizedPnl"),
-        feesPaid = o.optDouble("feesPaid"), fundingPnl = o.optDouble("fundingPnl"),
-        dayKeyUtc = o.optLong("dayKeyUtc"), dayStartEquity = o.optDouble("dayStartEquity", fallbackEquity),
-        dayDeals = o.optInt("dayDeals"), dayWins = o.optInt("dayWins"), dayNetPnl = o.optDouble("dayNetPnl"),
+        equity = o.finiteDouble("equity", fallbackEquity), realizedPnl = o.finiteDouble("realizedPnl"),
+        feesPaid = o.finiteDouble("feesPaid"), fundingPnl = o.finiteDouble("fundingPnl"),
+        fundingL = o.finiteDouble("fundingL"), fundingS = o.finiteDouble("fundingS"),
+        dayKeyUtc = o.optLong("dayKeyUtc"), dayStartEquity = o.finiteDouble("dayStartEquity", fallbackEquity),
+        dayDeals = o.optInt("dayDeals"), dayWins = o.optInt("dayWins"), dayNetPnl = o.finiteDouble("dayNetPnl"),
         legs = (0 until la.length()).map { ihg3LegFromJson(la.getJSONObject(it)) },
-        recentRounds = (0 until ra.length()).map { i -> ra.getJSONObject(i).let { r -> Ihg3Round(
-            r.getString("legId"), Ihg3Side.valueOf(r.getString("side")), r.getDouble("closePrice"),
-            r.getLong("closedMs"), r.getDouble("netPnl")) } },
-        anchorL = o.optDouble("anchorL"), anchorS = o.optDouble("anchorS"),
+        recentRounds = if (legacy) emptyList() else (0 until ra.length()).map { i -> ra.getJSONObject(i).let { r ->
+            Ihg3Round(r.getString("legId"), Ihg3Side.valueOf(r.getString("side")), r.finiteDouble("closePrice"),
+                r.getLong("closedMs"), r.finiteDouble("netPnl"), r.finiteDouble("qty"), r.finiteDouble("entryFees"),
+                r.finiteDouble("fundingPnl"), r.finiteDouble("exitFee"), r.optString("reason")) } },
+        tradeEvents = if (legacy) emptyList() else (0 until ea.length()).map { i -> ea.getJSONObject(i).let { e ->
+            Ihg3TradeEvent(e.getString("id"), Ihg3Side.valueOf(e.getString("side")),
+                Ihg3TradeEventType.valueOf(e.getString("type")), e.finiteDouble("price"), e.finiteDouble("qty"),
+                e.getLong("atMs"), e.optInt("level", -1), e.finiteDouble("netPnl")) } },
+        anchorL = o.finiteDouble("anchorL"), anchorS = o.finiteDouble("anchorS"),
         cycleStartedL = o.optLong("cycleStartedL"), cycleStartedS = o.optLong("cycleStartedS"),
-        disasterL = o.optDouble("disasterL"), disasterS = o.optDouble("disasterS"),
+        disasterL = o.finiteDouble("disasterL"), disasterS = o.finiteDouble("disasterS"),
+        breakevenL = o.finiteDouble("breakevenL"), breakevenS = o.finiteDouble("breakevenS"),
+        takeProfitL = o.finiteDouble("takeProfitL"), takeProfitS = o.finiteDouble("takeProfitS"),
+        takeProfitNetL = o.finiteDouble("takeProfitNetL"), takeProfitNetS = o.finiteDouble("takeProfitNetS"),
+        tpVersionL = o.optLong("tpVersionL"), tpVersionS = o.optLong("tpVersionS"),
         quarantineUntilMs = o.optLong("quarantineUntilMs"), stormUntilMs = o.optLong("stormUntilMs"),
         lastFundingMs = o.optLong("lastFundingMs"), generation = o.optLong("generation"),
+        migrationNote = o.optString("migrationNote"),
+    )
+    if (!legacy) return parsed
+    return parsed.copy(
+        legs = parsed.legs.map { if (it.openPosition) it.copy(status = Ihg3LegStatus.FILLED, tpPrice = 0.0) else it },
+        dayDeals = 0, dayWins = 0, governor = Ihg3Governor.TRANSITION,
+        migrationNote = "BASKET v2: fills/qty/fees сохранены; per-leg TP снят; старая per-leg статистика не входит в новую SIM-эпоху; funding атрибутируется с момента миграции",
     )
 }
