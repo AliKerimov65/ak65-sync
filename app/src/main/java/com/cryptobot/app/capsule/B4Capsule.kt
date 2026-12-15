@@ -64,6 +64,12 @@ import kotlin.math.sqrt
  * дисциплина единого контура); риск/сделку b4cRiskPct (дефолт 0.5%);
  * депозит авто (кошелёк Bybit) / ручной. Контур SIM-only.
  *
+ * vc412 (решение Ali 14.12): ИНВАЛИДАЦИЯ_ТФ больше НЕ закрывает позицию —
+ * противоречие с UI (R413 заявлен фильтром входа). Противоречие согласия
+ * 1H/4H учитывается в shadow («ТФ-ТЕНЬ», один раз на смену состояния),
+ * позиция живёт до структурных выходов (стоп-модель 5м/дизастер-кеп/
+ * стагнация). Агрегированный heartbeat «СКАН» в журнал не чаще раза в 5 мин.
+ *
  * Никаких связей: ScannerLoop, FuturesScanner, SweepWatch, RouterCore,
  * ScannerOrderEngine к капсуле НЕ подключены.
  */
@@ -77,7 +83,7 @@ object B4Capsule {
     const val TTL_1H_MS = 15L * 60_000L
     const val TTL_4H_MS = 60L * 60_000L
     const val TICK_MS = 20_000L             // сторож: TTL/тайм-бокс/стоп-модель
-    const val UNIVERSE_N = 40               // поле боя лимитника (дiet WS)
+    const val UNIVERSE_N = 40               // поле боя лимитника (diet WS)
     const val UNIVERSE_MIN_TURNOVER = 20_000_000.0
     const val UNIVERSE_REFRESH_MS = 5L * 60_000L
     const val ENTRY_TTL_MS = 30L * 60_000L  // R403: 30 мин ОТ ВОЗВРАТА (реклейм)
@@ -104,6 +110,7 @@ object B4Capsule {
     const val DEPOSIT_DEF = 1000.0
     const val MAX_SWEEPS = 400
     const val CLOSED_SWEEP_TTL_MS = 24L * 3_600_000L
+    const val HEARTBEAT_MS = 5L * 60_000L   // vc412: «СКАН» в журнал не чаще раза в 5 мин
 
     enum class SweepState { PIERCING, RETURNED, ACCEPTED, EXPIRED }
 
@@ -178,6 +185,8 @@ object B4Capsule {
         val fundingNet: Double = 0.0,
         val lastFundingMs: Long = 0L,
         val nextFundingMs: Long = 0L,
+        // vc412: маркер shadow-учёта противоречия согласия ТФ (без закрытия)
+        val tfInvalid: Boolean = false,
     )
 
     // ---- состояние ----
@@ -190,6 +199,9 @@ object B4Capsule {
     private val m5Series = KlineSeriesCache(8, 3, 60_000L)   // стоп-модель 5м
     @Volatile private var nextUniverseAtMs = 0L
     @Volatile private var nextActiveRefreshAtMs = 0L
+    @Volatile private var lastHeartbeatMs = 0L
+    @Volatile private var r413Rejects = 0
+    @Volatile private var restFails = 0
 
     @Volatile var positions: List<Position> = emptyList(); private set
     @Volatile var pendings: List<Pending> = emptyList(); private set
@@ -301,10 +313,18 @@ object B4Capsule {
         LivePriceFeed.setWanted(WS_OWNER,
             ((if (discovery) universeNow else emptyList()) +
                 positions.map { it.symbol } + pendings.map { it.symbol }).toSet())
+        heartbeat(p, now, if (discovery) "discovery вкл" else "MANAGE ONLY")
+    }
+
+    /** vc412: агрегированный heartbeat «СКАН» — ноль сделок диагностируем из журнала. */
+    private fun heartbeat(p: Prefs, now: Long, note: String) {
+        if (now - lastHeartbeatMs < HEARTBEAT_MS) return
+        lastHeartbeatMs = now
         val liveN = synchronized(lock) { sweeps.values.count { it.state == SweepState.PIERCING } }
-        lastPassInfo = if (discovery)
-            "DISCOVERY · ${universeNow.size} монет · свипы $liveN · позиции ${positions.size}+${pendings.size} · ${fmtS(todayNet)} USDT"
-        else "MANAGE · DISCOVERY остановлен · позиции ${positions.size}+${pendings.size} · ${fmtS(todayNet)} USDT"
+        log("СКАН", "—",
+            "поз ${positions.size} + лимитов ${pendings.size}/${p.b4cMaxOpen} · " +
+                "живые свипы $liveN · закрыто сегодня $closedToday · нетто ${fmtS(todayNet)} · " +
+                "R413-reject $r413Rejects · REST-ошибок $restFails · $note")
     }
 
     /** Активные монеты получают тиковое ведение независимо от поисковой вселенной. */
@@ -336,6 +356,8 @@ object B4Capsule {
         if (p.b4cDayKey != dayKey) {
             p.b4cDayKey = dayKey
             todayNet = 0.0; closedToday = 0; winsToday = 0
+            r413Rejects = 0
+            restFails = 0
             p.b4cCellStats = "{}"
             persist(p)
         }
@@ -357,7 +379,11 @@ object B4Capsule {
     /** Проход вселенной (5 мин): свежие уровни, слушатели тиков, экспирация. */
     private suspend fun refreshUniverse(p: Prefs, now: Long) {
         val api = BybitApi("", "", BybitEnv.MAINNET)
-        val tickers = runCatching { api.tickers("linear") }.getOrElse { return }
+        val tickers = runCatching { api.tickers("linear") }.getOrElse {
+            restFails++
+            return
+        }
+        restFails = 0
         val discovered = CapsuleCommon.battleUniverse(tickers, UNIVERSE_N, UNIVERSE_MIN_TURNOVER)
         val active = (positions.map { it.symbol } + pendings.map { it.symbol }).toSet()
         val bySymbol = tickers.associateBy { it.symbol }
@@ -598,6 +624,8 @@ object B4Capsule {
                     }
                 }
             } else if (!DirectionEngine.allow(dir, isLong)) {
+                // vc412: shadow-учёт отклонённых надстройкой сетапов
+                r413Rejects++
                 log("ПРОПУСК", sw.symbol,
                     "${sw.group}|${if (isLong) "L" else "S"} запрещён " +
                         "надстройкой направления (R413): " +
@@ -692,7 +720,7 @@ object B4Capsule {
             "${sw.group}|${if (isLong) "L" else "S"} лимит ${fmt(entry)} после 60с acceptance " +
                 "· SL ${fmt(stop)} (${fmt(stopPct)}%) · структурный TP1 ${fmt(tp1)}" +
                 (if (tp2 > 0) " · TP2 ${fmt(tp2)}" else " · раннер без обязательного TP2") +
-                " · TTL 30м")
+                " · TTL 30м · ТФ ${DirectionEngine.dirText(DirectionEngine.cachedDir(po.symbol, now))}")
         persist(p)
     }
 
@@ -839,7 +867,7 @@ object B4Capsule {
         positions = positions + pos
         log("ВХОД", pos.symbol,
             "${pos.group}|${if (pos.longSide) "L" else "S"} фил @ ${fmt(pos.entry)} " +
-                "(maker, отдыхающий лимит — R403)" +
+                "(maker, отдыхающий лимит — R403) · ТФ ${DirectionEngine.dirText(DirectionEngine.cachedDir(pos.symbol, now))}" +
                 " · SL ${fmt(pos.sl)} (${fmt(po.slPct0)}% от фила) · " +
                 "TP1 ${fmt(pos.tp1)} (0.97R)/TP2 ${fmt(pos.tp2)} (1.94R) · " +
                 "тайм-бокс ${pos.timeStopDurMs / 60_000} мин")
@@ -913,10 +941,25 @@ object B4Capsule {
             if (p.directionFilterEnabled) {
                 val higher = DirectionEngine.direction(api, pos.symbol, now)
                 if (!DirectionEngine.allow(higher, pos.longSide)) {
-                    closePosition(p, pos, "ИНВАЛИДАЦИЯ_ТФ", price, now, takerExit = true,
-                        tag2 = DirectionEngine.dirText(higher))
+                    // vc412 SHADOW: противоречие согласия ТФ НЕ закрывает позицию.
+                    // Одна запись на смену состояния; стоп-модель 5м / дизастер-
+                    // кеп / стагнация продолжают работать (без continue — выходы
+                    // внизу цикла не пропускаются). Выгода отключения выходов
+                    // не доказана — режим накопления статистики.
+                    if (!pos.tfInvalid) {
+                        pos = pos.copy(tfInvalid = true)
+                        positions = positions.map { if (it.id == pos.id) pos else it }
+                        log("ТФ-ТЕНЬ", pos.symbol,
+                            "позиция против согласия: ${DirectionEngine.dirText(higher)} — " +
+                                "forced-exit отключён (vc412), учёт в shadow")
+                        dirty = true
+                    }
+                } else if (pos.tfInvalid) {
+                    pos = pos.copy(tfInvalid = false)
+                    positions = positions.map { if (it.id == pos.id) pos else it }
+                    log("ТФ-ТЕНЬ", pos.symbol,
+                        "согласие восстановлено: ${DirectionEngine.dirText(higher)}")
                     dirty = true
-                    continue
                 }
             }
             if (B4Logic.stagnationDue(pos.lastProgressMs, pos.timeStopDurMs, now)) {
@@ -1050,7 +1093,7 @@ object B4Capsule {
         val root = runCatching { JSONObject(p.b4cCellStats) }.getOrElse { JSONObject() }
         val a = root.optJSONArray(key) ?: JSONArray().put(0).put(0).put(0.0)
         root.put(key, JSONArray().put(a.optInt(0) + 1)
-            .put(a.optInt(1) + if (net > 0) 1 else 0)
+            .put(a.optInt(1) + if (net > 0.0) 1 else 0)
             .put(a.optDouble(2) + net))
         p.b4cCellStats = root.toString()
     }
@@ -1110,6 +1153,7 @@ object B4Capsule {
             o.put("s0", x.riskPct0); o.put("mfe", x.mfeR); o.put("mae", x.maeR)
             o.put("prog", x.lastProgressMs); o.put("fund", x.fundingNet)
             o.put("fl", x.lastFundingMs); o.put("fn", x.nextFundingMs)
+            o.put("tfi", x.tfInvalid)
             arr.put(o)
         }
         p.b4cPositions = arr.toString()
@@ -1157,7 +1201,7 @@ object B4Capsule {
                 // fallback возвращает NaN → PnL NaN и JSONException на persist/close.
                 optFinite(o, "mfe", 0.0), optFinite(o, "mae", 0.0),
                 o.optLong("prog", o.optLong("f")), optFinite(o, "fund", 0.0),
-                o.optLong("fl"), o.optLong("fn"))
+                o.optLong("fl"), o.optLong("fn"), o.optBoolean("tfi"))
         }
         positions = pos
         val par = runCatching { JSONArray(p.b4cPending) }.getOrElse { JSONArray() }
@@ -1199,5 +1243,5 @@ object B4Capsule {
         val d = when { a >= 100 -> 2; a >= 1 -> 4; a >= 0.01 -> 6; else -> 8 }
         return "%.${d}f".format(v)
     }
-    private fun fmtS(v: Double): String = (if (v >= 0) "+" else "") + "%.2f".format(v)
+    private fun fmtS(v: Double): String = (if (v >= 0.0) "+" else "") + "%.2f".format(v)
 }
