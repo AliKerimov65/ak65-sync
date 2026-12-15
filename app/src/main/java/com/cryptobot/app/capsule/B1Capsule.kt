@@ -71,6 +71,7 @@ object B1Capsule {
     const val TP1_R = 1.0                 // TP1 = 1R, 50%
     const val TP1_FRAC = 0.5
     const val JOURNAL_CAP = 400
+    const val HEARTBEAT_MS = 5L * 60_000L   // vc412: «СКАН» в журнал не чаще раза в 5 мин
     const val SIM_EQUITY_DEF = 1000.0
 
     // ---- состояние ----
@@ -99,6 +100,7 @@ object B1Capsule {
     @Volatile var closedToday: Int = 0; private set
     /** Снимок цен тикеров последнего прохода — живой PnL в UI вкладки Б1. */
     @Volatile var lastPrices: Map<String, Double> = emptyMap(); private set
+    @Volatile private var lastHeartbeatMs = 0L
 
     /** Формат цены для UI капсулы (тот же шаг знаков, что в журнале). */
     fun fmtP(v: Double): String = fmt(v)
@@ -145,6 +147,7 @@ object B1Capsule {
         val maxOpen = p.b1cMaxOpen   // R389: лимит из карточки настроек Б1
         if (positions.size >= maxOpen) {
             lastPassInfo = "позиций ${positions.size}/$maxOpen — скан пауза"
+            heartbeat(p, now)
             return
         }
         val universe = tickers.filter { it.turnover24h >= UNIVERSE_MIN_TURNOVER }
@@ -175,6 +178,16 @@ object B1Capsule {
         }
         lastPassInfo = "вселенная ${universe.size}, просканировано $scanned, " +
             "позиций ${positions.size}/$maxOpen, нетто дня ${fmtS(todayNet)}"
+        heartbeat(p, now)
+    }
+
+    /** vc412: агрегированный heartbeat «СКАН» — ноль сделок диагностируем из журнала. */
+    private fun heartbeat(p: Prefs, now: Long) {
+        if (now - lastHeartbeatMs < HEARTBEAT_MS) return
+        lastHeartbeatMs = now
+        log("СКАН", "—",
+            "поз ${positions.size}/${p.b1cMaxOpen} · закрыто сегодня $closedToday · " +
+                "нетто ${fmtS(todayNet)}")
     }
 
     private suspend fun klinesOf(api: BybitApi, symbol: String, now: Long): List<Candle>? =
