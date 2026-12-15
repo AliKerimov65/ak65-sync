@@ -21,6 +21,11 @@ object B2Logic {
     const val RISK_MAX_ATR = 2.0
     const val SL_MIN_PCT = 0.25
     const val RR_MIN_NET = 2.0
+    // Б2-4 «закон издержек» (IHG-4): риск сделки ≥ 4× худший круговой оборот
+    // (taker вход + taker выход). Сетап, не окупающий издержки с запасом,
+    // математически обречён — это и давала асимметрия журнала 10–14.12
+    // (средний выигрыш +10,6 против среднего проигрыша −26,1, PF 0.52).
+    const val RISK_FLOOR_COST_MULT = 4.0
     const val TAKER_FEE_PCT = 0.055
     const val MAKER_FEE_PCT = 0.02
     const val FUNDING_SOFT = 0.0005
@@ -139,8 +144,10 @@ object B2Logic {
         val riskAbs = (entry - sl) * dir
         if (riskAbs <= 0.0) return EntryDecision(reason = "стоп на неправильной стороне fill")
         val riskPct = riskAbs / entry * 100.0
-        if (riskPct < SL_MIN_PCT || riskAbs > RISK_MAX_ATR * s.atrAbs)
-            return EntryDecision(reason = "риск вне коридора 0.25%..2 ATR")
+        // Б2-4: нижняя граница коридора — максимум из устава R382 и закона издержек.
+        val riskFloorPct = max(SL_MIN_PCT, RISK_FLOOR_COST_MULT * 2.0 * TAKER_FEE_PCT)
+        if (riskPct < riskFloorPct || riskAbs > RISK_MAX_ATR * s.atrAbs)
+            return EntryDecision(reason = "риск вне коридора ${"%.2f".format(riskFloorPct)}%..2 ATR")
         if (spreadPct > 0.0 && spreadPct > SPREAD_TO_TP_MAX * riskPct)
             return EntryDecision(reason = "спред съедает ближнюю цель")
         var tp1 = entry + dir * riskAbs
