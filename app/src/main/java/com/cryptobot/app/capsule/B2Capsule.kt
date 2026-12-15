@@ -21,7 +21,11 @@ import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.min
 
-/** B2 v2 «SCALP-FADE»: SWEEP→RECLAIM→ACCEPTED→ENTRY→MANAGE→EXIT, SIM-only, REST-only. */
+/** B2 v2 «SCALP-FADE» + Б2-4 «ФЕЙД ПО СТОРОНЕ СОГЛАСИЯ» (устав Ali 16.12):
+ *  SWEEP→RECLAIM→ACCEPTED→ENTRY→MANAGE→EXIT, SIM-only, REST-only.
+ *  Б2-4: режимный зонтик BTC/ETH (как Б1-4/IHG-4) — фейд торгуется только
+ *  в сторону старшего согласия; разнобой монеты при чётком зонтике → сторона
+ *  зонтика; конфликт → стоять. Закон издержек в prepareEntry (B2Logic). */
 object B2Capsule {
     const val TF_MIN = 5
     const val BAR_MS = 300_000L
@@ -175,6 +179,13 @@ object B2Capsule {
         lastPrices = tickers.associate { it.symbol to it.lastPrice }
         val btc24hPct = (tickers.firstOrNull { it.symbol == "BTCUSDT" }?.price24hPcnt ?: 0.0) * 100.0
         val universe = CapsuleCommon.battleUniverse(tickers, UNIVERSE_N, UNIVERSE_MIN_TURNOVER)
+        // Б2-4: режимный зонтик BTC/ETH — считается ОДИН раз на проход:
+        // разнобой монеты при чётком зонтике → сторона зонтика; конфликт → стоять.
+        val umbrella = if (p.directionFilterEnabled) {
+            val ub = DirectionEngine.direction(api, "BTCUSDT", now)
+            val ue = DirectionEngine.direction(api, "ETHUSDT", now)
+            if (ub == ue) ub else null
+        } else null
         var scanned = 0
         var accepted = 0
         var born = 0
@@ -194,10 +205,22 @@ object B2Capsule {
             markEvent(signal.eventId, "ACCEPTED")
             if (p.directionFilterEnabled) {
                 val dir = DirectionEngine.direction(api, signal.symbol, now)
-                if (!DirectionEngine.allow(dir, signal.longSide)) {
+                // Б2-4: фейд только по стороне эффективного согласия
+                // (монета + зонтик BTC/ETH). eff=null — fail-open, как раньше.
+                val eff = when {
+                    dir == null -> umbrella          // fail-open: зонтик или null
+                    umbrella == null -> dir          // зонтика нет — как раньше
+                    dir == 0 -> umbrella             // разнобой монеты → зонтик
+                    dir == umbrella -> dir
+                    else -> 0                        // конфликт: жёсткий стоп
+                }
+                if (eff != null && (eff == 0 || (eff == 1) != signal.longSide)) {
                     bump("DIRECTION")
                     markEvent(signal.eventId, "REJECT_DIRECTION")
-                    log("ПРОПУСК", signal.symbol, DirectionEngine.dirText(dir))
+                    log("ПРОПУСК", signal.symbol,
+                        "фейд против согласия (R413+Б2-4): ${DirectionEngine.dirText(dir)}" +
+                        (if (umbrella != null) " · зонтик BTC/ETH: " +
+                            DirectionEngine.dirText(umbrella) else ""))
                     continue
                 }
             }
