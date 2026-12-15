@@ -9,6 +9,7 @@ import com.cryptobot.app.data.Ticker
 import com.cryptobot.app.engine.DirectionEngine
 import com.cryptobot.app.engine.SimFillModel
 import com.cryptobot.app.engine.WalletMirror
+import com.cryptobot.app.scanner.ScannerTfStats
 import com.cryptobot.app.scanner.SweepDetector
 import com.cryptobot.app.scanner.SweepDir
 import com.cryptobot.app.scanner.SweepEvent
@@ -34,6 +35,11 @@ import kotlin.math.min
  * свежий retest. Вход — после acceptance на правильной стороне уровня.
  * Позиции и кандидаты резервируют слоты: 5/5 = MANAGE ONLY, ноль discovery.
  * WebSocket, LivePriceFeed и tick-listeners не используются вообще.
+ *
+ * vc412 (решение Ali 14.12): ИНВАЛИДАЦИЯ_ТФ больше НЕ закрывает позицию —
+ * противоречие с UI (R413 заявлен фильтром входа). Противоречие согласия
+ * 1H/4H учитывается в shadow («ТФ-ТЕНЬ», один раз на смену состояния),
+ * позиция живёт до структурных выходов (стоп/reclaim/TP/стагнация).
  */
 object B3Capsule {
     const val BARS_TF = 300
@@ -68,6 +74,7 @@ object B3Capsule {
     const val BE_FEE_ROUND_PCT = 2.0 * TAKER_FEE_PCT * 1.1
     const val JOURNAL_CAP = 400
     const val DEPOSIT_DEF = 1000.0
+    const val HEARTBEAT_MS = 5L * 60_000L   // vc412: «СКАН» в журнал не чаще раза в 5 мин
 
     enum class Setup { R1, R2, R3 }
 
@@ -103,6 +110,8 @@ object B3Capsule {
         val feesPaid: Double = initQty * entry * TAKER_FEE_PCT / 100.0,
         val volRatio: Double = 0.0, val wickPct: Double = 0.0,
         val depthPct: Double = 0.0,
+        // vc412: маркер shadow-учёта противоречия согласия ТФ (без закрытия)
+        val tfInvalid: Boolean = false,
     )
 
     internal data class Plan(
@@ -121,6 +130,8 @@ object B3Capsule {
     @Volatile private var nextScanAtMs = 0L
     @Volatile private var tfMinUsed = B3Logic.BASE_TF_MIN
     private val handledEvents = LinkedHashSet<String>()
+    @Volatile private var lastHeartbeatMs = 0L
+    @Volatile private var restFails = 0
 
     @Volatile var positions: List<Position> = emptyList(); private set
     @Volatile var activeCandidates: List<Candidate> = emptyList(); private set
@@ -192,10 +203,13 @@ object B3Capsule {
 
         val api = BybitApi("", "", BybitEnv.MAINNET)
         val tickers = runCatching { api.tickers("linear") }.getOrElse {
+            restFails++
             lastPrices = emptyMap() // не показывать устаревший снимок как свежую REST-цену
             lastPassInfo = "REST ticker недоступен — защитное состояние сохранено"
+            heartbeat(p, now, "REST ОШИБКА (подряд $restFails)")
             return
         }
+        restFails = 0
         lastPrices = tickers.associate { it.symbol to it.lastPrice }
         managePositions(p, api, tickers, now)
         manageCandidates(p, api, tickers, now)
@@ -208,14 +222,28 @@ object B3Capsule {
             }
             val barMs = tfMinUsed * 60_000L
             nextScanAtMs = (now / barMs + 1) * barMs + SCAN_OFFSET_MS
-        } else if (!discoveryNow) {
+        }
+        heartbeat(p, now, if (discoveryNow) "discovery вкл" else "MANAGE ONLY")
+        if (!discoveryNow) {
             lastPassInfo = "MANAGE ONLY · слоты ${positions.size + activeCandidates.size}/$maxOpen " +
                 "(позиции ${positions.size}, кандидаты ${activeCandidates.size}) · " +
                 "DISCOVERY OFF, поисковых запросов 0 · нетто дня ${fmtS(todayNet)}"
         }
     }
 
+    /** vc412: агрегированный heartbeat «СКАН» — ноль сделок диагностируем из журнала. */
+    private fun heartbeat(p: Prefs, now: Long, note: String) {
+        if (now - lastHeartbeatMs < HEARTBEAT_MS) return
+        lastHeartbeatMs = now
+        log("СКАН", "—",
+            "поз ${positions.size} · канд ${activeCandidates.size}/${p.b3cMaxOpen} · " +
+                "закрыто сегодня $closedToday · нетто ${fmtS(todayNet)} · " +
+                "воронка ${funnel.joinToString("/")} · R413-reject $r413Rejects · " +
+                "REST-ошибок $restFails · $note")
+    }
+
     @Volatile private var funnel = IntArray(7)
+    @Volatile private var r413Rejects = 0
     private fun bump(idx: Int) { funnel[idx] = funnel[idx] + 1 }
 
     private fun rollDay(p: Prefs, now: Long) {
@@ -224,6 +252,8 @@ object B3Capsule {
             p.b3cDayKey = dayKey
             todayNet = 0.0; closedToday = 0; winsToday = 0
             funnel = IntArray(7)
+            r413Rejects = 0
+            restFails = 0
             p.b3cSetupStats = "{}"
             persist(p)
         }
@@ -341,6 +371,7 @@ object B3Capsule {
             volRatio = sw.volRatio, wickPct = sw.wickPct, depthPct = sw.depthPct,
             funding = t.fundingRate, nextFundingMs = t.nextFundingTime, confKind = confKind)
         activeCandidates = activeCandidates + c
+        registerSignalStat(p, c.tfMin)
         log("СОБЫТИЕ", t.symbol,
             "${if (longSide) "ЛОНГ" else "ШОРТ"} · ${sw.level.type.ruName} ${fmt(sw.level.price)} · " +
                 "$confKind · слот зарезервирован · event ${c.id}")
@@ -391,7 +422,9 @@ object B3Capsule {
             if (p.directionFilterEnabled) {
                 val dir = DirectionEngine.direction(api, c.symbol, now)
                 if (!DirectionEngine.allow(dir, c.longSide)) {
-                    completeCandidate(p, c, "надстройка направления: ${DirectionEngine.dirText(dir)}")
+                    // vc412: shadow-учёт отклонённых надстройкой сетапов
+                    r413Rejects++
+                    completeCandidate(p, c, "надстройка направления (R413): ${DirectionEngine.dirText(dir)}")
                     continue
                 }
             }
@@ -499,6 +532,7 @@ object B3Capsule {
             volRatio = c.volRatio, wickPct = c.wickPct, depthPct = c.depthPct)
         activeCandidates = activeCandidates.filter { it.id != c.id }
         positions = positions + pos
+        registerOrderStat(p, pos.tfMin)
         markHandled(p, c.id)
         bump(6)
         log("ENTRY", c.symbol,
@@ -522,8 +556,7 @@ object B3Capsule {
 
             if (cur.nextFundingMs > 0L && now >= cur.nextFundingMs &&
                 cur.lastFundingMs < cur.nextFundingMs) {
-                val signedRate = if (cur.longSide) -t.fundingRate else t.fundingRate
-                val delta = signedRate * cur.entry * cur.qty
+                val delta = B3Logic.fundingDelta(cur.longSide, cur.qty, price, t.fundingRate)
                 cur = cur.copy(fundingNet = cur.fundingNet + delta,
                     lastFundingMs = cur.nextFundingMs, nextFundingMs = 0L)
                 positions = positions.map { if (it.id == cur.id) cur else it }
@@ -558,9 +591,23 @@ object B3Capsule {
             if (p.directionFilterEnabled) {
                 val higher = DirectionEngine.direction(api, cur.symbol, now)
                 if (!DirectionEngine.allow(higher, cur.longSide)) {
-                    closePosition(p, cur, "ИНВАЛИДАЦИЯ_ТФ", price, now,
-                        DirectionEngine.dirText(higher))
-                    continue
+                    // vc412 SHADOW: противоречие согласия ТФ НЕ закрывает позицию.
+                    // Одна запись на смену состояния; структурные стоп/TP/стагнация
+                    // продолжают работать (без continue — выходы не пропускаются).
+                    if (!cur.tfInvalid) {
+                        cur = cur.copy(tfInvalid = true)
+                        positions = positions.map { if (it.id == cur.id) cur else it }
+                        log("ТФ-ТЕНЬ", cur.symbol,
+                            "позиция против согласия: ${DirectionEngine.dirText(higher)} — " +
+                                "forced-exit отключён (vc412), учёт в shadow")
+                        dirty = true
+                    }
+                } else if (cur.tfInvalid) {
+                    cur = cur.copy(tfInvalid = false)
+                    positions = positions.map { if (it.id == cur.id) cur else it }
+                    log("ТФ-ТЕНЬ", cur.symbol,
+                        "согласие восстановлено: ${DirectionEngine.dirText(higher)}")
+                    dirty = true
                 }
             }
 
@@ -631,6 +678,7 @@ object B3Capsule {
         closedToday++
         if (net > 0.0) winsToday++
         addSetupStat(p, pos.setup, net)
+        registerCloseStat(p, pos.tfMin, net)
         CapsuleCum.recordClose(p, "B3", pos.symbol, net, now)
         CapsuleExposure.release("B3", pos.symbol, pos.longSide)
         positions = positions.filter { it.id != pos.id }
@@ -693,6 +741,25 @@ object B3Capsule {
                 "MFE ${fmt(finite(o.optDouble("mfe")))} / MAE ${fmt(finite(o.optDouble("mae")))} | " +
                 "fees ${fmt(finite(o.optDouble("fees")))} / funding ${fmtS(finite(o.optDouble("funding")))}"
         }
+    }
+
+    /** Shadow-статистика: AUTO не торгует, но воронка и результат атрибутируются TF события/входа. */
+    private fun registerSignalStat(p: Prefs, tfMin: Int) {
+        val stats = ScannerTfStats.fromJson(p.scannerTfStatsJson)
+        p.scannerTfStatsJson = ScannerTfStats.toJson(
+            ScannerTfStats.registerSignals(stats, "B3", tfMin, 1))
+    }
+
+    private fun registerOrderStat(p: Prefs, tfMin: Int) {
+        val stats = ScannerTfStats.fromJson(p.scannerTfStatsJson)
+        p.scannerTfStatsJson = ScannerTfStats.toJson(
+            ScannerTfStats.registerOrderOpened(stats, "B3", tfMin))
+    }
+
+    private fun registerCloseStat(p: Prefs, tfMin: Int, net: Double) {
+        val stats = ScannerTfStats.fromJson(p.scannerTfStatsJson)
+        p.scannerTfStatsJson = ScannerTfStats.toJson(
+            ScannerTfStats.registerClose(stats, "B3", tfMin, finite(net)))
     }
 
     private fun addSetupStat(p: Prefs, setup: Setup, net: Double) {
@@ -777,6 +844,7 @@ object B3Capsule {
             o.put("fund", finite(x.fundingNet)); o.put("nf", x.nextFundingMs); o.put("lf", x.lastFundingMs)
             o.put("fees", finite(x.feesPaid)); o.put("vol", finite(x.volRatio))
             o.put("wick", finite(x.wickPct)); o.put("depth", finite(x.depthPct))
+            o.put("tfi", x.tfInvalid)
             arr.put(o)
         }
         p.b3cPositions = arr.toString()
@@ -829,7 +897,8 @@ object B3Capsule {
                 lastFundingMs = o.optLong("lf"),
                 feesPaid = finite(o.optDouble("fees", initQty * entry * TAKER_FEE_PCT / 100.0)),
                 volRatio = finite(o.optDouble("vol")), wickPct = finite(o.optDouble("wick")),
-                depthPct = finite(o.optDouble("depth")))
+                depthPct = finite(o.optDouble("depth")),
+                tfInvalid = o.optBoolean("tfi"))
         }
         positions = restored
         val ca = runCatching { JSONArray(p.b3cCandidates) }.getOrElse { JSONArray() }
