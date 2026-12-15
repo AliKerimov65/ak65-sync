@@ -38,9 +38,17 @@ object DirectionEngine {
 
     private val cache = ConcurrentHashMap<String, State>()
 
-    /** Гейт: true — вход разрешён. dir=null (нет данных) = fail-open. */
+    /**
+     * Гейт: true — вход разрешён. dir=null (нет данных) = fail-open.
+     *
+     * vc412 (truth-table fix): разнобой dir=0 раньше проходил старой
+     * формулой `(dir > 0) == longSide` как разрешение ШОРТУ — измеренное
+     * отсутствие эджа пропускалось гейтом. Теперь разнобой = жёсткий
+     * стоп ОБЕИМ сторонам, согласие действует только в свою сторону.
+     * Барьер — DirectionEngineTest (8 комбинаций null/−1/0/+1 × L/S).
+     */
     fun allow(dir: Int?, longSide: Boolean): Boolean =
-        dir == null || (dir > 0) == longSide
+        dir == null || (dir == 1 && longSide) || (dir == -1 && !longSide)
 
     fun dirText(dir: Int?): String = when (dir) {
         null -> "нет данных (fail-open)"
