@@ -341,7 +341,8 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                     BotBlue, Modifier.weight(1f))
             }
             Spacer(Modifier.height(8.dp))
-            Text(ihg3GovernorText(state.governor), color = BotMuted, style = MaterialTheme.typography.bodySmall)
+            Text(ihg3GovernorText(state.governor) + ihg3StasisText(state, System.currentTimeMillis()),
+                color = BotMuted, style = MaterialTheme.typography.bodySmall)
             Text("Сценарий: ${state.scenario} · маржа ${"%.2f".format(state.marginUsed)} USDT · " +
                 "gross ${"%.2f".format(state.grossExposure())} · net ${"%.2f".format(state.netExposure())} · " +
                 "эквити ${"%.2f".format(state.equity + state.floatingPnl)} USDT",

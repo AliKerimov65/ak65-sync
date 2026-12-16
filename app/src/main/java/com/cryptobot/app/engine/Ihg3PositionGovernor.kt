@@ -11,7 +11,14 @@ object Ihg3PositionGovernor {
             Ihg3Direction.SHORT -> Ihg3Governor.TREND_SHORT
             Ihg3Direction.MIXED -> {
                 val closed = Ihg3DirectionEngine.closed(snapshot.candles15m, 900_000L, nowMs)
-                if (rangeConfirmed(closed)) Ihg3Governor.RANGE_CONFIRMED else Ihg3Governor.TRANSITION
+                // vc417 (п.2): RANGE подтверждается сжатой структурой 15м ИЛИ разнобоем
+                // голосов 1H vs 15м — чёткие противоположные голоса на вложенных ТФ признак
+                // пилы/боковика, а не скрытого тренда; это смягчает стазис двусторонним гридом.
+                val h1 = Ihg3DirectionEngine.vote(Ihg3DirectionEngine.closed(snapshot.candles1h, 3_600_000L, nowMs))
+                val m15 = Ihg3DirectionEngine.vote(closed)
+                val rangeByVote = h1 != Ihg3Direction.MIXED && m15 != Ihg3Direction.MIXED && h1 != m15
+                if (rangeConfirmed(closed) || rangeByVote) Ihg3Governor.RANGE_CONFIRMED
+                else Ihg3Governor.TRANSITION
             }
         }
     }

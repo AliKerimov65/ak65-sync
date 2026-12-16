@@ -217,6 +217,10 @@ data class Ihg3State(
     val anchorS: Double = 0.0,
     val cycleStartedL: Long = 0L,
     val cycleStartedS: Long = 0L,
+    // vc417 (п.3): метрика стазиса — накопленное время TRANSITION / наблюдаемое окно.
+    val transitionMs: Long = 0L,
+    val governorSinceMs: Long = 0L,
+    val stasisWindowStartMs: Long = 0L,
     val disasterL: Double = 0.0,
     val disasterS: Double = 0.0,
     val breakevenL: Double = 0.0,
@@ -242,6 +246,13 @@ data class Ihg3State(
     fun activeLegs(side: Ihg3Side) = legsOf(side).filter { it.activeEntry || it.openPosition }
     fun openLegs(side: Ihg3Side) = legsOf(side).filter { it.openPosition }
     fun qty(side: Ihg3Side) = openLegs(side).sumOf { it.qty }
+
+    /** vc417 (п.3): доля времени TRANSITION (стазис) за наблюдаемое окно, 0..1. */
+    fun stasisRatio(nowMs: Long): Double {
+        val window = nowMs - stasisWindowStartMs
+        if (window <= 0L) return 0.0
+        return (transitionMs.toDouble() / window).coerceIn(0.0, 1.0)
+    }
     fun avg(side: Ihg3Side): Double {
         val open = openLegs(side); val q = open.sumOf { it.qty }
         return if (q > 0) open.sumOf { it.fillPrice * it.qty } / q else 0.0
@@ -338,6 +349,8 @@ fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("rounds", JSONArray().also { a -> s.recentRounds.forEach { a.put(it.toJson()) } })
     put("events", JSONArray().also { a -> s.tradeEvents.forEach { a.put(it.toJson()) } })
     put("anchorL", s.anchorL); put("anchorS", s.anchorS); put("cycleStartedL", s.cycleStartedL)
+    put("transitionMs", s.transitionMs); put("governorSinceMs", s.governorSinceMs)
+    put("stasisWindowStartMs", s.stasisWindowStartMs)
     put("cycleStartedS", s.cycleStartedS); put("disasterL", s.disasterL); put("disasterS", s.disasterS)
     put("breakevenL", s.breakevenL); put("breakevenS", s.breakevenS)
     put("takeProfitL", s.takeProfitL); put("takeProfitS", s.takeProfitS)
@@ -380,6 +393,8 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
                 e.getLong("atMs"), e.optInt("level", -1), e.finiteDouble("netPnl")) } },
         anchorL = o.finiteDouble("anchorL"), anchorS = o.finiteDouble("anchorS"),
         cycleStartedL = o.optLong("cycleStartedL"), cycleStartedS = o.optLong("cycleStartedS"),
+        transitionMs = o.optLong("transitionMs"), governorSinceMs = o.optLong("governorSinceMs"),
+        stasisWindowStartMs = o.optLong("stasisWindowStartMs"),
         disasterL = o.finiteDouble("disasterL"), disasterS = o.finiteDouble("disasterS"),
         breakevenL = o.finiteDouble("breakevenL"), breakevenS = o.finiteDouble("breakevenS"),
         takeProfitL = o.finiteDouble("takeProfitL"), takeProfitS = o.finiteDouble("takeProfitS"),

@@ -357,6 +357,47 @@ class Ihg3EngineTest {
     }
 
     @Test
+    fun `vc417 разнобой голосов 1H vs 15м подтверждает RANGE без сжатой структуры`() {
+        // 4H шорт, 1H лонг → MIXED; 15м шорт — противоположный голос 1H → пила/ранж
+        val mixedVoteSnap = snap(100.0, t0).copy(
+            candles4h = candles(t0, 14_400_000L, rising = false),
+            candles15m = candles(t0, 900_000L, rising = false),
+        )
+        assertFalse(Ihg3PositionGovernor.rangeConfirmed(mixedVoteSnap.candles15m))
+        assertEquals(Ihg3Governor.RANGE_CONFIRMED, Ihg3PositionGovernor.resolve(mixedVoteSnap, t0))
+        // контроль: совпадающие голоса 1H и 15м путь по голосам не открывают
+        val alignedVoteSnap = snap(100.0, t0).copy(
+            candles4h = candles(t0, 14_400_000L, rising = false),
+            candles15m = candles(t0, 900_000L, rising = true),
+        )
+        assertEquals(Ihg3Governor.TRANSITION, Ihg3PositionGovernor.resolve(alignedVoteSnap, t0))
+    }
+
+    @Test
+    fun `vc417 стазис накапливается только в TRANSITION и капается окном`() {
+        val engine = Ihg3Engine(config, rules)
+        engine.start()
+        // старт в TRANSITION (данных мало): 10 минут стазиса
+        engine.onSnapshot(snap(100.0, t0).copy(candles1h = candles(t0, 3_600_000L, count = 5),
+            candles4h = candles(t0, 14_400_000L, count = 5)), t0)
+        engine.onSnapshot(snap(100.0, t0 + 600_000), t0 + 600_000)
+        val st = engine.state.value
+        assertEquals(Ihg3Governor.TRANSITION, st.governor)
+        assertEquals(600_000L, st.transitionMs)
+        assertEquals(1.0, st.stasisRatio(t0 + 600_000), 1e-12)
+        // переключение в TREND_LONG: интервал TRANSITION закрыт (всего 900 с стазиса)
+        engine.onSnapshot(snap(100.0, t0 + 900_000), t0 + 900_000)
+        assertEquals(Ihg3Governor.TREND_LONG, engine.state.value.governor)
+        assertEquals(900_000L, engine.state.value.transitionMs)
+        // в тренде накопление стоит — доля разбавляется растущим окном
+        engine.onSnapshot(snap(100.0, t0 + 1_500_000), t0 + 1_500_000)
+        val after = engine.state.value
+        assertEquals(Ihg3Governor.TREND_LONG, after.governor)
+        assertEquals(900_000L, after.transitionMs)
+        assertEquals(0.6, after.stasisRatio(t0 + 1_500_000), 1e-12)
+    }
+
+    @Test
     fun `якорь с открытой корзиной не двигается а TP принадлежит стороне`() {
         val engine = startedEngine()
         val leg = engine.state.value.legs.single { it.level == 0 }

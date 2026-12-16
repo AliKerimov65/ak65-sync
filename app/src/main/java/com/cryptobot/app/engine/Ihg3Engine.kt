@@ -75,7 +75,22 @@ class Ihg3Engine(
             val direction = Ihg3DirectionEngine.resolve(snapshot.candles1h, snapshot.candles4h, nowMs)
             val governor = Ihg3PositionGovernor.resolve(snapshot, nowMs)
             val atr = Ihg3DirectionEngine.atr(Ihg3DirectionEngine.closed(snapshot.candles15m, 900_000L, nowMs))
-            s = s.copy(direction = direction, governor = governor, chartCandles = snapshot.candles1m.takeLast(150))
+            // vc417 (п.3): накопление времени TRANSITION (стазис) с закрытием интервала
+            // при смене губернатора; окно стартует с первого тика и переживает save/restore.
+            val gs = s.governorSinceMs
+            val (accTransitionMs, newGovernorSince) = when {
+                gs == 0L -> s.transitionMs to nowMs
+                // rolling-накопление внутри длинного TRANSITION каждый тик
+                governor == Ihg3Governor.TRANSITION ->
+                    (s.transitionMs + (nowMs - gs).coerceAtLeast(0L)) to nowMs
+                s.governor == governor -> s.transitionMs to gs
+                else -> (s.transitionMs +
+                    if (s.governor == Ihg3Governor.TRANSITION) (nowMs - gs).coerceAtLeast(0L) else 0L) to nowMs
+            }
+            s = s.copy(direction = direction, governor = governor,
+                transitionMs = accTransitionMs, governorSinceMs = newGovernorSince,
+                stasisWindowStartMs = if (s.stasisWindowStartMs == 0L) nowMs else s.stasisWindowStartMs,
+                chartCandles = snapshot.candles1m.takeLast(150))
             if (!s.running) { _state.value = s.copy(phase = Ihg3Phase.T4); return }
 
             s = applyFunding(s, snapshot, nowMs)

@@ -4,6 +4,18 @@ import com.cryptobot.app.engine.Ihg3Governor
 import com.cryptobot.app.engine.Ihg3Side
 import com.cryptobot.app.engine.Ihg3State
 
+/** vc417 (п.3): порог предупреждения о стазисе (доля времени TRANSITION). */
+internal const val IHG3_STASIS_WARN_RATIO = 0.30
+
+/** Доля времени TRANSITION (стазис); пустая строка, если данных нет. */
+internal fun ihg3StasisText(state: Ihg3State, nowMs: Long): String {
+    if (state.stasisWindowStartMs <= 0L) return ""
+    val pct = (state.stasisRatio(nowMs) * 100.0).toInt()
+    if (pct <= 0) return ""
+    return if (state.stasisRatio(nowMs) > IHG3_STASIS_WARN_RATIO) " · СТАЗИС $pct% ⚠"
+    else " · стазис $pct%"
+}
+
 internal fun ihg3GovernorText(governor: Ihg3Governor): String = when (governor) {
     Ihg3Governor.TREND_LONG -> "TREND_LONG · кампании только LONG · SHORT инвалидируется"
     Ihg3Governor.TREND_SHORT -> "TREND_SHORT · кампании только SHORT · LONG инвалидируется"
