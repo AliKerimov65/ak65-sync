@@ -473,6 +473,7 @@ private fun EquitySparkline(curve: List<Double>) {
 @Composable
 private fun B1CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
     val cap = com.cryptobot.app.capsule.B1Capsule
+    val context = LocalContext.current
     var enabled by remember { mutableStateOf(prefs.b1CapsuleEnabled) }
     // обновление снимка капсулы раз в 5 с (состояние — @Volatile поля)
     val tick by produceState(0) { while (true) { delay(5_000); value += 1 } }
