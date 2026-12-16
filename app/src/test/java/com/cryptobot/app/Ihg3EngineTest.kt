@@ -380,7 +380,9 @@ class Ihg3EngineTest {
         // старт в TRANSITION (данных мало): 10 минут стазиса
         engine.onSnapshot(snap(100.0, t0).copy(candles1h = candles(t0, 3_600_000L, count = 5),
             candles4h = candles(t0, 14_400_000L, count = 5)), t0)
-        engine.onSnapshot(snap(100.0, t0 + 600_000), t0 + 600_000)
+        engine.onSnapshot(snap(100.0, t0 + 600_000).copy(
+            candles1h = candles(t0 + 600_000, 3_600_000L, count = 5),
+            candles4h = candles(t0 + 600_000, 14_400_000L, count = 5)), t0 + 600_000)
         val st = engine.state.value
         assertEquals(Ihg3Governor.TRANSITION, st.governor)
         assertEquals(600_000L, st.transitionMs)
