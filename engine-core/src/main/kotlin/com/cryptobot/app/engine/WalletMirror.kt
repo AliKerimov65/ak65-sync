@@ -77,7 +77,7 @@ object WalletMirror {
             while (isActive) {
                 val now = System.currentTimeMillis()
                 val primary = runCatching {
-                    com.cryptobot.app.Platform.ihgPeek()?.let { sp ->
+                    com.cryptobot.app.Platform.ihgPeek?.invoke()?.let { sp ->
                         if (sp.tsMs > 0) Snap(sp.equity, sp.available, sp.marginUsed,
                             sp.positions, sp.tsMs, "зеркало IHG-3") else null
                     }
