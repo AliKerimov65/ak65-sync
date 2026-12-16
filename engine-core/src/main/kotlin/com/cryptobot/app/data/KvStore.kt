@@ -30,4 +30,10 @@ interface KvEditor {
     fun remove(key: String): KvEditor
     fun clear(): KvEditor
     fun apply()
+
+    /** Синхронная запись (аналог SharedPreferences.Editor.commit); возвращает успех. */
+    fun commit(): Boolean {
+        apply()
+        return true
+    }
 }
