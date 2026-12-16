@@ -4,6 +4,7 @@ import com.cryptobot.app.data.Candle
 import com.cryptobot.app.scanner.SweepDetector
 import com.cryptobot.app.scanner.SweepEvent
 import com.cryptobot.app.scanner.SweepLevel
+import kotlin.math.abs
 
 /** Детерминированные правила B3 v2. Android, REST и WebSocket здесь отсутствуют. */
 object B3Logic {
