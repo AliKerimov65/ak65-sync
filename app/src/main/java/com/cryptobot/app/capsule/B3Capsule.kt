@@ -40,6 +40,14 @@ import kotlin.math.min
  * противоречие с UI (R413 заявлен фильтром входа). Противоречие согласия
  * 1H/4H учитывается в shadow («ТФ-ТЕНЬ», один раз на смену состояния),
  * позиция живёт до структурных выходов (стоп/reclaim/TP/стагнация).
+ *
+ * vc415 «Б3-5» (решение Ali 16.12): (1) пол риска из закона издержек IHG-4
+ * (4× круговых taker-издержек ≈ 0.44%, зеркало Б2-4) — прижатый к экстремуму
+ * свипа стоп РАСШИРЯЕТСЯ до пола вместо отказа от сетапа (корневая причина
+ * нуля сделок 13–16.12: воронка 10→3→0 на коридоре риска); (2) accept-гейт
+ * логирует КОНКРЕТНУЮ причину отказа (зеркало quality gate); (3) жёсткая
+ * гребёнка R413 по монете заменена зонтиком BTC/ETH (матрица политик
+ * направления: разнобой → стоять, null → fail-open).
  */
 object B3Capsule {
     const val BARS_TF = 300
@@ -413,18 +421,34 @@ object B3Capsule {
                 SweepLevels.build(c1h, now, atr1h, c4h) else emptyList()
             val btc24hPct = (tickers.firstOrNull { it.symbol == "BTCUSDT" }
                 ?.price24hPcnt ?: 0.0) * 100.0
-            val plan = if (cTf != null) buildPlan(p, c, t, cTf, levels, atr1h,
-                btc24hPct, now) else null
+            val (plan, planWhy) = if (cTf != null)
+                buildPlan(p, c, t, cTf, levels, atr1h, btc24hPct, now)
+            else null to "серия ${c.tfMin}м недоступна"
             if (plan == null) {
-                completeCandidate(p, c, "ACCEPTED отклонён: сторона/догон/риск/ликвидность/экономика")
+                // Б3-5: accept-гейт логирует КОНКРЕТНУЮ причину (зеркало quality gate)
+                completeCandidate(p, c, "ACCEPTED отклонён: $planWhy")
                 continue
             }
             if (p.directionFilterEnabled) {
+                // Б3-5: зонтик BTC/ETH вместо голой гребёнки по монете
+                // (матрица политик направления; разнобой → стоять, null → fail-open)
                 val dir = DirectionEngine.direction(api, c.symbol, now)
-                if (!DirectionEngine.allow(dir, c.longSide)) {
-                    // vc412: shadow-учёт отклонённых надстройкой сетапов
+                val ub = DirectionEngine.direction(api, "BTCUSDT", now)
+                val ue = DirectionEngine.direction(api, "ETHUSDT", now)
+                val umbrella = if (ub == ue) ub else null
+                val eff = when {
+                    dir == null -> umbrella
+                    umbrella == null -> dir
+                    dir == 0 -> umbrella
+                    dir == umbrella -> dir
+                    else -> 0
+                }
+                if (eff != null && (eff == 0 || (eff == 1) != c.longSide)) {
                     r413Rejects++
-                    completeCandidate(p, c, "надстройка направления (R413): ${DirectionEngine.dirText(dir)}")
+                    completeCandidate(p, c, "надстройка направления (Б3-5 зонтик): монета " +
+                        DirectionEngine.dirText(dir) +
+                        (if (umbrella != null) " · зонтик BTC/ETH: " +
+                            DirectionEngine.dirText(umbrella) else ""))
                     continue
                 }
             }
@@ -454,17 +478,21 @@ object B3Capsule {
         return if (gap < 0.0008 * price) sl - dir * (0.0010 * price - gap) else sl
     }
 
+    /** Б3-5: возвращает Plan и, при отказе, КОНКРЕТНУЮ причину для журнала. */
     private fun buildPlan(
         p: Prefs, c: Candidate, t: Ticker, cTf: List<Candle>, levels: List<SweepLevel>,
         atr1h: Double, btc24hPct: Double, now: Long,
-    ): Plan? {
+    ): Pair<Plan?, String?> {
         val dir = if (c.longSide) 1.0 else -1.0
-        if (!B3Logic.correctSide(c.longSide, c.levelPrice, t.lastPrice)) return null
+        if (!B3Logic.correctSide(c.longSide, c.levelPrice, t.lastPrice))
+            return null to "сторона: last ${fmt(t.lastPrice)} не на стороне уровня ${fmt(c.levelPrice)}"
         val entry = SimFillModel.takerFill(c.longSide, t.lastPrice).price
-        if (!B3Logic.correctSide(c.longSide, c.levelPrice, entry)) return null
+        if (!B3Logic.correctSide(c.longSide, c.levelPrice, entry))
+            return null to "сторона: филл ${fmt(entry)} не на стороне уровня ${fmt(c.levelPrice)}"
         val chasePct = (t.lastPrice - c.levelPrice) * dir / t.lastPrice * 100.0
         val chaseMaxPct = CHASE_MAX_ATR1H * atr1h / t.lastPrice * 100.0
-        if (chasePct < 0.0 || chasePct > chaseMaxPct) return null
+        if (chasePct < 0.0 || chasePct > chaseMaxPct)
+            return null to "догон ${fmt(chasePct)}% вне 0..${fmt(chaseMaxPct)}% (0.75×ATR1H)"
         bump(3)
         val depthTf = runCatching {
             SweepStats.compute(cTf, now, 24 * 60 / c.tfMin) }.getOrNull()
@@ -472,21 +500,31 @@ object B3Capsule {
         val atrTfPct = c.atrTf / entry * 100.0
         val slBufPct = max(p50Buf, SL_BUFFER_MIN_ATR * atrTfPct) *
             (1.0 + SL_JITTER_MAX_FRAC * symJitter(c.symbol))
-        val sl = avoidRound(c.extremum * (1.0 - dir * slBufPct / 100.0), dir, entry)
+        val slTight = avoidRound(c.extremum * (1.0 - dir * slBufPct / 100.0), dir, entry)
+        // Б3-5: пол риска из закона издержек IHG-4 (зеркало Б2-4);
+        // прижатый к экстремуму стоп РАСШИРЯЕТСЯ до пола вместо отказа от сетапа
+        val riskFloorPct = max(RISK_MIN_PCT,
+            B3Logic.RISK_FLOOR_COST_MULT * 2.0 * TAKER_FEE_PCT)
+        val sl = B3Logic.widenStopToFloor(entry, slTight, dir, riskFloorPct)
         val risk = abs(entry - sl)
-        if (risk <= 0.0 || (entry - sl) * dir <= 0.0) return null
+        if (risk <= 0.0 || (entry - sl) * dir <= 0.0)
+            return null to "стоп ${fmt(sl)} по направлению цены"
         val riskPct = risk / entry * 100.0
-        if (riskPct < RISK_MIN_PCT || riskPct > RISK_MAX_PCT) return null
+        if (riskPct < riskFloorPct || riskPct > RISK_MAX_PCT)
+            return null to "риск ${fmt(riskPct)}% вне коридора ${fmt(riskFloorPct)}..${fmt(RISK_MAX_PCT)}%"
         bump(4)
-        val targets = B3Logic.structuralTargets(entry, riskPct, c.longSide, levels) ?: return null
+        val targets = B3Logic.structuralTargets(entry, riskPct, c.longSide, levels)
+            ?: return null to "структурные цели не построены (нет пула противоположной ликвидности)"
         val roundFeePct = TAKER_FEE_PCT + MAKER_FEE_PCT
         val rr1 = B3Logic.netR(entry, targets.first, riskPct, c.longSide, roundFeePct)
-        if (rr1 <= 0.0) return null
+        if (rr1 <= 0.0) return null to "TP1 ${fmt(targets.first)} даёт RR нетто ${fmt(rr1)} ≤ 0"
         val rr2 = if (targets.second > 0.0)
             B3Logic.netR(entry, targets.second, riskPct, c.longSide, roundFeePct) else 0.0
-        if (targets.second > 0.0 && rr2 < RR2_NET_MIN) return null
+        if (targets.second > 0.0 && rr2 < RR2_NET_MIN)
+            return null to "TP2 ${fmt(targets.second)} даёт RR нетто ${fmt(rr2)} < ${fmt(RR2_NET_MIN)}"
         if (abs(btc24hPct) >= BTC_HARD_PCT &&
-            ((c.longSide && btc24hPct < 0.0) || (!c.longSide && btc24hPct > 0.0))) return null
+            ((c.longSide && btc24hPct < 0.0) || (!c.longSide && btc24hPct > 0.0)))
+            return null to "BTC 24h ${fmt(btc24hPct)}% против входа"
         bump(5)
         val holdBars = 6.0 // никакой фиктивной «медианы» из мёртвого legStats
         val stagnationMs = min((p.scannerB3TimeStopMult.coerceIn(1.0, 3.0) *
@@ -495,7 +533,7 @@ object B3Capsule {
             "${c.confKind} · уровень ${c.levelType} ${fmt(c.levelPrice)} · " +
                 "структурный TP1 ${fmt(targets.first)} (${fmt(rr1)}R нетто)" +
                 (if (targets.second > 0.0) ", TP2 ${fmt(targets.second)} (${fmt(rr2)}R)" else ", TP2 нет → раннер") +
-                " · качество vol×${fmt(c.volRatio)}/wick ${fmt(c.wickPct)}")
+                " · качество vol×${fmt(c.volRatio)}/wick ${fmt(c.wickPct)}") to null
     }
 
     private fun openPosition(p: Prefs, c: Candidate, plan: Plan, t: Ticker, now: Long): Boolean {

@@ -11,6 +11,27 @@ object B3Logic {
     const val MAX_SAME_SIDE = 3
     const val BASE_TF_MIN = 15
 
+    // Б3-5 (решение Ali 16.12): закон издержек IHG-4 — пол риска от круговых
+    // taker-издержек (зеркало Б2-4). Стоп расширяется до пола вместо отказа
+    // от сетапа с прижатым к экстремуму стопом (корневая причина нуля сделок).
+    const val RISK_FLOOR_COST_MULT = 4.0
+    const val RISK_FLOOR_PAD = 1.05
+
+    /** Риск в процентах от цены входа для стопа sl со стороной dir (+1 лонг). */
+    fun riskPctOf(entry: Double, sl: Double, dir: Double): Double =
+        if (entry <= 0.0 || sl <= 0.0) 0.0 else (entry - sl) * dir / entry * 100.0
+
+    /**
+     * Расширяет стоп до пола риска, если прижатый стоп даёт риск ниже пола.
+     * Стоп всегда уходит ДАЛЬШЕ от входа (за экстремум свипа), сторона
+     * сетапа не меняется. Детерминировано, чистая функция — тестируется в JVM.
+     */
+    fun widenStopToFloor(entry: Double, sl: Double, dir: Double, floorPct: Double): Double {
+        if (entry <= 0.0 || sl <= 0.0 || floorPct <= 0.0) return sl
+        if (riskPctOf(entry, sl, dir) >= floorPct) return sl
+        return entry * (1.0 - dir * floorPct * RISK_FLOOR_PAD / 100.0)
+    }
+
     enum class EventState { ARMED, PIERCING, RETURNED, ACCEPTED, ENTRY, MANAGE, EXIT }
 
     /** Позиции и активные события вместе резервируют слоты. */
