@@ -23,7 +23,14 @@ class Ihg3Engine(
     private var portfolioMargin = 0.0
 
     init {
-        if (restored != null) _state.value = syncBaskets(_state.value)
+        // vc416: восстановленный TP не пересчитывается без рынка (ATR неизвестен
+        // до первого снимка); пересчёт только у стороны с открытым риском без TP.
+        if (restored != null) {
+            val s = _state.value
+            val needL = s.qty(Ihg3Side.LONG) > 0 && s.takeProfitL <= 0
+            val needS = s.qty(Ihg3Side.SHORT) > 0 && s.takeProfitS <= 0
+            if (needL || needS) _state.value = syncBaskets(s, 0.0)
+        }
     }
 
     fun updateConfig(updated: Ihg3Config) {
@@ -72,16 +79,16 @@ class Ihg3Engine(
             if (!s.running) { _state.value = s.copy(phase = Ihg3Phase.T4); return }
 
             s = applyFunding(s, snapshot, nowMs)
-            s = syncBaskets(s)
+            s = syncBaskets(s, atr)
             s = enforceGovernor(s, nowMs)
             s = protectiveExits(s, snapshot, atr, nowMs)
-            s = syncBaskets(s)
+            s = syncBaskets(s, atr)
             // После защиты общий TP исполняется до новых доборов; один ticker после restore fills не доказывает.
             if (!dataGap) s = fillTakeProfits(s, snapshot, nowMs)
-            s = syncBaskets(s)
+            s = syncBaskets(s, atr)
             if (!dataGap) s = fillEntries(s, snapshot, atr, nowMs)
             else s = s.copy(riskBlocks = listOf("RESTORE/GAP: хронология не доказана, fills пропущены"))
-            s = syncBaskets(s)
+            s = syncBaskets(s, atr)
             s = reanchorEmpty(s, snapshot, atr, nowMs)
             if (!recovering) s = openMissingCycles(s, snapshot, atr, nowMs)
             s = cleanupCycles(s)
@@ -156,6 +163,14 @@ class Ihg3Engine(
                 tradeEvents = out.tradeEvents + event,
             )
             out = recalc(out)
+            val filledNow = out.openLegs(leg.side)
+            if (filledNow.isNotEmpty()) {
+                // vc416 (IHG-4): disaster живёт за ПОСЛЕДНЕЙ ЗАПОЛНЕННОЙ ногой
+                // (c×ATR), а не за планом — риск одной ноги 1.5 ATR вместо 4.5.
+                val d = Ihg3Grid.disaster(leg.side, filledNow, atr, config)
+                out = if (leg.side == Ihg3Side.LONG) out.copy(disasterL = d)
+                    else out.copy(disasterS = d)
+            }
         }
         return out
     }
@@ -258,9 +273,11 @@ class Ihg3Engine(
     }
 
     /** Версионный атомарный cancel/replace одного общего TP после fill/funding/restore. */
-    private fun syncBaskets(s: Ihg3State): Ihg3State {
-        val long = Ihg3BasketExitManager.target(Ihg3Side.LONG, s.openLegs(Ihg3Side.LONG), s.fundingL, rules.tickSize)
-        val short = Ihg3BasketExitManager.target(Ihg3Side.SHORT, s.openLegs(Ihg3Side.SHORT), s.fundingS, rules.tickSize)
+    private fun syncBaskets(s: Ihg3State, atr: Double = 0.0): Ihg3State {
+        val long = Ihg3BasketExitManager.target(Ihg3Side.LONG, s.openLegs(Ihg3Side.LONG),
+            s.fundingL, rules.tickSize, atr, config.tpAtrMult)
+        val short = Ihg3BasketExitManager.target(Ihg3Side.SHORT, s.openLegs(Ihg3Side.SHORT),
+            s.fundingS, rules.tickSize, atr, config.tpAtrMult)
         val longChanged = (long?.takeProfit ?: 0.0) != s.takeProfitL ||
             (long?.breakeven ?: 0.0) != s.breakevenL || (long?.conservativeNetAtTp ?: 0.0) != s.takeProfitNetL
         val shortChanged = (short?.takeProfit ?: 0.0) != s.takeProfitS ||
@@ -284,10 +301,12 @@ class Ihg3Engine(
             if (active.isEmpty() || active.any { it.openPosition }) return@forEach
             val distance = Ihg3Grid.nearestDistanceAtr(side, active, out.lastPrice, atr) ?: return@forEach
             val oldFar = if (side == Ihg3Side.LONG) out.farTicksL else out.farTicksS
-            val far = if (distance > 2.0) oldFar + 1 else 0
+            // vc416: каденс reanchor 10с→60с, порог 2→2.5 ATR, 2→4 дальних тика —
+            // конец гонки за ценой в тренде.
+            val far = if (distance > 2.5) oldFar + 1 else 0
             out = if (side == Ihg3Side.LONG) out.copy(farTicksL = far) else out.copy(farTicksS = far)
             val lastMove = if (side == Ihg3Side.LONG) out.lastReanchorL else out.lastReanchorS
-            if (far >= 2 && nowMs - lastMove >= 10_000L) {
+            if (far >= 4 && nowMs - lastMove >= 60_000L) {
                 out = cancelEntries(out, side, nowMs)
                 out = clearCycle(out, side)
                 out = placeCycle(out, snapshot, side, atr, nowMs)

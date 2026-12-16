@@ -117,7 +117,8 @@ class Ihg3EngineTest {
     @Test
     fun `BE и TP пересчитываются для любого подмножества ног`() {
         val legs = (0 until 4).map { openLeg(Ihg3Side.LONG, 99.0 - it, 1.0 + it, 0.02 * (it + 1)).copy(id = "L$it", level = it) }
-        val partial = Ihg3BasketExitManager.target(Ihg3Side.LONG, legs.take(2), -0.03, 0.01)!!
+        val partial = Ihg3BasketExitManager.target(Ihg3Side.LONG, legs.take(2), -0.03, 0.01,
+            atr = 1.0, tpAtrMult = 0.5)!!
         assertEquals(legs.take(2).sumOf { it.qty }, partial.qty, 1e-12)
         assertEquals(legs.take(2).sumOf { it.entryFee }, partial.entryFees, 1e-12)
         assertEquals(-0.03, partial.fundingPnl, 1e-12)
@@ -308,14 +309,49 @@ class Ihg3EngineTest {
     }
 
     @Test
-    fun `пустая сетка переякоряется только после двух дальних тиков`() {
+    fun `пустая сетка переякоряется после четырёх дальних тиков и минуты каденса`() {
         val engine = startedEngine()
         val oldAnchor = engine.state.value.anchorL
         engine.onSnapshot(snap(110.0, t0 + 5000), t0 + 5000)
         assertEquals(oldAnchor, engine.state.value.anchorL, 1e-12)
-        engine.onSnapshot(snap(110.0, t0 + 15_000), t0 + 15_000)
+        engine.onSnapshot(snap(110.0, t0 + 65_000), t0 + 65_000)
+        assertEquals(oldAnchor, engine.state.value.anchorL, 1e-12)
+        listOf(125_000L, 185_000L).forEach { dt ->
+            engine.onSnapshot(snap(110.0, t0 + dt), t0 + dt)
+        }
         assertEquals(110.0, engine.state.value.anchorL, 1e-12)
         assertTrue(engine.state.value.legs.filter { it.activeEntry }.all { it.limitPrice < 110.0 })
+    }
+
+    @Test
+    fun `vc416 σ-TP держит дистанцию b×ATR и проходит закон согласованности`() {
+        val engine = startedEngine()
+        val leg = engine.state.value.legs.single { it.level == 0 }
+        engine.onSnapshot(snap(leg.limitPrice, t0 + 5000), t0 + 5000)
+        val s = engine.state.value
+        val atr = 1.6   // синтетика candles(): high-low = 1.6
+        val avg = s.avg(Ihg3Side.LONG)
+        // TP = avg + max(0.5×ATR, пол издержек); для одной ноги 0.5×1.6 = 0.8
+        assertEquals(avg + 0.5 * atr, s.takeProfitL, 0.02)
+        assertTrue(s.takeProfitNetL > 0)
+        // IHG-4: L ≤ 3S — награда 0.8 ATR-полукратно против риска 1.5×ATR
+        val reward = s.takeProfitL - avg
+        val risk = avg - s.disasterL
+        assertEquals(1.5 * atr, risk, 1e-9)
+        assertTrue("закон согласованности L≤3S", reward * 3.0 >= risk - 1e-9)
+    }
+
+    @Test
+    fun `vc416 disaster следует за последней ЗАПОЛНЕННОЙ ногой а не за планом`() {
+        val engine = startedEngine()
+        val planned = engine.state.value.legs.filter { it.side == Ihg3Side.LONG }.sortedBy { it.level }
+        val atr = 1.6
+        // до fills стоп от плана: последняя нога − c×ATR
+        assertEquals(planned.last().limitPrice - 1.5 * atr, engine.state.value.disasterL, 1e-9)
+        engine.onSnapshot(snap(planned[0].limitPrice, t0 + 5000), t0 + 5000)
+        assertEquals(planned[0].limitPrice - 1.5 * atr, engine.state.value.disasterL, 1e-9)
+        engine.onSnapshot(snap(planned[1].limitPrice, t0 + 10_000), t0 + 10_000)
+        assertEquals(planned[1].limitPrice - 1.5 * atr, engine.state.value.disasterL, 1e-9)
     }
 
     @Test

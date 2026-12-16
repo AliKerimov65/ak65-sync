@@ -34,6 +34,7 @@ data class Ihg3Config(
     val legEquityPct: Double = 1.5,
     val stepAtrMult: Double = 1.0,
     val stopAtrMult: Double = 1.5,
+    val tpAtrMult: Double = 0.5,
     val maxCycleHours: Int = 24,
     val dailyLossPct: Double = 10.0,
     val grossMarginPct: Double = 35.0,
@@ -46,6 +47,7 @@ data class Ihg3Config(
         legEquityPct = legEquityPct.coerceIn(0.1, 10.0),
         stepAtrMult = stepAtrMult.coerceIn(0.2, 5.0),
         stopAtrMult = stopAtrMult.coerceIn(0.5, 10.0),
+        tpAtrMult = tpAtrMult.coerceIn(0.2, 3.0),
         maxCycleHours = maxCycleHours.coerceIn(1, 168),
         dailyLossPct = dailyLossPct.coerceIn(1.0, 50.0),
         grossMarginPct = grossMarginPct.coerceIn(5.0, 90.0),
@@ -274,6 +276,7 @@ fun ihg3ConfigToJson(c: Ihg3Config): JSONObject = JSONObject().apply {
     put("paperMode", c.paperMode); put("paperEquityUsdt", c.paperEquityUsdt)
     put("leverage", c.leverage); put("levels", c.levels); put("legEquityPct", c.legEquityPct)
     put("stepAtrMult", c.stepAtrMult); put("stopAtrMult", c.stopAtrMult)
+    put("tpAtrMult", c.tpAtrMult)
     put("maxCycleHours", c.maxCycleHours); put("dailyLossPct", c.dailyLossPct)
     put("grossMarginPct", c.grossMarginPct); put("symbolMarginPct", c.symbolMarginPct)
 }
@@ -285,7 +288,8 @@ fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
         paperMode = o.optBoolean("paperMode", true), paperEquityUsdt = o.finiteDouble("paperEquityUsdt", 1000.0),
         leverage = o.optInt("leverage", 5), levels = o.optInt("levels", 4),
         legEquityPct = o.finiteDouble("legEquityPct", 1.5), stepAtrMult = o.finiteDouble("stepAtrMult", 1.0),
-        stopAtrMult = o.finiteDouble("stopAtrMult", 1.5), maxCycleHours = o.optInt("maxCycleHours", 24),
+        stopAtrMult = o.finiteDouble("stopAtrMult", 1.5), tpAtrMult = o.finiteDouble("tpAtrMult", 0.5),
+        maxCycleHours = o.optInt("maxCycleHours", 24),
         dailyLossPct = o.finiteDouble("dailyLossPct", 10.0), grossMarginPct = o.finiteDouble("grossMarginPct", 35.0),
         symbolMarginPct = o.finiteDouble("symbolMarginPct", 20.0),
     ).normalized()
