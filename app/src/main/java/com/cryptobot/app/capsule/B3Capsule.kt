@@ -359,6 +359,10 @@ object B3Capsule {
         if (!B3Logic.qualityAccepted(sw, t.fundingRate))
             return reject("quality gate: объём ×${fmt(sw.volRatio)}, фитиль ${fmt(sw.wickPct)}, " +
                 "глубина ${fmt(sw.depthPct)}%, funding ${fmt(t.fundingRate * 100.0)}%")
+        // vc419 «Б3-6»: свинг/широкие уровни с грубым стопом за коридором не
+        // резервируют слот (BARD SWING_4H 17.12: риск 21.87% — умирал в accept-гейте)
+        if (!B3Logic.roughStopWithinCorridor(sw.level.price, sw.pierceExtremum, RISK_MAX_PCT))
+            return reject("грубый стоп уровня вне коридора ≤ ${fmt(RISK_MAX_PCT)}% (vc419)")
         if (t.spreadPct > SPREAD_MAX_PCT)
             return reject("execution: спред ${fmt(t.spreadPct)}% > $SPREAD_MAX_PCT%")
         if (!B3Logic.discoveryEnabled(positions.size, activeCandidates.size, p.b3cMaxOpen))
@@ -375,7 +379,7 @@ object B3Capsule {
         val c = Candidate(id, t.symbol, longSide, sw.level.id, sw.level.type.ruName,
             sw.level.price, sw.pierceTimeMs, B3Logic.EventState.RETURNED,
             sw.pierceExtremum, returnedMs, awaitingRetest, retestSeen = false,
-            deadlineMs = now + tfMin * 60_000L, tfMin = tfMin, atrTf = atrTf, atr1h = atr1h,
+            deadlineMs = now + B3Logic.candidateTtlMs(tfMin), tfMin = tfMin, atrTf = atrTf, atr1h = atr1h,
             volRatio = sw.volRatio, wickPct = sw.wickPct, depthPct = sw.depthPct,
             funding = t.fundingRate, nextFundingMs = t.nextFundingTime, confKind = confKind)
         activeCandidates = activeCandidates + c

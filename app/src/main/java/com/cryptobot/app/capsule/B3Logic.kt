@@ -17,6 +17,29 @@ object B3Logic {
     const val RISK_FLOOR_COST_MULT = 4.0
     const val RISK_FLOOR_PAD = 1.05
 
+    // vc419 «Б3-6» (решение Ali 17.12): пороги quality gate откалиброваны по
+    // распределению РЕАЛЬНЫХ событий, а не по учебному однобарному свипу.
+    // Журнал 17.12 (306 пропусков): фитиль медиана ~0.2–0.3, объём медиана ~×1.1 —
+    // учебный гейт (wick ≥ 0.50 ∧ vol ≥ 1.5) пропускал 0 событий, контур стрелял
+    // в молоко. Константы SweepCore не трогаем: детектор/Б1/Б4 по своим правилам.
+    const val QUALITY_WICK_MIN = 0.30
+    const val QUALITY_VOL_MIN = 1.2
+
+    // vc419: окно жизни кандидата — retest 1H-структуры физически не умещается
+    // в рабочий ТФ (30 мин → массовый EXIT «retest/acceptance не завершён»).
+    const val CANDIDATE_MIN_TTL_MS = 2L * 3_600_000L
+    const val CANDIDATE_MAX_TTL_MS = 4L * 3_600_000L
+
+    /** vc419: окно кандидата — не уже рабочего ТФ, не длиннее свежести свипа. */
+    fun candidateTtlMs(tfMin: Int): Long =
+        (tfMin.toLong() * 60_000L).coerceIn(CANDIDATE_MIN_TTL_MS, CANDIDATE_MAX_TTL_MS)
+
+    /** vc419: свинг/широкие уровни с грубым стопом за коридором не заводятся. */
+    fun roughStopWithinCorridor(levelPrice: Double, extremum: Double, maxStopPct: Double): Boolean {
+        if (levelPrice <= 0.0 || extremum <= 0.0 || maxStopPct <= 0.0) return false
+        return abs(levelPrice - extremum) / levelPrice * 100.0 <= maxStopPct
+    }
+
     /** Риск в процентах от цены входа для стопа sl со стороной dir (+1 лонг). */
     fun riskPctOf(entry: Double, sl: Double, dir: Double): Double =
         if (entry <= 0.0 || sl <= 0.0) 0.0 else (entry - sl) * dir / entry * 100.0
@@ -45,8 +68,8 @@ object B3Logic {
     fun qualityAccepted(event: SweepEvent, funding: Double): Boolean =
         event.pierceExtremum > 0.0 &&
             event.depthPct >= SweepDetector.MIN_PIERCE_PCT * 100.0 &&
-            event.volRatio >= SweepDetector.VOL_MULT &&
-            event.wickPct >= SweepDetector.WICK_MIN_PCT &&
+            event.volRatio >= QUALITY_VOL_MIN &&
+            event.wickPct >= QUALITY_WICK_MIN &&
             kotlin.math.abs(funding) < SweepDetector.FUNDING_CTX_MAX
 
     fun directionalAllowed(longSide: Boolean, activeSides: List<Boolean>): Boolean =

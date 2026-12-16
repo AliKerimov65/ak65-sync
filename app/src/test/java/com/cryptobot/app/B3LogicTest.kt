@@ -35,10 +35,35 @@ class B3LogicTest {
 
     @Test fun `один quality gate отсекает слабый объем в любой ветке`() {
         assertTrue(B3Logic.qualityAccepted(event(), 0.0001))
-        assertFalse(B3Logic.qualityAccepted(event(vol = 1.49), 0.0001))
-        assertFalse(B3Logic.qualityAccepted(event(wick = 0.49), 0.0001))
+        assertFalse(B3Logic.qualityAccepted(event(vol = B3Logic.QUALITY_VOL_MIN - 0.01), 0.0001))
+        assertFalse(B3Logic.qualityAccepted(event(wick = B3Logic.QUALITY_WICK_MIN - 0.01), 0.0001))
         assertFalse(B3Logic.qualityAccepted(event(depth = 0.01), 0.0001))
         assertFalse(B3Logic.qualityAccepted(event(), 0.001))
+    }
+
+    @Test fun `vc419 реалистичный свип проходит а учебный гейт его убивал`() {
+        // распределение журнала 17.12: wick ~0.3, vol ~×1.2 — рабочий свип, не мусор
+        assertTrue(B3Logic.qualityAccepted(event(vol = 1.25, wick = 0.31), 0.0001))
+        // мусорный уход без объёма и фитиля по-прежнему отсекается
+        assertFalse(B3Logic.qualityAccepted(event(vol = 0.9, wick = 0.29), 0.0001))
+        assertFalse(B3Logic.qualityAccepted(event(vol = 1.3, wick = 0.10), 0.0001))
+        assertFalse(B3Logic.qualityAccepted(event(vol = 0.55, wick = 0.50), 0.0001))
+    }
+
+    @Test fun `vc419 окно кандидата не уже рабочего ТФ и не длиннее свежести свипа`() {
+        assertEquals(B3Logic.CANDIDATE_MIN_TTL_MS, B3Logic.candidateTtlMs(30))
+        assertEquals(B3Logic.CANDIDATE_MIN_TTL_MS, B3Logic.candidateTtlMs(15))
+        assertEquals(150L * 60_000L, B3Logic.candidateTtlMs(150))
+        assertEquals(B3Logic.CANDIDATE_MAX_TTL_MS, B3Logic.candidateTtlMs(480))
+    }
+
+    @Test fun `vc419 грубый пред-гейт отсекает свинг вне коридора риска`() {
+        // BARD SWING_4H 17.12: экстремум на ~21.9% от уровня → не заводится
+        assertFalse(B3Logic.roughStopWithinCorridor(0.0776, 0.0606, 2.5))
+        // обычный уход ~0.5–2.4% — заводится
+        assertTrue(B3Logic.roughStopWithinCorridor(100.0, 99.5, 2.5))
+        assertTrue(B3Logic.roughStopWithinCorridor(100.0, 97.6, 2.5))
+        assertFalse(B3Logic.roughStopWithinCorridor(100.0, 0.0, 2.5))
     }
 
     @Test fun `исторический возврат не дает вход без свежего ретеста`() {
