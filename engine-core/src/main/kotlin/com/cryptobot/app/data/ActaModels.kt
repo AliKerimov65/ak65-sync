@@ -97,7 +97,7 @@ data class ActaCycleRec(
  *  2: полный размер (эдж ≥ 1.5× издержек).
  *  Прежний множитель 2× отменён: при ATR 5m < ~0.11% он запирал весь спокойный
  *  рынок (перманентное FEES_GT_EDGE часами). */
-internal fun actaEvGate(edgePct: Double, costPct: Double): Int = when {
+fun actaEvGate(edgePct: Double, costPct: Double): Int = when {
     edgePct < costPct -> 0
     edgePct < 1.5 * costPct -> 1
     else -> 2

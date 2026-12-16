@@ -21,7 +21,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /** Bybit передаёт числа строками; NaN/Infinity не являются допустимыми рыночными данными. */
-internal fun bybitFiniteDouble(raw: String): Double =
+fun bybitFiniteDouble(raw: String): Double =
     raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
 
 /**

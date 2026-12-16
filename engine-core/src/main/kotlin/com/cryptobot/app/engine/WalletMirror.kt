@@ -47,12 +47,12 @@ object WalletMirror {
     }
 
     /** Чистое ядро: первичный снимок принимаем только живым, иначе null. */
-    internal fun chooseFresh(primary: Snap?, nowMs: Long): Snap? =
+    fun chooseFresh(primary: Snap?, nowMs: Long): Snap? =
         primary?.takeIf { it.isFresh(nowMs) }
 
     /** Чистое ядро: свой опрос нужен, только когда первичного живого нет
      *  и каденс собственного опроса выдержан. */
-    internal fun needSelfPoll(primary: Snap?, lastSelfPollMs: Long, nowMs: Long): Boolean =
+    fun needSelfPoll(primary: Snap?, lastSelfPollMs: Long, nowMs: Long): Boolean =
         chooseFresh(primary, nowMs) == null && nowMs - lastSelfPollMs >= SELF_POLL_MS
 
     private val _snap = MutableStateFlow<Snap?>(null)

@@ -81,7 +81,7 @@ data class Ihg3Snapshot(
 )
 
 /** Числовая граница ядра: повреждённый REST-снимок не должен менять торговое состояние. */
-internal fun Ihg3Snapshot.hasFiniteMarketData(): Boolean {
+fun Ihg3Snapshot.hasFiniteMarketData(): Boolean {
     if (!listOf(price, fundingRate8h, turnover24h, bid, ask, bookDepthUsdt).all { it.isFinite() }) return false
     return listOf(candles1m, candles15m, candles1h, candles4h).all { series ->
         series.all { c -> listOf(c.open, c.high, c.low, c.close, c.volume).all { it.isFinite() } }
@@ -306,7 +306,7 @@ fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
     ).normalized()
 }
 
-internal fun Ihg3Leg.toJson(): JSONObject = JSONObject().apply {
+fun Ihg3Leg.toJson(): JSONObject = JSONObject().apply {
     put("id", id); put("cycleId", cycleId); put("side", side.name); put("level", level)
     put("generation", generation); put("qty", qty); put("limitPrice", limitPrice); put("tpPrice", tpPrice)
     put("status", status.name); put("createdMs", createdMs); put("updatedMs", updatedMs)
@@ -314,7 +314,7 @@ internal fun Ihg3Leg.toJson(): JSONObject = JSONObject().apply {
     put("closedMs", closedMs); put("entryFee", entryFee); put("netPnl", netPnl); put("clientOrderId", clientOrderId)
 }
 
-internal fun ihg3LegFromJson(o: JSONObject): Ihg3Leg = Ihg3Leg(
+fun ihg3LegFromJson(o: JSONObject): Ihg3Leg = Ihg3Leg(
     id = o.getString("id"), cycleId = o.getString("cycleId"), side = Ihg3Side.valueOf(o.getString("side")),
     level = o.getInt("level"), generation = o.optInt("generation"), qty = o.finiteDouble("qty"),
     limitPrice = o.finiteDouble("limitPrice"), tpPrice = o.finiteDouble("tpPrice"),

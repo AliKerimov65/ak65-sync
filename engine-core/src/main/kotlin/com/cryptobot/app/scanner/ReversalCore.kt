@@ -305,7 +305,7 @@ object ReversalCore {
      * trs[i−13..i]; ADX префикса из candleCount свечей — среднее последних
      * 14 DX (trs-индексы candleCount−15 .. candleCount−2).
      */
-    internal class AdxPrefixSums(c: List<Candle>, private val period: Int = 14) {
+    class AdxPrefixSums(c: List<Candle>, private val period: Int = 14) {
         private val srcSize = c.size
         private val p: DoubleArray
         private val m: DoubleArray

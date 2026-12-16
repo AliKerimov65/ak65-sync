@@ -471,7 +471,7 @@ object B2Capsule {
         return manualCloseAt(p, positionId, ticker.lastPrice, System.currentTimeMillis())
     }
 
-    internal fun manualCloseAt(p: Prefs, positionId: String, price: Double, now: Long): Boolean {
+    fun manualCloseAt(p: Prefs, positionId: String, price: Double, now: Long): Boolean {
         val pos = positions.firstOrNull { it.id == positionId } ?: return false
         if (price <= 0.0 || !price.isFinite()) return false
         closePosition(p, pos, "РУЧНОЕ", price, now, "свежая REST-цена, идемпотентный taker close")

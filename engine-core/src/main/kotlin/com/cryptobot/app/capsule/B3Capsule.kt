@@ -122,7 +122,7 @@ object B3Capsule {
         val tfInvalid: Boolean = false,
     )
 
-    internal data class Plan(
+    data class Plan(
         val entry: Double, val sl: Double, val slPct: Double,
         val tp1: Double, val tp2: Double, val rrNet: Double,
         val timeStopDurMs: Long, val why: String,
@@ -743,7 +743,7 @@ object B3Capsule {
     }
 
     /** Детерминированная точка регресса: сеть уже заменена фактической ценой. */
-    internal fun manualCloseAt(p: Prefs, positionId: String, price: Double, now: Long): Boolean {
+    fun manualCloseAt(p: Prefs, positionId: String, price: Double, now: Long): Boolean {
         val pos = positions.firstOrNull { it.id == positionId } ?: return false
         if (price <= 0.0 || !price.isFinite()) return false
         closePosition(p, pos, "РУЧНОЕ", price, now,

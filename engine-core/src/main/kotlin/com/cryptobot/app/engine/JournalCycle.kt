@@ -12,7 +12,7 @@ package com.cryptobot.app.engine
  *
  * Чистый JVM-модуль (без Android) — покрыт юнит-тестами.
  */
-internal object JournalCycle {
+object JournalCycle {
 
     const val TTL_MS = 86_400_000L        // сутки
     const val MAX_ENTRIES = 3000          // R153: антифлуд-предел; главный фильтр — TTL 24ч

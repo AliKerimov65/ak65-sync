@@ -501,7 +501,7 @@ private fun B1CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             }
             Switch(enabled, {
                 enabled = it; prefs.b1CapsuleEnabled = it
-                if (it) cap.ensureLoop(com.cryptobot.app.CryptoBotApp.instance)
+                if (it) cap.ensureLoop()
             })
         }
         Spacer(Modifier.height(4.dp))
@@ -670,7 +670,7 @@ private fun B2CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             }
             Switch(enabled, {
                 enabled = it; prefs.b2cEnabled = it
-                if (it) cap.ensureLoop(com.cryptobot.app.CryptoBotApp.instance)
+                if (it) cap.ensureLoop()
             })
         }
         Spacer(Modifier.height(4.dp))
@@ -877,7 +877,7 @@ private fun B3CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             }
             Switch(enabled, {
                 enabled = it; prefs.b3cEnabled = it
-                if (it) cap.ensureLoop(com.cryptobot.app.CryptoBotApp.instance)
+                if (it) cap.ensureLoop()
             })
         }
         Spacer(Modifier.height(4.dp))
@@ -1143,7 +1143,7 @@ private fun B4CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             }
             Switch(enabled, {
                 enabled = it; prefs.b4cEnabled = it
-                if (it) cap.ensureLoop(com.cryptobot.app.CryptoBotApp.instance)
+                if (it) cap.ensureLoop()
             })
         }
         Spacer(Modifier.height(4.dp))
