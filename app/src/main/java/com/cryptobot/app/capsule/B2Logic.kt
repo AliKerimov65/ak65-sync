@@ -13,14 +13,22 @@ object B2Logic {
     const val DON_N = 36
     const val VOL_WINDOW = 288
     const val BODY_ATR = 1.0
-    const val VOL_MULT = 1.5
+    // vc420 П4: объёмный порог по распределению (зеркало vc419 Б3): 1.5× давал
+    // 99.6% отсева BODY_VOLUME; тело ≥1 ATR (ядро доктрины) не трогаем.
+    const val VOL_MULT = 1.25
     const val VOL_PCTL = 70.0
     const val ATR_FLOOR_PCT = 0.25
     const val SWEEP_BUF_ATR = 0.3
     const val RETURN_MAX_ATR = 0.5
-    const val RISK_MAX_ATR = 2.0
+    // vc420 П2: глубокий свип — самая качественная точка фейда; верх коридора 2→3 ATR
+    const val RISK_MAX_ATR = 3.0
     const val SL_MIN_PCT = 0.25
-    const val RR_MIN_NET = 2.0
+    // vc420 П3: фейд канала даёт ~1.5–2R до противоположной границы; порог 2.0
+    // запирал узкие каналы (NEAR net-RR 1.76 — отказ). 1.6 держит EV>0 при WR ~45–50%
+    const val RR_MIN_NET = 1.6
+    // vc420 П1: реклейм живёт до 6 закрытых баров после бара выноса (зеркало
+    // окна кандидата Б3 vc419) — тренд не возвращается за один бар
+    const val RECLAIM_MAX_BARS = 6
     // Б2-4 «закон издержек» (IHG-4): риск сделки ≥ 4× худший круговой оборот
     // (taker вход + taker выход). Сетап, не окупающий издержки с запасом,
     // математически обречён — это и давала асимметрия журнала 10–14.12
@@ -40,7 +48,27 @@ object B2Logic {
         val boundary: Double, val opposite: Double, val sweepExtreme: Double,
         val atrAbs: Double, val atrPct: Double, val volRatio: Double,
         val sweepBarMs: Long, val reclaimBarMs: Long,
+        // vc420 П1: событие ждёт возврата в канал до RECLAIM_MAX_BARS баров
+        val awaitingReclaim: Boolean = false,
     )
+
+    enum class ReclaimState { RECLAIMED, WAITING, EXPIRED }
+    data class ReclaimVerdict(val state: ReclaimState, val reclaimBarMs: Long = 0L)
+
+    /**
+     * vc420 П1 «ОКНО РЕКЛЕЙМА»: возврат в канал проверяется по закрытым барам
+     * после бара выноса; живём до RECLAIM_MAX_BARS баров, дальше — отмена.
+     */
+    fun reclaimState(longSide: Boolean, boundary: Double, sweepBarMs: Long,
+                     closed: List<Candle>, atrAbs: Double): ReclaimVerdict {
+        val after = closed.filter { it.startTime > sweepBarMs }
+        if (after.isEmpty()) return ReclaimVerdict(ReclaimState.WAITING)
+        if (after.size > RECLAIM_MAX_BARS) return ReclaimVerdict(ReclaimState.EXPIRED)
+        val back = after.lastOrNull { if (longSide) it.close > boundary else it.close < boundary }
+        if (back != null && abs(back.close - boundary) <= RETURN_MAX_ATR * atrAbs)
+            return ReclaimVerdict(ReclaimState.RECLAIMED, back.startTime)
+        return ReclaimVerdict(ReclaimState.WAITING)
+    }
 
     data class Detection(val signal: Signal? = null, val stage: String, val reason: String)
     data class Rules(val tickSize: Double, val qtyStep: Double, val minQty: Double,
@@ -81,7 +109,9 @@ object B2Logic {
         for (j in i - 20 until i) vSum += c[j].volume
         val vma = vSum / 20.0
         if (body == 0.0 || abs(body) < BODY_ATR * atrAbs || vma <= 0.0 || b1.volume < VOL_MULT * vma)
-            return Detection(stage = "BODY_VOLUME", reason = "тело/объём выноса не прошли")
+            return Detection(stage = "BODY_VOLUME",
+                reason = "тело ${fmt2(if (atrAbs > 0) abs(body) / atrAbs else 0.0)}×ATR " +
+                    "vol ×${fmt2(if (vma > 0) b1.volume / vma else 0.0)}")
         var donHi = Double.NEGATIVE_INFINITY
         var donLo = Double.POSITIVE_INFINITY
         for (j in i - 1 - DON_N until i - 1) {
@@ -96,8 +126,17 @@ object B2Logic {
         val longSide = sweepDown
         val boundary = if (sweepUp) donHi else donLo
         val returned = if (sweepUp) b0.close < donHi else b0.close > donLo
-        if (!returned || abs(b0.close - boundary) > RETURN_MAX_ATR * atrAbs)
-            return Detection(stage = "RECLAIM", reason = "возврат отсутствует или цена уже далеко")
+        val closeEnough = abs(b0.close - boundary) <= RETURN_MAX_ATR * atrAbs
+        // vc420 П1: возврата на первом баре нет — событие рождается в ожидании
+        // реклейма (awaitingReclaim); капсула проверяет окно до RECLAIM_MAX_BARS
+        if (!returned || !closeEnough) {
+            val id = "${t.symbol}|${if (sweepUp) "HI" else "LO"}|${if (longSide) "L" else "S"}|${b1.startTime}"
+            return Detection(Signal(id, t.symbol, longSide, boundary,
+                if (longSide) donHi else donLo, if (sweepUp) b1.high else b1.low,
+                atrAbs, atrAbs / b0.close * 100.0, b1.volume / vma, b1.startTime, 0L,
+                awaitingReclaim = true),
+                "RECLAIM", "окно реклейма открыто (vc420 П1)")
+        }
         val atrPct = atrAbs / b0.close * 100.0
         var below = 0
         var cnt = 0

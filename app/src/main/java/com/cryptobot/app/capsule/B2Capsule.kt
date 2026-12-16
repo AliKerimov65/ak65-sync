@@ -67,6 +67,8 @@ object B2Capsule {
     @Volatile private var nextScanAtMs = 0L
 
     @Volatile var positions: List<Position> = emptyList(); private set
+    // vc420 П1: события выноса, ожидающие возврата в канал (окно 6 баров)
+    @Volatile private var pendingSweeps: List<B2Logic.Signal> = emptyList()
     @Volatile var lastPassInfo: String = "ещё не было прохода"; private set
     @Volatile var lastPassMs: Long = 0L; private set
     @Volatile var lastSignalMs: Long = 0L; private set
@@ -189,6 +191,8 @@ object B2Capsule {
         var scanned = 0
         var accepted = 0
         var born = 0
+        // vc420 П1: сначала дозревшие окна реклейма — они старше свежего скана
+        born += checkPendingReclaims(p, api, btc24hPct, umbrella, maxOpen, now)
         for (oldTicker in universe) {
             if (!B2Logic.discoveryEnabled(positions.size, maxOpen)) break
             if (positions.any { it.symbol == oldTicker.symbol }) continue
@@ -202,6 +206,16 @@ object B2Capsule {
             if (handledEvents.containsKey(signal.eventId)) continue
             accepted++
             lastSignalMs = now
+            // vc420 П1: возврата на первом баре нет — событие ждёт окно реклейма
+            if (signal.awaitingReclaim) {
+                bump("RECL_WAIT")
+                markEvent(signal.eventId, "WAITING")
+                pendingSweeps = pendingSweeps.filter { it.eventId != signal.eventId } + signal
+                log("СОБЫТИЕ", signal.symbol,
+                    "${if (signal.longSide) "ЛОНГ" else "ШОРТ"} · вынос ${fmt(signal.boundary)} " +
+                        "за Donchian-36 · окно реклейма ${B2Logic.RECLAIM_MAX_BARS} баров (vc420 П1)")
+                continue
+            }
             markEvent(signal.eventId, "ACCEPTED")
             if (p.directionFilterEnabled) {
                 val dir = DirectionEngine.direction(api, signal.symbol, now)
@@ -240,6 +254,62 @@ object B2Capsule {
     }
 
     private fun funnelText(): String = funnel.entries.joinToString(" · ") { "${it.key}=${it.value}" }
+
+    /** vc420 П1: дозревание окон реклейма — возврат в канал до 6 закрытых баров. */
+    private suspend fun checkPendingReclaims(p: Prefs, api: BybitApi, btc24hPct: Double,
+                                             umbrella: Int?, maxOpen: Int, now: Long): Int {
+        if (pendingSweeps.isEmpty()) return 0
+        var born = 0
+        val kept = ArrayList<B2Logic.Signal>()
+        for (s0 in pendingSweeps) {
+            if (!B2Logic.discoveryEnabled(positions.size, maxOpen) ||
+                positions.any { it.symbol == s0.symbol } ||
+                (cooldownUntil[s0.symbol] ?: 0L) > now) { kept += s0; continue }
+            val candles = tfSeries.get(api, s0.symbol, TF_MIN, now)
+            if (candles == null) { kept += s0; continue }
+            val v = B2Logic.reclaimState(s0.longSide, s0.boundary, s0.sweepBarMs,
+                candles, s0.atrAbs)
+            when (v.state) {
+                B2Logic.ReclaimState.EXPIRED -> {
+                    bump("RECL_TTL")
+                    markEvent(s0.eventId, "REJECT_RECLAIM_TTL")
+                    log("ПРОПУСК", s0.symbol,
+                        "окно реклейма ${B2Logic.RECLAIM_MAX_BARS} баров истекло — " +
+                            "reclaim отменён (vc420 П1)")
+                }
+                B2Logic.ReclaimState.WAITING -> kept += s0
+                B2Logic.ReclaimState.RECLAIMED -> {
+                    bump("RECL")
+                    val s = s0.copy(awaitingReclaim = false, reclaimBarMs = v.reclaimBarMs)
+                    var proceed = true
+                    if (p.directionFilterEnabled) {
+                        val dir = DirectionEngine.direction(api, s.symbol, now)
+                        val eff = when {
+                            dir == null -> umbrella
+                            umbrella == null -> dir
+                            dir == 0 -> umbrella
+                            dir == umbrella -> dir
+                            else -> 0
+                        }
+                        if (eff != null && (eff == 0 || (eff == 1) != s.longSide)) {
+                            bump("DIRECTION")
+                            markEvent(s.eventId, "REJECT_DIRECTION")
+                            log("ПРОПУСК", s.symbol,
+                                "фейд против согласия (R413+Б2-4): ${DirectionEngine.dirText(dir)}" +
+                                (if (umbrella != null) " · зонтик BTC/ETH: " +
+                                    DirectionEngine.dirText(umbrella) else ""))
+                            proceed = false
+                        }
+                    }
+                    if (proceed) {
+                        if (openPosition(p, api, s, now)) born++ else bump("EXECUTION")
+                    }
+                }
+            }
+        }
+        pendingSweeps = kept
+        return born
+    }
 
     private suspend fun openPosition(p: Prefs, api: BybitApi, s: B2Logic.Signal, now: Long): Boolean {
         if (!CapsuleExposure.tryAcquire("B2", s.symbol, s.longSide)) {
@@ -494,7 +564,19 @@ object B2Capsule {
             arr.put(o)
         }
         p.b2cPositions = JSONObject().put("v", 2).put("positions", arr).toString()
-        p.b2cPending = "[]"
+        // vc420 П1: окна реклейма переживают перезапуск бота
+        val par = JSONArray()
+        for (x in pendingSweeps) {
+            val o = JSONObject()
+            o.put("id", x.eventId); o.put("s", x.symbol); o.put("l", x.longSide)
+            o.put("b", finite(x.boundary)); o.put("opp", finite(x.opposite))
+            o.put("ex", finite(x.sweepExtreme)); o.put("atr", finite(x.atrAbs))
+            o.put("ap", finite(x.atrPct)); o.put("vol", finite(x.volRatio))
+            o.put("sw", x.sweepBarMs); o.put("rb", x.reclaimBarMs)
+            o.put("aw", x.awaitingReclaim)
+            par.put(o)
+        }
+        p.b2cPending = par.toString()
         val events = JSONArray()
         handledEvents.entries.sortedBy { it.key }.takeLast(2000).forEach { (id, state) ->
             events.put(JSONObject().put("id", id).put("state", state))
@@ -532,6 +614,18 @@ object B2Capsule {
                 finite(o.optDouble("vol")), legacy)
         }
         positions = restored
+        // vc420 П1: восстановление окон реклейма
+        val parr = runCatching { JSONArray(p.b2cPending) }.getOrElse { JSONArray() }
+        val sweeps = ArrayList<B2Logic.Signal>()
+        for (i in 0 until parr.length()) {
+            val o = parr.optJSONObject(i) ?: continue
+            sweeps += B2Logic.Signal(o.optString("id"), o.optString("s"),
+                o.optBoolean("l", true), o.optDouble("b"), o.optDouble("opp"),
+                o.optDouble("ex"), o.optDouble("atr"), o.optDouble("ap"),
+                o.optDouble("vol"), o.optLong("sw"), o.optLong("rb"),
+                o.optBoolean("aw", true))
+        }
+        pendingSweeps = sweeps.filter { it.eventId.isNotBlank() && it.symbol.isNotBlank() }
         todayNet = finite(p.b2cTodayNet); closedToday = p.b2cClosedToday; winsToday = p.b2cWinsToday
         restored.forEach { CapsuleExposure.rehydrate("B2", it.symbol, it.longSide) }
         val ev = runCatching { JSONObject(p.b2cEvents).optJSONArray("items") }.getOrNull() ?: JSONArray()

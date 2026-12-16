@@ -45,6 +45,59 @@ class B2LogicTest {
         assertEquals("BODY_VOLUME", B2Logic.detect(ticker(), bars, 0.0, 320 * 300_000L).stage)
     }
 
+    @Test fun `vc420 П1 sweep без возврата рождает ожидание реклейма а не отказ`() {
+        val bars = detectionBars().toMutableList()
+        // бар 319 НЕ вернулся в канал (close за границей Donchian)
+        bars[319] = bars[319].copy(open = 101.9, high = 102.0, low = 100.9, close = 101.9)
+        val d = B2Logic.detect(ticker(), bars, 0.0, 320 * 300_000L)
+        assertEquals("RECLAIM", d.stage)
+        val s = d.signal!!
+        assertTrue(s.awaitingReclaim)
+        assertFalse(s.longSide)
+        assertEquals(0L, s.reclaimBarMs)
+    }
+
+    @Test fun `vc420 П1 окно реклейма ждёт до 6 баров и капает`() {
+        val sweepMs = 300 * 300_000L
+        fun bar(i: Int, close: Double) = Candle((300 + i) * 300_000L, close, close + 0.1, close - 0.1, close, 1.0)
+        // нет баров после выноса — ждём
+        assertEquals(B2Logic.ReclaimState.WAITING,
+            B2Logic.reclaimState(false, 100.5, sweepMs, emptyList(), 1.0).state)
+        // возврат на 3-м баре в пределах 0.5 ATR — вход
+        val back3 = listOf(bar(1, 101.8), bar(2, 101.2), bar(3, 100.2))
+        val v = B2Logic.reclaimState(false, 100.5, sweepMs, back3, 1.0)
+        assertEquals(B2Logic.ReclaimState.RECLAIMED, v.state)
+        assertEquals(bar(3, 100.2).startTime, v.reclaimBarMs)
+        // возврат слишком далёкий (anti-chase 0.5 ATR) — ждём
+        val farBack = listOf(bar(1, 101.8), bar(2, 99.9))
+        assertEquals(B2Logic.ReclaimState.WAITING,
+            B2Logic.reclaimState(false, 100.5, sweepMs, farBack, 1.0).state)
+        // 7 баров без возврата — окно истекло
+        val late = (1..7).map { bar(it, 101.8) }
+        assertEquals(B2Logic.ReclaimState.EXPIRED,
+            B2Logic.reclaimState(false, 100.5, sweepMs, late, 1.0).state)
+        // возврат ровно на 6-м баре — ещё жив
+        val edge6 = (1..5).map { bar(it, 101.8) } + bar(6, 100.2)
+        assertEquals(B2Logic.ReclaimState.RECLAIMED,
+            B2Logic.reclaimState(false, 100.5, sweepMs, edge6, 1.0).state)
+    }
+
+    @Test fun `vc420 П2 глубокий свип до 3 ATR проходит коридор риска`() {
+        // riskAbs ≈ 2.9×ATR: старый потолок 2 ATR отсекал, новый 3 ATR — нет
+        val deep = signal(opposite = 106.5).copy(sweepExtreme = 97.6)
+        val d = B2Logic.prepareEntry(deep, 100.2, 0.01, 50.0, rules)
+        assertTrue(d.reason, d.plan != null)
+    }
+
+    @Test fun `vc420 П3 порог net RR 1_6 вместо 2_0`() {
+        // netRr ≈ 1.7 — проходит; ≈1.5 — отказ
+        val pass = B2Logic.prepareEntry(signal(opposite = 103.2), 100.2, 0.01, 50.0, rules)
+        assertTrue(pass.reason, pass.plan != null)
+        val fail = B2Logic.prepareEntry(signal(opposite = 102.8), 100.2, 0.01, 50.0, rules)
+        assertNull(fail.plan)
+        assertTrue(fail.reason, fail.reason.contains("net-RR"))
+    }
+
     @Test fun `entry берется из текущего taker fill а не b0 close`() {
         val d = B2Logic.prepareEntry(signal(), 100.2, 0.01, 50.0, rules)
         assertTrue(d.reason, d.plan != null)
