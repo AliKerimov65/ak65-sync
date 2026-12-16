@@ -501,7 +501,7 @@ private fun B1CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             }
             Switch(enabled, {
                 enabled = it; prefs.b1CapsuleEnabled = it
-                if (it) cap.ensureLoop()
+                if (it) cap.ensureLoop(context)
             })
         }
         Spacer(Modifier.height(4.dp))
