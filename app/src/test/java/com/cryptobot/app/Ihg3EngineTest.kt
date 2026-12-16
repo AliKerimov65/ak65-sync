@@ -137,7 +137,9 @@ class Ihg3EngineTest {
         assertTrue(after.fundingL < 0)
         assertEquals(after.fundingL, after.fundingPnl, 1e-12)
         assertTrue(after.tpVersionL > before.tpVersionL)
-        assertTrue(after.takeProfitL > before.takeProfitL)
+        // vc416 (IHG-4): σ-геометрия — цена TP зафиксирована дистанцией b×ATR и НЕ двигается
+        // от funding; funding атомарно входит в нетто-оценку корзины
+        assertEquals(before.takeProfitL, after.takeProfitL, 1e-9)
         assertTrue(after.takeProfitNetL > 0)
     }
 
