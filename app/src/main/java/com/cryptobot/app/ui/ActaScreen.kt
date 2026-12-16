@@ -39,6 +39,7 @@ import com.cryptobot.app.data.ActaConfig
 import com.cryptobot.app.data.ActaCycleRec
 import com.cryptobot.app.data.ActaState
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.data.Side
 import com.cryptobot.app.engine.ActaBotManager
 import com.cryptobot.app.engine.BotsPerfSummary
@@ -74,7 +75,7 @@ private fun pfA(v: Double): String = when {
 @Composable
 fun ActaScreen() {
     val context = LocalContext.current
-    val prefs = remember { Prefs(context) }
+    val prefs = remember { PrefsAndroid.from(context) }
     val manager = remember { ActaBotManager.get(context) }
     val bots by manager.bots.collectAsState()
     var creating by remember { mutableStateOf(false) }

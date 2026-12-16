@@ -1,0 +1,47 @@
+name: headless-release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'engine-core/**'
+      - 'deploy/**'
+      - '.github/workflows/headless-release.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: ak65-headless
+  cancel-in-progress: false
+
+jobs:
+  jar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build headless shadow jar
+        run: ./gradlew :engine-core:shadowJar --no-daemon
+
+      - name: Verify jar
+        run: |
+          ls -la engine-core/build/libs/
+          unzip -p engine-core/build/libs/cryptobot-headless.jar META-INF/MANIFEST.MF | head -5
+
+      - name: Publish headless-latest release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view headless-latest --repo "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create headless-latest --repo "${{ github.repository }}" \
+              --title "Headless Engine (latest)" \
+              --notes "cryptobot-headless.jar — серверный движок контуров Б2/Б3/Б4 (SIM). Сборка CI."
+          gh release upload headless-latest engine-core/build/libs/cryptobot-headless.jar \
+            --repo "${{ github.repository }}" --clobber
+          echo "HEADLESS_RELEASE_OK"

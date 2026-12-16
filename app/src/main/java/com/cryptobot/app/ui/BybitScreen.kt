@@ -33,6 +33,7 @@ import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.BybitPortfolio
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.engine.ActaBotManager
 import com.cryptobot.app.engine.Ihg3Manager
 import com.cryptobot.app.engine.ihg3ManagedMark
@@ -64,7 +65,7 @@ private val bpTimeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 @Composable
 fun BybitScreen() {
     val context = LocalContext.current
-    val prefs = remember { Prefs(context) }
+    val prefs = remember { PrefsAndroid.from(context) }
     val hasKeys = remember { prefs.apiKey.isNotBlank() }
     // R96: фоновое независимое наблюдение «Оценки монеты» (идемпотентно)
     remember { ScoutWatcher.ensureLoop(context); true }

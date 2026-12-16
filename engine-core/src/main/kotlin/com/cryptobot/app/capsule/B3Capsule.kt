@@ -1,6 +1,6 @@
 package com.cryptobot.app.capsule
 
-import android.content.Context
+import com.cryptobot.app.Platform
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.data.Candle
@@ -178,12 +178,12 @@ object B3Capsule {
         }
     }
 
-    fun isEnabled(context: Context): Boolean = Prefs(context).b3cEnabled
+    fun isEnabled(): Boolean = Platform.prefs().b3cEnabled
 
-    fun ensureLoop(context: Context) {
+    fun ensureLoop() {
         if (started) return
         started = true
-        prefs = Prefs(context.applicationContext)
+        prefs = Platform.prefs()
         restore()
         nextScanAtMs = System.currentTimeMillis() + 20_000L
         scope.launch(com.cryptobot.app.data.TrafficMeter.asElement(

@@ -22,6 +22,7 @@ import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.BybitPortfolio
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.engine.*
 import com.cryptobot.app.service.TradingService
 import kotlinx.coroutines.delay
@@ -150,7 +151,7 @@ private fun Ihg3CommandHeader(states: List<Ihg3State>) {
 @Composable
 private fun Ihg3WalletMirrorCard() {
     val context = LocalContext.current
-    val prefs = remember { Prefs(context) }
+    val prefs = remember { PrefsAndroid.from(context) }
     val api = remember(prefs.apiKey, prefs.apiSecret, prefs.environment) {
         BybitApi(prefs.apiKey, prefs.apiSecret, prefs.environment)
     }

@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -51,7 +52,7 @@ class UpdateController(private val context: Context) {
     var errorMsg by mutableStateOf(""); private set
     var lastCheckText by mutableStateOf<String?>(null); private set
 
-    private val prefs = Prefs(context)
+    private val prefs = PrefsAndroid.from(context)
 
     fun autoCheckEnabled(): Boolean = prefs.updateAutoCheck
 

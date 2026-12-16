@@ -35,6 +35,13 @@ class CryptoBotApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // R421 «ENGINE-CORE»: регистрация платформы для JVM-ядра (капсулы/зеркала)
+        Platform.prefsFactory = { com.cryptobot.app.data.PrefsAndroid.from(applicationContext) }
+        Platform.ihgPeek = {
+            com.cryptobot.app.engine.Ihg3Manager.peek()?.simPortfolio?.value?.let { sp ->
+                Platform.IhgPeekSnap(sp.equity, sp.available, sp.marginUsed, sp.positions, sp.tsMs)
+            }
+        }
         installCrashHandler()   // R31: до любой работы — ловим всё
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
@@ -48,10 +55,10 @@ class CryptoBotApp : Application() {
         // R96: фоновое независимое наблюдение «Оценки монеты» (идемпотентно;
         // внутри — проверки тумблера/ключей/периода на каждом тике)
         com.cryptobot.app.scout.ScoutWatcher.ensureLoop(this)
-        val prefs = Prefs(this)
+        val prefs = Platform.prefs()
         // R384 «УЧЁТ ТРАФИКА»: по-контурный счётчик сети — накопители с диска
         // + петля персиста (раз в 30 с при изменениях)
-        com.cryptobot.app.data.TrafficMeter.init(this)
+        com.cryptobot.app.data.TrafficMeter.init()
         // R162: криминалистика перезапуска — ДО любых восстановлений, пока свежи
         // артефакты предыдущего процесса (пульс, краш-файл)
         runCatching { forensicsOnStart(prefs) }
@@ -81,18 +88,18 @@ class CryptoBotApp : Application() {
         // R385 «Б2-КАПСУЛА»: автономный контур Блока 2 «Скальпер» — свой
         // датчик (5м ИГНИЦИЯ)/мозг/исполнитель/журнал/рубильник; наследник
         // B2SignalProvider (R210), общий сканер и движок ордеров не участвуют
-        com.cryptobot.app.capsule.B2Capsule.ensureLoop(this)
+        com.cryptobot.app.capsule.B2Capsule.ensureLoop()
         // R382 «Б1-КАПСУЛА»: автономный контур Блока 1 — свой датчик/мозг/
         // журнал/рубильник, никаких связей с общим сканером и движком ордеров
         com.cryptobot.app.capsule.B1Capsule.ensureLoop(this)
         // R386 «Б3-КАПСУЛА»: автономный контур Блока 3 «Разворотный скальпер»
         // (R1/R2/R3, ReversalCore) — свой датчик/мозг/исполнитель/журнал/
         // рубильник; R280: авто-вход REAL заблокирован, SIM копит замер
-        com.cryptobot.app.capsule.B3Capsule.ensureLoop(this)
+        com.cryptobot.app.capsule.B3Capsule.ensureLoop()
         // R387 «Б4-КАПСУЛА»: автономный контур Блока 4 «Лимитник» (замер
         // R283) — свой тиковый дозор свипов/мозг/исполнитель/журнал/рубильник;
         // ScannerLoop снят с дежурства, WS-шланг вселенной упразднён
-        com.cryptobot.app.capsule.B4Capsule.ensureLoop(this)
+        com.cryptobot.app.capsule.B4Capsule.ensureLoop()
     }
 
     /**

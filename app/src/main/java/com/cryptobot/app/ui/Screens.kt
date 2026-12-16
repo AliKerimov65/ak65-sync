@@ -47,6 +47,7 @@ import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.ErrorClassifier
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.engine.ActaBotManager
 import com.cryptobot.app.engine.BotsPerfSummary
 import com.cryptobot.app.engine.Ihg3Manager
@@ -112,7 +113,7 @@ fun AccordionCardBlock(title: String, expandedInit: Boolean = false,
                        persistKey: String? = null,
                        content: @Composable () -> Unit) {
     val context = LocalContext.current
-    val accPrefs = remember(persistKey) { if (persistKey != null) Prefs(context) else null }
+    val accPrefs = remember(persistKey) { if (persistKey != null) PrefsAndroid.from(context) else null }
     var expanded by remember(persistKey) {
         mutableStateOf(accPrefs?.accordionExpanded(persistKey!!, expandedInit) ?: expandedInit)
     }
@@ -152,7 +153,7 @@ fun AccordionCardBlock(title: String, expandedInit: Boolean = false,
 @Composable
 fun DashboardScreen() {
     val context = LocalContext.current
-    val prefs = remember { Prefs(context) }
+    val prefs = remember { PrefsAndroid.from(context) }
 
     val gridManager = remember { Ihg3Manager.get(context) }
     val actaManager = remember { ActaBotManager.get(context) }
@@ -417,7 +418,7 @@ private fun InfoRow(label: String, value: String, valueColor: Color = MaterialTh
 @Composable
 fun SettingsScreen() {
     val context = LocalContext.current
-    val prefs = remember { Prefs(context) }
+    val prefs = remember { PrefsAndroid.from(context) }
 
     var apiKey by remember { mutableStateOf(prefs.apiKey) }
     // P0-7: сохранённый секрет НЕ подгружаем в state (не светим его даже в памяти UI):
@@ -763,7 +764,7 @@ private fun JournalsSection() {
     val actaEvents by acta.events.collectAsState()
     // R164 (Э4): контурный журнал АЦТА — хронология, след сделок, денежный след
     val contourEvents by com.cryptobot.app.engine.ActaContourJournal.events.collectAsState()
-    val contourPrefs = remember { com.cryptobot.app.data.Prefs(context) }
+    val contourPrefs = remember { com.cryptobot.app.data.PrefsAndroid.from(context) }
     // R165: контурный журнал AlgoTrading (проходы, сигналы, авто-решения, ордера)
     val algoContourEvents by com.cryptobot.app.engine.AlgoContourJournal.events.collectAsState()
     val scanEvents by scanner.events.collectAsState()
@@ -907,7 +908,7 @@ private fun BatteryForensicsBlock() {
     val context = LocalContext.current
     val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
     val battFree = remember { pm.isIgnoringBatteryOptimizations(context.packageName) }
-    val verdict = remember { Prefs(context).lastRestartVerdict }
+    val verdict = remember { PrefsAndroid.from(context).lastRestartVerdict }
     if (verdict.isNotBlank()) {
         Text("Последний старт: " + verdict, color = Orange, style = st)
         Spacer(Modifier.height(6.dp))

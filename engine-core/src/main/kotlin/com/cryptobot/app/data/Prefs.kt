@@ -1,57 +1,20 @@
 package com.cryptobot.app.data
 
-import android.content.Context
-import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import com.cryptobot.app.bybit.BybitEnv
 
 /**
  * Хранилище настроек и API-ключей.
- * Ключи Bybit шифруются через Android Keystore (EncryptedSharedPreferences).
- * Секрет никогда не покидает устройство.
+ * Ключи Bybit шифруются через Android Keystore (EncryptedSharedPreferences) —
+ * сборка бэкендов живёт в PrefsAndroid (app-модуль); на сервере — JsonKvStore.
+ * Секрет никогда не покидает устройство/сервер.
+ *
+ * R421 «ENGINE-CORE»: класс перенесён в JVM-модуль, тело не изменено —
+ * поля secure/plain теперь типа KvStore (API идентичен SharedPreferences).
  */
-class Prefs(context: Context) {
-
-    private val masterKey by lazy {
-        MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-    }
-
-    private val secure: SharedPreferences = runCatching {
-        EncryptedSharedPreferences.create(
-            context,
-            "secure_prefs",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    }.getOrElse {
-        // Keystore/шифрование повреждено (напр. после переноса на другое устройство):
-        // удаляем битое хранилище и пробуем создать заново; при повторном сбое —
-        // обычные SharedPreferences, чтобы привязка ключей не пропадала.
-        context.deleteSharedPreferences("secure_prefs")
-        runCatching {
-            EncryptedSharedPreferences.create(
-                context,
-                "secure_prefs",
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        }.getOrElse {
-            // Keystore недоступен даже после пересоздания — ключи лягут в
-            // НЕзашифрованный файл. Фиксируем факт: LIVE-торговля при этом
-            // запрещена (гейт в UI и движке читают insecureStorage).
-            context.getSharedPreferences("engine_prefs", Context.MODE_PRIVATE)
-                .edit().putBoolean("insecure_storage", true).apply()
-            context.getSharedPreferences("secure_prefs_fallback", Context.MODE_PRIVATE)
-        }
-    }
-
-    private val plain: SharedPreferences =
-        context.getSharedPreferences("engine_prefs", Context.MODE_PRIVATE)
+class Prefs(
+    private val secure: KvStore,
+    private val plain: KvStore,
+) {
 
     /**
      * true — Android Keystore сломан и API-ключи хранятся БЕЗ шифрования

@@ -5,6 +5,7 @@ import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.data.Ticker
 import com.cryptobot.app.engine.DirectionEngine
 import kotlinx.coroutines.CoroutineScope
@@ -121,13 +122,13 @@ object B1Capsule {
 
     // ================= РУБИЛЬНИК / ЗАПУСК =================
 
-    fun isEnabled(context: Context): Boolean = Prefs(context).b1CapsuleEnabled
+    fun isEnabled(context: Context): Boolean = PrefsAndroid.from(context).b1CapsuleEnabled
 
     /** Единая точка запуска (CryptoBotApp). Идемпотентно. */
     fun ensureLoop(context: Context) {
         if (started) return
         started = true
-        prefs = Prefs(context.applicationContext)
+        prefs = PrefsAndroid.from(context.applicationContext)
         restore()
         // R384: вся сетевая работа петли капсулы — трафик контура «Б1 · Капсула»
         scope.launch(com.cryptobot.app.data.TrafficMeter.asElement(

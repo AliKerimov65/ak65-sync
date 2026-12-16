@@ -50,6 +50,7 @@ import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.engine.ScannerAuditor
 import com.cryptobot.app.engine.ScannerOrderEngine
 import com.cryptobot.app.engine.ScannerPerfStats
@@ -99,7 +100,7 @@ private fun pfText(pf: Double?): String = when {
 @Composable
 fun AlgoTradingScreen() {
     val context = LocalContext.current
-    val prefs = remember { Prefs(context) }
+    val prefs = remember { PrefsAndroid.from(context) }
     val engine = remember { ScannerOrderEngine.get(context) }
     val orders by engine.orders.collectAsState()
 
@@ -144,7 +145,7 @@ fun AlgoTradingScreen() {
             // R290 «ВИТРИНА»: кошелёк аккаунта — единое зеркало (read-only;
             // первичный источник — зеркало IHG 60с, запасной — прямой опрос)
             val walletSnap by com.cryptobot.app.engine.WalletMirror.snap.collectAsState()
-            LaunchedEffect(Unit) { com.cryptobot.app.engine.WalletMirror.attach(context) }
+            LaunchedEffect(Unit) { com.cryptobot.app.engine.WalletMirror.attach() }
             val nowW = System.currentTimeMillis()
             walletSnap?.let { w ->
                 val wFresh = w.isFresh(nowW)
@@ -431,7 +432,7 @@ fun AlgoTradingScreen() {
 @Composable
 private fun BlockSection(block: String) {
     val context = LocalContext.current
-    val prefs = remember { Prefs(context) }
+    val prefs = remember { PrefsAndroid.from(context) }
     when (block) {
         "B1" -> B1CapsuleSection(prefs)
         "B2" -> B2CapsuleSection(prefs)

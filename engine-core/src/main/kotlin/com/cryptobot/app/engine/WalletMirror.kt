@@ -1,6 +1,5 @@
 package com.cryptobot.app.engine
 
-import android.content.Context
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.data.Prefs
 import kotlinx.coroutines.CoroutineScope
@@ -63,10 +62,9 @@ object WalletMirror {
     @Volatile private var lastSelfPollMs = 0L
 
     @Synchronized
-    fun attach(context: Context) {
+    fun attach() {
         if (job?.isActive == true) return
-        val appCtx = context.applicationContext
-        val prefs = Prefs(appCtx)
+        val prefs = com.cryptobot.app.Platform.prefs()
         // стартовый снимок — последний известный замер из персиста (подписан)
         if (_snap.value == null && prefs.ihgWalletEquityUsdt > 0) {
             _snap.value = Snap(prefs.ihgWalletEquityUsdt, 0.0, 0.0, 0,
@@ -79,7 +77,7 @@ object WalletMirror {
             while (isActive) {
                 val now = System.currentTimeMillis()
                 val primary = runCatching {
-                    Ihg3Manager.peek()?.simPortfolio?.value?.let { sp ->
+                    com.cryptobot.app.Platform.ihgPeek()?.let { sp ->
                         if (sp.tsMs > 0) Snap(sp.equity, sp.available, sp.marginUsed,
                             sp.positions, sp.tsMs, "зеркало IHG-3") else null
                     }

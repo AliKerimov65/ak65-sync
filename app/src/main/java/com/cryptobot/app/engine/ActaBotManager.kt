@@ -7,6 +7,7 @@ import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.ActaConfig
 import com.cryptobot.app.data.ActaState
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.data.Ticker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +31,7 @@ import kotlinx.coroutines.sync.withLock
  */
 class ActaBotManager private constructor(private val context: Context) {
 
-    private val prefs = Prefs(context)
+    private val prefs = PrefsAndroid.from(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     init {

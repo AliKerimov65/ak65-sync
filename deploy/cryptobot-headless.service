@@ -1,0 +1,20 @@
+[Unit]
+Description=CryptoBot Headless Engine (SIM-only, Bybit V5)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bot
+Group=bot
+WorkingDirectory=/opt/cryptobot
+ExecStart=/usr/bin/java -Xmx512m -jar /opt/cryptobot/cryptobot-headless.jar /opt/cryptobot
+Restart=always
+RestartSec=10
+# журналы: journalctl -u cryptobot-headless -f; файл: /opt/cryptobot/log/headless.log
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/opt/cryptobot
+
+[Install]
+WantedBy=multi-user.target

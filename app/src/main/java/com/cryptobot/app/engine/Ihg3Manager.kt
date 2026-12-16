@@ -2,6 +2,7 @@ package com.cryptobot.app.engine
 
 import android.content.Context
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,7 +26,7 @@ data class Ihg3Portfolio(
 /** Тонкий оркестратор: конфиги, подписки и журнал. Торгового цикла здесь нет. */
 class Ihg3Manager private constructor(context: Context) {
     private val app = context.applicationContext
-    private val prefs = Prefs(app)
+    private val prefs = PrefsAndroid.from(app)
     private val persister = Ihg3Persister(app)
     private val scanner = Ihg3Scanner.get(app)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

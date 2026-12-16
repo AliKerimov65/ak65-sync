@@ -3,6 +3,7 @@ package com.cryptobot.app.engine
 import android.content.Context
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.data.ScannerOrderMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,7 +93,7 @@ object AdvisorPowers {
 
     /** Идемпотентно. Вызывается из PositionAdvisor.attach — единая точка. */
     fun attach(context: Context) {
-        if (prefs == null) prefs = Prefs(context.applicationContext)
+        if (prefs == null) prefs = PrefsAndroid.from(context.applicationContext)
     }
 
     /** Флаг полномочий движка (OFF по умолчанию — тень). */

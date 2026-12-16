@@ -4,6 +4,7 @@ import android.content.Context
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,7 +59,7 @@ object ScoutWatcher {
         // R384: проходы скаута — трафик контура «Скаут»
         scope.launch(com.cryptobot.app.data.TrafficMeter.asElement(
             com.cryptobot.app.data.TrafficMeter.SCOUT)) {
-            val prefs = Prefs(app)
+            val prefs = PrefsAndroid.from(app)
             restore(prefs)
             var lastRun = 0L
             while (true) {
@@ -91,14 +92,14 @@ object ScoutWatcher {
     /** Скрыть алерт (пользователь разобрался) — с персистентностью. */
     fun dismissAlert(context: Context, id: String) {
         alerts.value = alerts.value.filter { it.id != id }
-        Prefs(context.applicationContext).scoutWatchAlertsJson =
+        PrefsAndroid.from(context.applicationContext).scoutWatchAlertsJson =
             ScoutAlerts.alertsToJson(alerts.value)
     }
 
     /** Очистить все алерты. */
     fun clearAlerts(context: Context) {
         alerts.value = emptyList()
-        Prefs(context.applicationContext).scoutWatchAlertsJson = ""
+        PrefsAndroid.from(context.applicationContext).scoutWatchAlertsJson = ""
     }
 
     /**
@@ -113,7 +114,7 @@ object ScoutWatcher {
         isRunning.value = true
         lastError.value = null
         val app = context.applicationContext
-        val prefs = Prefs(app)
+        val prefs = PrefsAndroid.from(app)
         try {
             if (prefs.apiKey.isBlank()) {
                 lastError.value = "API-ключи не заданы — наблюдение невозможно"

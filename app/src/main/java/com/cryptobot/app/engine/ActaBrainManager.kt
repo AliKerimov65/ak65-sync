@@ -7,6 +7,7 @@ import com.cryptobot.app.data.ActaRevival
 import com.cryptobot.app.data.ActaTradePlan
 import com.cryptobot.app.data.ActaState
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.data.Side
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,7 +97,7 @@ class ActaBrainManager private constructor(private val context: Context) {
         val statsResetAtMs: Long = 0L,
     )
 
-    private val prefs = Prefs(context)
+    private val prefs = PrefsAndroid.from(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui

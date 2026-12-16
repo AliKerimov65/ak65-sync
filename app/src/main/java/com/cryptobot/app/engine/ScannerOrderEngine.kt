@@ -7,6 +7,7 @@ import com.cryptobot.app.bybit.ErrorClassifier
 import com.cryptobot.app.bybit.FeeLedger
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.data.PositionInfo
 import com.cryptobot.app.data.ScannerOrder
 import com.cryptobot.app.data.ScannerOrderMode
@@ -86,7 +87,7 @@ class ScannerOrderEngine private constructor(context: Context) {
         }
     }
 
-    private val prefs = Prefs(context.applicationContext)
+    private val prefs = PrefsAndroid.from(context.applicationContext)
     // R165 (А2): контурный журнал AlgoTrading — инициализация до любых событий
     private val contourJournalInit: Unit = AlgoContourJournal.attach(prefs)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default +

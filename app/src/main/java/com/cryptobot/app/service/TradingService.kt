@@ -20,6 +20,7 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.cryptobot.app.MainActivity
 import com.cryptobot.app.data.Prefs
+import com.cryptobot.app.data.PrefsAndroid
 import java.util.concurrent.TimeUnit
 
 /**
@@ -59,7 +60,7 @@ class TradingService : Service() {
                 runCatching { com.cryptobot.app.engine.ActaBotManager.get(this).resumeIfNeeded() }
                 // R271 (Б4): контур дирижёра — автостарт с сервисом при включённой
                 // настройке (по умолчанию ON; одновременно не более двух монет)
-                if (com.cryptobot.app.data.Prefs(this).brainAutostart)
+                if (com.cryptobot.app.data.PrefsAndroid.from(this).brainAutostart)
                     com.cryptobot.app.engine.ActaBrainManager.get(this)
                 // R34: ордера сканера — часовой сторож дедлайнов живёт в сервисе,
                 // 15-минутный WatchdogWorker теперь добивает и просроченные тайм-стопы
@@ -143,7 +144,7 @@ class TradingService : Service() {
 /** Сторож: каждые 15 минут проверяет, что движок жив, и поднимает сервис при необходимости. */
 class WatchdogWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
-        val prefs = Prefs(applicationContext)
+        val prefs = PrefsAndroid.from(applicationContext)
         if (TradingService.shouldRestore(prefs) && !TradingService.isAlive) {
             TradingService.start(applicationContext)
         }
@@ -171,7 +172,7 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED ||
             intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
         ) {
-            val prefs = Prefs(context)
+            val prefs = PrefsAndroid.from(context)
             if (TradingService.shouldRestore(prefs)) {
                 TradingService.start(context)
             }

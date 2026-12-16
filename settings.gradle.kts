@@ -22,3 +22,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "CryptoBotApp"
 include(":app")
+include(":engine-core")

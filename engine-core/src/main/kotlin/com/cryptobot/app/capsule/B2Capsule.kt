@@ -1,6 +1,6 @@
 package com.cryptobot.app.capsule
 
-import android.content.Context
+import com.cryptobot.app.Platform
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.data.Candle
@@ -98,12 +98,12 @@ object B2Capsule {
             "авто · кошелёк Bybit" else "авто · кошелёк недоступен → ручной"
     } else "ручной"
 
-    fun isEnabled(context: Context): Boolean = Prefs(context).b2cEnabled
+    fun isEnabled(): Boolean = Platform.prefs().b2cEnabled
 
-    fun ensureLoop(context: Context) {
+    fun ensureLoop() {
         if (started) return
         started = true
-        prefs = Prefs(context.applicationContext)
+        prefs = Platform.prefs()
         restore()
         nextScanAtMs = System.currentTimeMillis() + 5_000L
         scope.launch(TrafficMeter.asElement(TrafficMeter.B2P)) {

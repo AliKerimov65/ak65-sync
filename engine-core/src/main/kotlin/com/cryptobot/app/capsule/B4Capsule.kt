@@ -1,6 +1,6 @@
 package com.cryptobot.app.capsule
 
-import android.content.Context
+import com.cryptobot.app.Platform
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.LivePriceFeed
@@ -262,13 +262,13 @@ object B4Capsule {
 
     // ================= РУБИЛЬНИК / ЗАПУСК =================
 
-    fun isEnabled(context: Context): Boolean = Prefs(context).b4cEnabled
+    fun isEnabled(): Boolean = Platform.prefs().b4cEnabled
 
     /** Единая точка запуска (CryptoBotApp). Идемпотентно. */
-    fun ensureLoop(context: Context) {
+    fun ensureLoop() {
         if (started) return
         started = true
-        prefs = Prefs(context.applicationContext)
+        prefs = Platform.prefs()
         restore()
         nextUniverseAtMs = System.currentTimeMillis() + 15_000L
         // R387: вся сетевая работа капсулы — трафик контура «Б4 · Капсула»
