@@ -25,9 +25,11 @@ jobs:
           java-version: '17'
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
 
       - name: Build headless shadow jar
-        run: ./gradlew :engine-core:shadowJar --no-daemon
+        run: gradle :engine-core:shadowJar --no-daemon
 
       - name: Verify jar
         run: |
