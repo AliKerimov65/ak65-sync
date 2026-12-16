@@ -1346,6 +1346,16 @@ class Prefs(context: Context) {
         get() = plain.getString("b4c_knife_json", "{}") ?: "{}"
         set(v) = plain.edit().putString("b4c_knife_json", v).apply()
 
+    /** vc418 F2 «АНТИДОГОН»: JSON "SYMBOL" → кулдаун до ms после минуса стадии 0. */
+    var b4cCooldownJson: String
+        get() = plain.getString("b4c_cooldown_json", "{}") ?: "{}"
+        set(v) = plain.edit().putString("b4c_cooldown_json", v).apply()
+
+    /** vc418 F2 «АНТИДОГОН»: JSON "SYMBOL" → дневной нетто (сброс в rollDay). */
+    var b4cDayNetJson: String
+        get() = plain.getString("b4c_daynet_json", "{}") ?: "{}"
+        set(v) = plain.edit().putString("b4c_daynet_json", v).apply()
+
     // ---- R413 «ДИВИЗОР НАПРАВЛЕНИЯ»: надстройка над гейтами входа Б1–Б4 ----
 
     /** Рубильник надстройки направления (дефолт ВКЛ): вход капсулы только в

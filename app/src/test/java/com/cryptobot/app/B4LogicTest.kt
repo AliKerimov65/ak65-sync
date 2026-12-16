@@ -94,4 +94,39 @@ class B4LogicTest {
         assertFalse(B4Logic.reclaimInvalid(true, 100.0, bars.take(1)))
         assertTrue(B4Logic.reclaimInvalid(false, 98.0, bars))
     }
+
+    @Test fun `vc418 F1 защита прибыли поднимает стоп в БЕ при MFE от 0_5R`() {
+        // лонг: MFE 0.6R → стоп поднят до БЕ+издержки
+        val raised = B4Logic.beProtectedStop(true, 100.0, 98.0, 0.6, 0.075)
+        assertEquals(100.075, raised, 1e-9)
+        // MFE ниже порога — без изменений
+        assertEquals(98.0, B4Logic.beProtectedStop(true, 100.0, 98.0, 0.4, 0.075), 1e-9)
+        // стоп уже выше БЕ — не понижаем
+        assertEquals(100.5, B4Logic.beProtectedStop(true, 100.0, 100.5, 0.9, 0.075), 1e-9)
+        // шорт-зеркало: стоп опускается до БЕ, выше не поднимаем
+        assertEquals(99.925, B4Logic.beProtectedStop(false, 100.0, 102.0, 0.6, 0.075), 1e-9)
+        assertEquals(99.5, B4Logic.beProtectedStop(false, 100.0, 99.5, 0.9, 0.075), 1e-9)
+    }
+
+    @Test fun `vc418 F3 зонтик эффективная сторона по таблице матрицы`() {
+        // совпадение монеты и зонтика — торгуем
+        assertEquals(1, B4Logic.umbrellaEffective(1, 1))
+        assertEquals(-1, B4Logic.umbrellaEffective(-1, -1))
+        // монета без голоса — сторона зонтика
+        assertEquals(-1, B4Logic.umbrellaEffective(0, -1))
+        assertEquals(-1, B4Logic.umbrellaEffective(null, -1))
+        // зонтик в разнобое — сторона монеты (fail-open)
+        assertEquals(1, B4Logic.umbrellaEffective(1, null))
+        // конфликт монеты с чётким зонтиком — стоять
+        assertEquals(0, B4Logic.umbrellaEffective(1, -1))
+        // оба без голоса — fail-open (нет запрета)
+        assertEquals(null, B4Logic.umbrellaEffective(null, null))
+    }
+
+    @Test fun `vc418 F2 дневной лимит минус 1R на символ`() {
+        assertFalse(B4Logic.dayLimitExceeded(-4.9, 5.0))
+        assertTrue(B4Logic.dayLimitExceeded(-5.0, 5.0))
+        assertTrue(B4Logic.dayLimitExceeded(-7.3, 5.0))
+        assertFalse(B4Logic.dayLimitExceeded(3.0, 5.0))
+    }
 }

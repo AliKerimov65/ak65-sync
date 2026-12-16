@@ -105,6 +105,8 @@ object B4Capsule {
     const val DISASTER_R_MULT = 1.48        // тик за 1.48R (стадия 0) → маркет-выход
     const val KNIFE_MAX_FAILS = 2           // провалов модели подряд → карантин
     const val KNIFE_QUARANTINE_MS = 4L * 3_600_000L
+    // vc418 F2 «АНТИДОГОН»: кулдаун символа после минуса стадии 0
+    const val COOLDOWN_AFTER_LOSS_MS = 2L * 3_600_000L
     const val STAGNATION_0_MS = 90L * 60_000L // стадия 0: нет нового MFE, не календарный выход
     const val JOURNAL_CAP = 400
     const val DEPOSIT_DEF = 1000.0
@@ -187,6 +189,9 @@ object B4Capsule {
         val nextFundingMs: Long = 0L,
         // vc412: маркер shadow-учёта противоречия согласия ТФ (без закрытия)
         val tfInvalid: Boolean = false,
+        // vc418 F4: маркер shadow-инвалидации (реклейм не состоялся — счёт анти-ножа,
+        // позиция живёт по стоп-модели, без принудительного выхода)
+        val invShadow: Boolean = false,
     )
 
     // ---- состояние ----
@@ -359,6 +364,7 @@ object B4Capsule {
             r413Rejects = 0
             restFails = 0
             p.b4cCellStats = "{}"
+            p.b4cDayNetJson = "{}"   // vc418 F2: дневной лимит −1R на символ живёт сутки
             persist(p)
         }
     }
@@ -613,6 +619,9 @@ object B4Capsule {
         // Тик-путь неблокирующий: читаем кэш; промах → fail-open + фоновая
         // догрузка (следующие события символа уже идут через гейт)
         if (p.directionFilterEnabled) {
+            // vc418 F3 «ЗОНТИК BTC/ETH»: зеркало матрицы политик Б3-5 — эффективная
+            // сторона от монеты + зонтика (реестр 16.12: лонги SUI/WLD/MSTR купили
+            // общерыночный пролив BTC −3.3% / ETH −5.6%; зонтик шортовал весь день)
             val dir = DirectionEngine.cachedDir(sw.symbol, now)
             if (dir == null) {
                 val sym = sw.symbol
@@ -623,13 +632,30 @@ object B4Capsule {
                             System.currentTimeMillis())
                     }
                 }
-            } else if (!DirectionEngine.allow(dir, isLong)) {
+            }
+            val ub = DirectionEngine.cachedDir("BTCUSDT", now)
+            val ue = DirectionEngine.cachedDir("ETHUSDT", now)
+            if (ub == null || ue == null) {
+                scope.launch {
+                    runCatching {
+                        DirectionEngine.refresh(BybitApi("", "", BybitEnv.MAINNET),
+                            "BTCUSDT", System.currentTimeMillis())
+                        DirectionEngine.refresh(BybitApi("", "", BybitEnv.MAINNET),
+                            "ETHUSDT", System.currentTimeMillis())
+                    }
+                }
+            }
+            val umbrella = if (ub != null && ub == ue) ub else null
+            val eff = B4Logic.umbrellaEffective(dir, umbrella)
+            if (eff != null && (eff == 0 || (eff == 1) != isLong)) {
                 // vc412: shadow-учёт отклонённых надстройкой сетапов
                 r413Rejects++
                 log("ПРОПУСК", sw.symbol,
                     "${sw.group}|${if (isLong) "L" else "S"} запрещён " +
-                        "надстройкой направления (R413): " +
-                        DirectionEngine.dirText(dir))
+                        "надстройкой направления (vc418 зонтик): монета " +
+                        DirectionEngine.dirText(dir) +
+                        (if (umbrella != null) " · зонтик BTC/ETH: " +
+                            DirectionEngine.dirText(umbrella) else ""))
                 return
             }
         }
@@ -639,6 +665,21 @@ object B4Capsule {
             log("ПРОПУСК", sw.symbol,
                 "${sw.group}|${if (isLong) "L" else "S"} карантин ножа до " +
                     "${java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(blockedUntil))} (R403)")
+            return
+        }
+        // vc418 F2 «АНТИДОГОН»: кулдаун после минуса стадии 0 + дневной лимит −1R
+        val cdUntil = cooldownUntil(p, sw.symbol)
+        if (cdUntil > now) {
+            log("ПРОПУСК", sw.symbol,
+                "${sw.group}|${if (isLong) "L" else "S"} кулдаун антидогона до " +
+                    "${java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(cdUntil))} (vc418 F2)")
+            return
+        }
+        if (B4Logic.dayLimitExceeded(dayNetOf(p, sw.symbol),
+                depositLimit(p) * p.b4cRiskPct / 100.0)) {
+            log("ПРОПУСК", sw.symbol,
+                "${sw.group}|${if (isLong) "L" else "S"} дневной лимит −1R " +
+                    "на символ исчерпан (vc418 F2)")
             return
         }
         val entry = sw.levelPrice
@@ -782,6 +823,20 @@ object B4Capsule {
             val exc = B4Logic.excursion(cur.entry, cur.riskPct0, cur.longSide, price,
                 cur.mfeR, cur.maeR, cur.lastProgressMs, now)
             cur = cur.copy(mfeR = exc.mfeR, maeR = exc.maeR, lastProgressMs = exc.lastProgressMs)
+            // vc418 F1 «ЗАЩИТА ПРИБЫЛИ»: MFE ≥ 0.5R — стоп поднимается в БЕ+издержки,
+            // не дожидаясь структурного TP1 (убит класс «был +2R, умер в дизастер»:
+            // MSTRUSDT MFE 1.21R → −4.56R, ICNTUSDT MFE 2.09R → −1.83R, реестр 16.12)
+            if (cur.stage == 0 && cur.mfeR >= B4Logic.MFE_BE_TRIGGER_R) {
+                val raised = B4Logic.beProtectedStop(cur.longSide, cur.entry, cur.sl,
+                    cur.mfeR, BE_FEE_ROUND_PCT)
+                if (raised != cur.sl) {
+                    cur = cur.copy(sl = raised, beMoved = true)
+                    log("БЕ-СТОП", cur.symbol,
+                        "MFE ${fmt(cur.mfeR)}R ≥ ${B4Logic.MFE_BE_TRIGGER_R}R — стоп в " +
+                            "безубыток ${fmt(raised)} (vc418 F1)")
+                    dirty = true
+                }
+            }
             // R403 «ДИЗАСТЕР-КЕП» (только стадия 0): тик за 1.48× дистанции
             // стопа → немедленный маркет-выход, не дожидаясь закрытия 5м.
             // Замер 11.12: 17/17 пробойных стопов закрылись в 2.2–6.1R от
@@ -924,10 +979,26 @@ object B4Capsule {
                 continue
             }
             if (B4Logic.reclaimInvalid(pos.longSide, pos.levelPrice, closed)) {
-                closePosition(p, pos, "ИНВАЛИДАЦИЯ", price, now, takerExit = true,
-                    tag2 = "два закрытых 5м-бара обратно за пулом ${fmt(pos.levelPrice)}")
+                // vc418 F4: инвалидация переведена из принудительного выхода в
+                // shadow-маркер (реестр 16.12: 19 выходов по −0.44R в среднем резали
+                // живые структурные сделки); позиция живёт по стоп-модели 5м/дизастеру.
+                // F2: провал реклейма один раз идёт в счёт анти-ножа.
+                if (!pos.invShadow) {
+                    pos = pos.copy(invShadow = true)
+                    positions = positions.map { if (it.id == pos.id) pos else it }
+                    registerKnifeFail(p, pos.symbol, now)
+                    log("ИНВАЛИДАЦИЯ-ТЕНЬ", pos.symbol,
+                        "два закрытых 5м-бара обратно за пулом ${fmt(pos.levelPrice)} — " +
+                            "провал реклейма в счёт анти-ножа (vc418 F2/F4), позиция " +
+                            "живёт по стоп-модели")
+                    dirty = true
+                }
+            } else if (pos.invShadow) {
+                pos = pos.copy(invShadow = false)
+                positions = positions.map { if (it.id == pos.id) pos else it }
+                log("ИНВАЛИДАЦИЯ-ТЕНЬ", pos.symbol,
+                    "реклейм восстановлен — shadow-маркер снят")
                 dirty = true
-                continue
             }
             if (pos.stage == 1 && closed.size >= 4) {
                 val trail = B4Logic.trailingStop(pos.longSide, pos.sl, closed)
@@ -996,10 +1067,16 @@ object B4Capsule {
         if (net > 0) winsToday++
         addCellStat(p, pos.group, pos.longSide, net)
         // R403 «АНТИНОЖ»: провал модели на стадии 0 (СТОП/ДИЗАСТЕР) ведёт счёт
-        // серии по символу; любой другой исход серию сбрасывает
-        if ((tag == "СТОП" || tag == "ДИЗАСТЕР") && pos.stage == 0)
+        // серии по символу; любой другой исход серию сбрасывает.
+        // vc418 F2: защитный БЕ-выход (beMoved) — защита прибыли, не провал модели
+        if ((tag == "СТОП" || tag == "ДИЗАСТЕР") && pos.stage == 0 && !pos.beMoved)
             registerKnifeFail(p, pos.symbol, now)
         else clearKnifeFails(p, pos.symbol)
+        // vc418 F2 «АНТИДОГОН»: кулдаун символа после минуса стадии 0 (догон
+        // SUI×4 / WLD×3 / MSTR×3 за день, реестр 16.12) + дневной нетто для лимита −1R
+        if (net < 0.0 && pos.stage == 0 && !pos.beMoved)
+            setCooldown(p, pos.symbol, now + COOLDOWN_AFTER_LOSS_MS)
+        addDayNet(p, pos.symbol, net)
         // R391: досягаемость финальных TP + накопительная статистика + слот
         if (tag == "TP1") CapsuleCum.recordTp(p, "B4", 1)
         if (tag == "TP2") CapsuleCum.recordTp(p, "B4", 2)
@@ -1074,6 +1151,28 @@ object B4Capsule {
         o.put("f", 0)
         root.put(symbol, o)
         p.b4cKnifeJson = root.toString()
+    }
+
+    // ---- vc418 F2 «АНТИДОГОН»: кулдаун символа + дневной нетто ----
+
+    private fun cooldownUntil(p: Prefs, symbol: String): Long = runCatching {
+        JSONObject(p.b4cCooldownJson).optLong(symbol, 0L)
+    }.getOrDefault(0L)
+
+    private fun setCooldown(p: Prefs, symbol: String, untilMs: Long) {
+        val root = runCatching { JSONObject(p.b4cCooldownJson) }.getOrElse { JSONObject() }
+        root.put(symbol, untilMs)
+        p.b4cCooldownJson = root.toString()
+    }
+
+    private fun dayNetOf(p: Prefs, symbol: String): Double = runCatching {
+        JSONObject(p.b4cDayNetJson).optDouble(symbol, 0.0)
+    }.getOrDefault(0.0)
+
+    private fun addDayNet(p: Prefs, symbol: String, net: Double) {
+        val root = runCatching { JSONObject(p.b4cDayNetJson) }.getOrElse { JSONObject() }
+        root.put(symbol, root.optDouble(symbol, 0.0) + net)
+        p.b4cDayNetJson = root.toString()
     }
 
     /** R403: ручное закрытие позиции из карточки монеты (маркет, taker). */
@@ -1153,7 +1252,7 @@ object B4Capsule {
             o.put("s0", x.riskPct0); o.put("mfe", x.mfeR); o.put("mae", x.maeR)
             o.put("prog", x.lastProgressMs); o.put("fund", x.fundingNet)
             o.put("fl", x.lastFundingMs); o.put("fn", x.nextFundingMs)
-            o.put("tfi", x.tfInvalid)
+            o.put("tfi", x.tfInvalid); o.put("inv", x.invShadow)
             arr.put(o)
         }
         p.b4cPositions = arr.toString()
@@ -1201,7 +1300,8 @@ object B4Capsule {
                 // fallback возвращает NaN → PnL NaN и JSONException на persist/close.
                 optFinite(o, "mfe", 0.0), optFinite(o, "mae", 0.0),
                 o.optLong("prog", o.optLong("f")), optFinite(o, "fund", 0.0),
-                o.optLong("fl"), o.optLong("fn"), o.optBoolean("tfi"))
+                o.optLong("fl"), o.optLong("fn"), o.optBoolean("tfi"),
+                o.optBoolean("inv"))
         }
         positions = pos
         val par = runCatching { JSONArray(p.b4cPending) }.getOrElse { JSONArray() }

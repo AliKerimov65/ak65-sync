@@ -9,6 +9,8 @@ object B4Logic {
     const val ACCEPTANCE_MS = 60_000L
     const val MIN_TARGET_R = 0.97
     const val MAX_SAME_SIDE = 3
+    // vc418 F1 «ЗАЩИТА ПРИБЫЛИ»: MFE ≥ 0.5R — стоп поднимается в БЕ+издержки
+    const val MFE_BE_TRIGGER_R = 0.5
     private const val STRUCTURE_BUFFER = 0.0005
 
     fun discoveryEnabled(positionCount: Int, pendingCount: Int, maxOpen: Int): Boolean =
@@ -95,4 +97,29 @@ object B4Logic {
         if (tail.size < 2) return false
         return if (longSide) tail.all { it.close < level } else tail.all { it.close > level }
     }
+
+    /**
+     * vc418 F1 «ЗАЩИТА ПРИБЫЛИ»: при MFE ≥ trigger стоп поднимается в БЕ+круговые
+     * издержки (не дожидаясь структурного TP1). Возвращает новый стоп или текущий.
+     */
+    fun beProtectedStop(longSide: Boolean, entry: Double, sl: Double,
+                        mfeR: Double, beRoundPct: Double): Double {
+        if (entry <= 0.0 || sl <= 0.0 || mfeR < MFE_BE_TRIGGER_R) return sl
+        val dir = if (longSide) 1.0 else -1.0
+        val be = entry * (1.0 + dir * beRoundPct / 100.0)
+        return if (longSide) maxOf(sl, be) else minOf(sl, be)
+    }
+
+    /** vc418 F3 «ЗОНТИК BTC/ETH»: эффективная сторона; null — fail-open, 0 — стоять. */
+    fun umbrellaEffective(dir: Int?, umbrella: Int?): Int? = when {
+        dir == null -> umbrella
+        umbrella == null -> dir
+        dir == 0 -> umbrella
+        dir == umbrella -> dir
+        else -> 0
+    }
+
+    /** vc418 F2 «АНТИДОГОН»: дневной лимит −1R на символ. */
+    fun dayLimitExceeded(dayNet: Double, riskUsdt: Double): Boolean =
+        riskUsdt > 0.0 && dayNet <= -riskUsdt
 }
