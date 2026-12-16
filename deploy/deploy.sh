@@ -16,7 +16,8 @@ ASSET_URL="$(curl -sf -H "Authorization: Bearer $TOKEN" \
 
 curl -sfL -H "Authorization: Bearer $TOKEN" -H "Accept: application/octet-stream" \
   -o "$DEST.new" "$ASSET_URL"
-java -jar "$DEST.new" --version 2>/dev/null || true
+# Проверка целостности zip БЕЗ запуска (java -jar запустил бы движок и повесил деплой)
+python3 -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); sys.exit(0 if z.testzip() is None else 1)" "$DEST.new" && echo "JAR_ЦЕЛ"
 mv "$DEST.new" "$DEST"
 chown bot:bot "$DEST" && chmod 640 "$DEST"
 systemctl restart cryptobot-headless
