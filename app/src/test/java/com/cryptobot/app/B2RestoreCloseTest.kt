@@ -73,7 +73,7 @@ class B2RestoreCloseTest {
         val unsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
         val result = unsafeClass.getMethod("allocateInstance", Class::class.java)
             .invoke(unsafe, Prefs::class.java) as Prefs
-        Prefs::class.java.getDeclaredField("plain").apply { isAccessible = true; set(result, store.preferences) }
+        Prefs::class.java.getDeclaredField("plain").apply { isAccessible = true; set(result, com.cryptobot.app.data.SharedPreferencesKvStore(store.preferences)) }
         return result
     }
 

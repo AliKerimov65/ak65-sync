@@ -100,7 +100,7 @@ class ActaBrainStatisticsResetTest {
             .invoke(unsafe, Prefs::class.java) as Prefs
         Prefs::class.java.getDeclaredField("plain").apply {
             isAccessible = true
-            set(result, store.preferences)
+            set(result, com.cryptobot.app.data.SharedPreferencesKvStore(store.preferences))
         }
         return result
     }
