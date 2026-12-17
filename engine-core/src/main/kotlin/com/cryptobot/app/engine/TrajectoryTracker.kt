@@ -1,5 +1,6 @@
 package com.cryptobot.app.engine
 
+import com.cryptobot.app.Platform
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.sqrt
 import org.json.JSONObject
