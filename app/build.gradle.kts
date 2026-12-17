@@ -12,10 +12,10 @@ android {
         applicationId = "com.cryptobot.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 428
-        versionName = "7.18.19"
-        // Единственное боевое ABI устройства Ali. Server-only код и неиспользуемые
-        // зависимости исключаются из APK на этапе R8, а не из общего engine-core.
+        versionCode = 429
+        versionName = "7.18.20"
+        // Единственное боевое ABI устройства Ali. Исходная viewer-зачистка
+        // сохранена; оптимизация байткода временно отключена до device smoke-test.
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -41,15 +41,12 @@ android {
             }
         }
         debug {
-            // CI публикует именно debug, подписанный релизным ключом. Поэтому
-            // shrinking обязателен именно здесь: иначе в APK остаются VPS-only
-            // execution-классы, старые экраны и весь каталог extended-иконок.
-            // AGP отключает оптимизации R8 у debuggable-сборок; production-вариант
-            // должен быть неdebuggable, иначе assume-правила viewer не работают.
-            isDebuggable = false
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // vc429 HOTFIX: R8 в vc428 удалил стартовые class_def Platform и
+            // PrefsAndroid — APK ставился, но не запускался. Возвращаем без shrinking.
+            // Viewer-граница обеспечивается исходным serverViewerMode и манифестом;
+            // повторное уменьшение допускается только после реального smoke-test.
+            isMinifyEnabled = false
+            isShrinkResources = false
             if (rootProject.file("release.keystore").exists()) {
                 signingConfig = signingConfigs.getByName("release")
             }
