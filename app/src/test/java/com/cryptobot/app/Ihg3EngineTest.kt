@@ -81,7 +81,7 @@ class Ihg3EngineTest {
         assertEquals(0, state.legs.count { it.side == Ihg3Side.SHORT && it.activeEntry })
         assertEquals(100.0, state.anchorL, 1e-9)
         assertEquals(97.2, state.disasterL, 1e-9)
-        assertEquals(0.8, state.anchorL - state.legs.filter { it.side == Ihg3Side.LONG }.minOf { it.limitPrice }, 1e-9)
+        assertEquals(0.8, state.anchorL - state.legs.filter { it.side == Ihg3Side.LONG }.maxOf { it.limitPrice }, 1e-9)
     }
 
     @Test
