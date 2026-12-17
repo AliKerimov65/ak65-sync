@@ -1,0 +1,32 @@
+# R422 «АВТОДЕПЛОЙ»: после каждого успешного headless-релиза CI сам
+# доставляет jar на VPS и перезапускает движок. Ручной запуск — dispatch.
+# Доступ: отдельный ключ gh-deploy (секрет VPS_SSH_KEY), sudo без пароля
+# только на /opt/cryptobot/deploy.sh (sudoers.d/cryptobot-deploy).
+name: deploy-vps
+
+on:
+  workflow_run:
+    workflows: ["headless-release"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy jar to VPS + restart headless
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST || '83.141.74.214' }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=accept-new \
+              -o ConnectTimeout=15 \
+              bot@"$VPS_HOST" 'sudo bash /opt/cryptobot/deploy.sh'
+          rm -f ~/.ssh/id_ed25519
