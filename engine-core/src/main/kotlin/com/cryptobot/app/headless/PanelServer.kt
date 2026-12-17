@@ -137,8 +137,8 @@ object PanelServer {
             if (i > 0) sb.append(',')
             sb.append("{\"id\":\"").append(esc(r.id)).append("\",\"label\":\"").append(esc(r.label))
                 .append("\",\"calls\":").append(r.calls)
-                .append(",\"up\":").append(r.up).append(",\"down\":").append(r.down)
-                .append(",\"lastAt\":").append(r.lastAt).append('}')
+                .append(",\"up\":").append(r.upBytes).append(",\"down\":").append(r.downBytes)
+                .append(",\"lastAt\":").append(r.lastAtMs).append('}')
         }
         sb.append("]}")
         return sb.toString()
