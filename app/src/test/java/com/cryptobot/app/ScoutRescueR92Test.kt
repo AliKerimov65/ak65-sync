@@ -152,8 +152,9 @@ class ScoutRescueR92Test {
         assertEquals(8, s.factors.size)
         assertEquals(ScoutVerdict.WAIT_PULLBACK, s.verdict)   // RSI(1h)=100 в экстремуме против лонга
         assertNotNull(s.plan)
-        assertEquals(EntryType.LIMIT, s.plan!!.entryType)
-        assertTrue(s.plan.tp1 < s.plan.tp2 && s.plan.tp2 < s.plan.tp3)
+        val plan = s.plan!!
+        assertEquals(EntryType.LIMIT, plan.entryType)
+        assertTrue(plan.tp1 < plan.tp2 && plan.tp2 < plan.tp3)
     }
 
     @Test
@@ -165,7 +166,8 @@ class ScoutRescueR92Test {
         assertEquals(-1, s.direction)
         assertTrue("рейтинг ${s.rating} должен быть ниже 40", s.rating < 40)
         assertNotNull(s.plan)
-        assertTrue(s.plan!!.tp1 > s.plan.tp2 && s.plan.tp2 > s.plan.tp3)
+        val plan = s.plan!!
+        assertTrue(plan.tp1 > plan.tp2 && plan.tp2 > plan.tp3)
     }
 
     @Test
