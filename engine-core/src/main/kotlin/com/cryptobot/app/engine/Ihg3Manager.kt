@@ -43,24 +43,27 @@ class Ihg3Manager private constructor() {
     val simPortfolio: StateFlow<Ihg3Portfolio> = _simPortfolio
 
     init {
-        prefs.purgeLegacyIhgKeys()
-        val loaded = prefs.loadIhgBots()
-        _bots.value = loaded
-        loaded.forEach { config ->
-            val restored = persister.load(config)
-            val hasRisk = restored?.legs?.any { it.activeEntry || it.openPosition } == true
-            val resume = restored?.running == true && hasRisk
-            val initial = restored?.copy(running = false, phase = Ihg3Phase.T4)
-            engines[config.id] = Ihg3Engine(config, restored = initial)
-            if (resume) scope.launch { startBot(config.id, restoring = true) }
+        if (!Platform.serverViewerMode) {
+            prefs.purgeLegacyIhgKeys()
+            val loaded = prefs.loadIhgBots()
+            _bots.value = loaded
+            loaded.forEach { config ->
+                val restored = persister.load(config)
+                val hasRisk = restored?.legs?.any { it.activeEntry || it.openPosition } == true
+                val resume = restored?.running == true && hasRisk
+                val initial = restored?.copy(running = false, phase = Ihg3Phase.T4)
+                engines[config.id] = Ihg3Engine(config, restored = initial)
+                if (resume) scope.launch { startBot(config.id, restoring = true) }
+            }
+            updatePortfolio()
         }
-        updatePortfolio()
     }
 
     fun statesOf(id: String): StateFlow<Ihg3State>? = engines[id]?.state
     fun scanner(): Ihg3Scanner = scanner
 
     fun addBot(config: Ihg3Config): Boolean {
+        if (Platform.serverViewerMode) return false
         val c = config.normalized()
         if (c.symbol.isBlank() || !c.symbol.endsWith("USDT") || _bots.value.any { it.symbol == c.symbol }) return false
         _bots.value = _bots.value + c
@@ -71,6 +74,7 @@ class Ihg3Manager private constructor() {
     }
 
     fun updateBot(config: Ihg3Config): Boolean {
+        if (Platform.serverViewerMode) return false
         val c = config.normalized()
         val engine = engines[c.id] ?: return false
         if (_bots.value.none { it.id == c.id }) return false
@@ -82,6 +86,7 @@ class Ihg3Manager private constructor() {
     }
 
     fun startBot(id: String, restoring: Boolean = false): Boolean {
+        if (Platform.serverViewerMode) return false
         val config = _bots.value.firstOrNull { it.id == id } ?: return false
         val engine = engines[id] ?: return false
         if (jobs[id]?.isActive == true) return true
@@ -126,6 +131,7 @@ class Ihg3Manager private constructor() {
         scanner.status.value.tasks.firstOrNull { it.task.botId == id }?.task?.phase
 
     fun stopBot(id: String) {
+        if (Platform.serverViewerMode) return
         val engine = engines[id] ?: return
         val now = System.currentTimeMillis()
         jobs.remove(id)?.cancel()
@@ -138,6 +144,7 @@ class Ihg3Manager private constructor() {
     }
 
     fun removeBot(id: String): Boolean {
+        if (Platform.serverViewerMode) return false
         val state = engines[id]?.state?.value ?: return false
         if (state.legs.any { it.openPosition }) { pushEvent(id, "Удаление запрещено: есть открытая корзина"); return false }
         stopBot(id)
@@ -149,8 +156,30 @@ class Ihg3Manager private constructor() {
         updatePortfolio(); return true
     }
 
+    /** Б2: атомарное зеркало серверного состава и состояний, без торговых побочных эффектов. */
+    fun applyRemoteSnapshot(
+        items: List<Pair<Ihg3Config, Ihg3State>>,
+        sharedJournal: List<String>,
+        botJournals: Map<String, List<String>>,
+    ) {
+        if (!Platform.serverViewerMode) return
+        val configs = items.map { it.first }
+        val ids = configs.mapTo(HashSet()) { it.id }
+        engines.keys.filter { it !in ids }.forEach { engines.remove(it) }
+        items.forEach { (config, state) ->
+            val engine = engines.getOrPut(config.id) { Ihg3Engine(config, restored = state) }
+            engine.updateConfig(config)
+            engine.applyViewerState(state)
+        }
+        if (_bots.value != configs) _bots.value = configs
+        _events.value = sharedJournal
+        _botEvents.value = botJournals
+        updatePortfolio()
+    }
+
     /** После перезапуска сервис вызывает только восстановление живого риска. */
     fun resumeIfNeeded() {
+        if (Platform.serverViewerMode) return
         _bots.value.forEach { c ->
             val s = engines[c.id]?.state?.value
             if (s?.running == true && s.legs.any { it.activeEntry || it.openPosition }) startBot(c.id, restoring = true)

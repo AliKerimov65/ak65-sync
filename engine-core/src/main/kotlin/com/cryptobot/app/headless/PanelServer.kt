@@ -60,6 +60,7 @@ object PanelServer {
         srv.createContext("/api/restart") { ex -> guarded(ex) { handleRestart(ex) } }
         srv.createContext("/api/ihg") { ex -> guarded(ex) { handleIhg(ex) } }
         srv.createContext("/api/acta") { ex -> guarded(ex) { handleActa(ex) } }
+        srv.createContext("/api/brain") { ex -> guarded(ex) { handleBrain(ex) } }
         srv.createContext("/") { ex -> respond(ex, 200, INDEX_HTML, "text/html; charset=utf-8") }
         srv.executor = java.util.concurrent.Executors.newCachedThreadPool { r ->
             Thread(r, "panel-http").apply { isDaemon = true }
@@ -230,10 +231,27 @@ object PanelServer {
                     symbol = sym, paperMode = true,
                     paperEquityUsdt = o.optDouble("paperEquityUsdt", 1000.0),
                     leverage = o.optInt("leverage", 5),
-                )
+                    levels = o.optInt("levels", 4), legEquityPct = o.optDouble("legEquityPct", 1.5),
+                    stepAtrMult = o.optDouble("stepAtrMult", 1.0), stopAtrMult = o.optDouble("stopAtrMult", 1.5),
+                    tpAtrMult = o.optDouble("tpAtrMult", 0.5), maxCycleHours = o.optInt("maxCycleHours", 24),
+                    dailyLossPct = o.optDouble("dailyLossPct", 10.0),
+                    grossMarginPct = o.optDouble("grossMarginPct", 35.0),
+                    symbolMarginPct = o.optDouble("symbolMarginPct", 20.0),
+                ).normalized()
                 if (mgr.addBot(cfg)) {
                     respond(ex, 200, "{\"ok\":true,\"symbol\":\"$sym\"}", "application/json; charset=utf-8")
                 } else jsonError(ex, 400, "движок отклонил добавление (дубликат/невалид)")
+            }
+            "update" -> {
+                val id = queryParam(ex, "id") ?: ""
+                val old = mgr.bots.value.firstOrNull { it.id == id }
+                    ?: run { jsonError(ex, 404, "бот не найден"); return }
+                val o = readJsonBody(ex, 8 * 1024) ?: return
+                val cfg = runCatching {
+                    com.cryptobot.app.engine.ihg3ConfigFromJson(o).copy(id = id, symbol = old.symbol, paperMode = true)
+                }.getOrNull() ?: run { jsonError(ex, 400, "невалидная конфигурация"); return }
+                if (mgr.updateBot(cfg)) respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+                else jsonError(ex, 400, "движок отклонил обновление")
             }
             "start" -> {
                 val id = queryParam(ex, "id") ?: ""
@@ -244,6 +262,14 @@ object PanelServer {
             "stop" -> {
                 mgr.stopBot(queryParam(ex, "id") ?: "")
                 respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+            }
+            "refresh" -> {
+                val id = queryParam(ex, "id") ?: ""
+                val ok = runCatching {
+                    runBlocking { withTimeoutOrNull(25_000) { mgr.scanner().refreshTaskNow(id) } }
+                }.getOrNull()
+                if (ok == true) respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+                else jsonError(ex, 400, "задание не найдено или обновление не удалось")
             }
             "remove" -> {
                 val id = queryParam(ex, "id") ?: ""
@@ -257,22 +283,38 @@ object PanelServer {
 
     private fun ihgListJson(): String {
         val mgr = Ihg3Manager.get()
-        val sb = StringBuilder(2048)
-        sb.append("{\"bots\":[")
-        mgr.bots.value.forEachIndexed { i, c ->
-            if (i > 0) sb.append(',')
+        val root = org.json.JSONObject()
+        val bots = org.json.JSONArray()
+        mgr.bots.value.forEach { c ->
             val st = mgr.statesOf(c.id)?.value
-            sb.append("{\"id\":\"").append(esc(c.id)).append("\",\"symbol\":\"").append(esc(c.symbol)).append('"')
-                .append(",\"running\":").append(st?.running == true)
-                .append(",\"phase\":\"").append(st?.phase?.name ?: "—").append('"')
-                .append(",\"equity\":").append(r4(st?.equity ?: c.paperEquityUsdt))
-                .append(",\"floating\":").append(r4(st?.floatingPnl ?: 0.0))
-                .append(",\"dayNet\":").append(r4(st?.dayNetPnl ?: 0.0))
-                .append(",\"openLegs\":").append(st?.legs?.count { it.openPosition } ?: 0)
-                .append(",\"leverage\":").append(c.leverage)
-                .append('}')
+            bots.put(org.json.JSONObject().apply {
+                put("id", c.id); put("symbol", c.symbol)
+                put("running", st?.running == true); put("phase", st?.phase?.name ?: "—")
+                put("equity", r4(st?.equity ?: c.paperEquityUsdt))
+                put("floating", r4(st?.floatingPnl ?: 0.0)); put("dayNet", r4(st?.dayNetPnl ?: 0.0))
+                put("openLegs", st?.legs?.count { it.openPosition } ?: 0); put("leverage", c.leverage)
+                put("config", com.cryptobot.app.engine.ihg3ConfigToJson(c))
+                if (st != null) put("state", org.json.JSONObject(com.cryptobot.app.engine.ihg3StateToJson(st)))
+            })
         }
-        return sb.append("]}").toString()
+        root.put("bots", bots); root.put("events", org.json.JSONArray(mgr.events.value))
+        root.put("botEvents", org.json.JSONObject().apply {
+            mgr.botEvents.value.forEach { (id, lines) -> put(id, org.json.JSONArray(lines)) }
+        })
+        val scanner = mgr.scanner()
+        root.put("scanner", org.json.JSONObject().apply {
+            put("tasks", org.json.JSONArray().also { a ->
+                scanner.status.value.tasks.forEach { a.put(com.cryptobot.app.engine.ihg3ScanStatusToJson(it)) }
+            })
+            put("snapshots", org.json.JSONObject().apply {
+                scanner.status.value.tasks.forEach { task ->
+                    scanner.snapshot(task.task.botId)?.let {
+                        put(task.task.botId, com.cryptobot.app.engine.ihg3SnapshotToJson(it))
+                    }
+                }
+            })
+        })
+        return root.toString()
     }
 
     private fun handleActa(ex: HttpExchange) {
@@ -327,23 +369,43 @@ object PanelServer {
 
     private fun actaListJson(): String {
         val mgr = ActaBotManager.get()
-        val sb = StringBuilder(2048)
-        sb.append("{\"bots\":[")
-        mgr.bots.value.forEachIndexed { i, c ->
-            if (i > 0) sb.append(',')
+        val root = org.json.JSONObject()
+        val bots = org.json.JSONArray()
+        mgr.bots.value.forEach { c ->
             val st = mgr.statesOf(c.id)?.value
-            sb.append("{\"id\":\"").append(esc(c.id)).append("\",\"symbol\":\"").append(esc(c.symbol)).append('"')
-                .append(",\"running\":").append(st?.status == "RUNNING")
-                .append(",\"status\":\"").append(esc(st?.status ?: "IDLE")).append('"')
-                .append(",\"net\":").append(r4(st?.realizedNet ?: 0.0))
-                .append(",\"pos\":").append(st?.pos?.isOpen == true)
-                .append(",\"riskPct\":").append(c.riskPct * 100.0)
-                .append(",\"rangeModuleOn\":").append(c.rangeModuleOn)
-                .append(",\"targetPnlUsdt\":").append(c.targetPnlUsdt ?: 0.0)
-                .append(",\"lastReject\":\"").append(esc(st?.lastReject ?: "")).append('"')
-                .append('}')
+            bots.put(org.json.JSONObject().apply {
+                put("id", c.id); put("symbol", c.symbol); put("running", st?.status == "RUNNING")
+                put("status", st?.status ?: "IDLE"); put("net", r4(st?.realizedNet ?: 0.0))
+                put("pos", st?.pos?.isOpen == true); put("riskPct", c.riskPct * 100.0)
+                put("rangeModuleOn", c.rangeModuleOn); put("targetPnlUsdt", c.targetPnlUsdt ?: 0.0)
+                put("lastReject", st?.lastReject ?: "")
+                put("config", com.cryptobot.app.data.actaConfigToJson(c))
+                put("state", mgr.viewerStateJson(c.id) ?: org.json.JSONObject().put("status", "IDLE"))
+            })
         }
-        return sb.append("]}").toString()
+        root.put("bots", bots); root.put("events", org.json.JSONArray(mgr.events.value))
+        return root.toString()
+    }
+
+    private fun handleBrain(ex: HttpExchange) {
+        if (ex.requestMethod != "POST") { jsonError(ex, 405, "method"); return }
+        val prefs = Platform.prefs()
+        when (queryParam(ex, "action")) {
+            "set" -> {
+                if (queryParam(ex, "live") == "1") {
+                    jsonError(ex, 400, "LIVE через вьювер запрещён: отдельное решение после SIM-эпохи"); return
+                }
+                queryParam(ex, "enabled")?.let { prefs.brainEnabled = it == "1" }
+                queryParam(ex, "autostart")?.let { prefs.brainAutostart = it == "1" }
+                queryParam(ex, "slots")?.toIntOrNull()?.let { prefs.brainSlots = it.coerceIn(1, 3) }
+                respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+            }
+            "reset" -> {
+                ActaBrainManager.get().resetStatistics()
+                respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+            }
+            else -> jsonError(ex, 400, "unknown action")
+        }
     }
 
     // ---------------- status ----------------
@@ -391,7 +453,18 @@ object PanelServer {
             if (i > 0) sb.append(',')
             sb.append('\"').append(esc(line)).append('\"')
         }
-        return sb.append("]}")
+        val cum = com.cryptobot.app.capsule.CapsuleCum.load(Platform.prefs(), id.uppercase())
+        sb.append("],\"cum\":{")
+            .append("\"net\":").append(r4(cum.net)).append(",\"closed\":").append(cum.closed)
+            .append(",\"wins\":").append(cum.wins).append(",\"grossWin\":").append(r4(cum.grossWin))
+            .append(",\"grossLoss\":").append(r4(cum.grossLoss)).append(",\"maxLossStreak\":").append(cum.maxLossStreak)
+            .append(",\"tp1\":").append(cum.tp1).append(",\"tp2\":").append(cum.tp2).append(",\"tp3\":").append(cum.tp3)
+            .append(",\"hist\":[")
+        cum.hist.forEachIndexed { i, h ->
+            if (i > 0) sb.append(',')
+            sb.append('[').append(h.first).append(',').append(r4(h.second)).append(']')
+        }
+        return sb.append("]}}")
     }
 
     private fun ihgJson(sb: StringBuilder): StringBuilder {
@@ -432,7 +505,8 @@ object PanelServer {
             .append(",\"dayPnl\":").append(r4(ui?.dayPnl ?: 0.0))
             .append(",\"cyclesTotal\":").append(ui?.cyclesTotal ?: 0)
             .append(",\"cyclesWon\":").append(ui?.cyclesWon ?: 0)
-            .append('}')
+        if (brain != null) sb.append(",\"remote\":").append(brain.remoteUiJson().toString())
+        sb.append('}')
         return sb
     }
 

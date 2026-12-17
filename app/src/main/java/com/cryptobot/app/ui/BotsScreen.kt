@@ -25,9 +25,11 @@ import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.engine.*
 import com.cryptobot.app.service.TradingService
+import com.cryptobot.app.remote.RemotePanel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.math.abs
 
@@ -97,7 +99,7 @@ fun BotsScreen() {
     }
     LazyColumn(Modifier.fillMaxSize().padding(vertical = 6.dp)) {
         item { Ihg3CommandHeader(states) }
-        item { TransferToServerCard() }
+        item { ServerConnectionCard() }
         item { Ihg3WalletMirrorCard() }
         item { Ihg3BotPortfolioCard(portfolio, states) }
         item { Ihg3StatsHeader(states) }
@@ -296,6 +298,8 @@ private fun Ihg3KernelCard(states: List<Ihg3State>, manager: Ihg3Manager) {
 @Composable
 private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<String>) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var commandError by remember(config.id) { mutableStateOf("") }
     val flow = remember(config.id, config) { manager.statesOf(config.id) } ?: return
     val engineState by flow.collectAsState()
     val scanner = remember { manager.scanner() }
@@ -351,11 +355,28 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                 color = BotMuted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!state.running) Button(onClick = { TradingService.start(context); manager.startBot(config.id) }) { Text("СТАРТ") }
-                else OutlinedButton(onClick = { manager.stopBot(config.id) }) { Text("СТОП") }
-                OutlinedButton(enabled = state.legs.none { it.openPosition },
-                    onClick = { manager.removeBot(config.id) }) { Text("Удалить") }
+                val action = if (state.running) "stop" else "start"
+                if (!state.running) Button(onClick = {
+                    scope.launch {
+                        commandError = RemotePanel.post("/api/ihg", mapOf("action" to action, "id" to config.id))
+                            .exceptionOrNull()?.message ?: ""
+                    }
+                }) { Text("СТАРТ") }
+                else OutlinedButton(onClick = {
+                    scope.launch {
+                        commandError = RemotePanel.post("/api/ihg", mapOf("action" to action, "id" to config.id))
+                            .exceptionOrNull()?.message ?: ""
+                    }
+                }) { Text("СТОП") }
+                OutlinedButton(enabled = state.legs.none { it.openPosition }, onClick = {
+                    scope.launch {
+                        commandError = RemotePanel.post("/api/ihg", mapOf("action" to "remove", "id" to config.id))
+                            .exceptionOrNull()?.message ?: ""
+                    }
+                }) { Text("Удалить") }
             }
+            if (commandError.isNotBlank()) Text(commandError, color = BotRed,
+                style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
             HorizontalDivider(color = BotBlue.copy(alpha = 0.16f))
             Spacer(Modifier.height(10.dp))
@@ -526,7 +547,9 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
 @Composable
 private fun CreateIhg3Card(manager: Ihg3Manager, onDone: () -> Unit) {
     val draft = remember { Ihg3Draft(Ihg3Config("", "BTCUSDT")) }
+    val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
     var availableSymbols by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(Unit) {
         availableSymbols = runCatching {
@@ -542,17 +565,32 @@ private fun CreateIhg3Card(manager: Ihg3Manager, onDone: () -> Unit) {
     if (error.isNotBlank()) Text(error, color = BotRed)
     Button(onClick = {
         val config = draft.config(UUID.randomUUID().toString().take(12))
-        if (manager.addBot(config)) onDone() else error = "Проверьте символ: USDT-перп, дубликаты запрещены"
-    }, modifier = Modifier.fillMaxWidth()) { Text("СОЗДАТЬ SIM-БОТА") }
+        scope.launch {
+            busy = true
+            val result = RemotePanel.post("/api/ihg", mapOf("action" to "add"),
+                com.cryptobot.app.engine.ihg3ConfigToJson(config))
+            busy = false
+            result.onSuccess { onDone() }
+            error = result.exceptionOrNull()?.message ?: ""
+        }
+    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+        Text(if (busy) "СОЗДАНИЕ НА СЕРВЕРЕ…" else "СОЗДАТЬ SIM-БОТА")
+    }
 }
 
 @Composable
 private fun Ihg3ConfigEditor(config: Ihg3Config, manager: Ihg3Manager) {
     val draft = remember(config) { Ihg3Draft(config) }
+    val scope = rememberCoroutineScope()
     var message by remember(config.id) { mutableStateOf("") }
     Ihg3Fields(draft, includeSymbol = false)
     Button(onClick = {
-        message = if (manager.updateBot(draft.config(config.id))) "Сохранено · состояние бота не сброшено" else "Бот не найден"
+        val updated = draft.config(config.id)
+        scope.launch {
+            message = RemotePanel.post("/api/ihg", mapOf("action" to "update", "id" to config.id),
+                com.cryptobot.app.engine.ihg3ConfigToJson(updated))
+                .fold({ "Сохранено на сервере · состояние бота не сброшено" }, { it.message ?: "Ошибка сохранения" })
+        }
     }, modifier = Modifier.fillMaxWidth()) { Text("Сохранить параметры") }
     if (message.isNotBlank()) Text(message, color = BotMuted)
 }

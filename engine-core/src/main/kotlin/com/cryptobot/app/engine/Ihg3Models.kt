@@ -1,6 +1,8 @@
 package com.cryptobot.app.engine
 
 import com.cryptobot.app.data.Candle
+import com.cryptobot.app.data.candlesFromJson
+import com.cryptobot.app.data.candlesToJson
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
@@ -88,6 +90,27 @@ fun Ihg3Snapshot.hasFiniteMarketData(): Boolean {
     }
 }
 
+fun ihg3SnapshotToJson(s: Ihg3Snapshot): JSONObject = JSONObject().apply {
+    put("botId", s.botId); put("symbol", s.symbol); put("price", s.price); put("priceAtMs", s.priceAtMs)
+    put("fundingRate8h", s.fundingRate8h); put("nextFundingMs", s.nextFundingMs)
+    put("turnover24h", s.turnover24h); put("bid", s.bid); put("ask", s.ask)
+    put("bookDepthUsdt", s.bookDepthUsdt); put("bookAtMs", s.bookAtMs)
+    put("candles1m", candlesToJson(s.candles1m)); put("candles15m", candlesToJson(s.candles15m))
+    put("candles1h", candlesToJson(s.candles1h)); put("candles4h", candlesToJson(s.candles4h))
+}
+
+fun ihg3SnapshotFromJson(o: JSONObject): Ihg3Snapshot = Ihg3Snapshot(
+    botId = o.getString("botId"), symbol = o.getString("symbol"),
+    price = o.optDouble("price"), priceAtMs = o.optLong("priceAtMs"),
+    fundingRate8h = o.optDouble("fundingRate8h"), nextFundingMs = o.optLong("nextFundingMs"),
+    turnover24h = o.optDouble("turnover24h"), bid = o.optDouble("bid"), ask = o.optDouble("ask"),
+    bookDepthUsdt = o.optDouble("bookDepthUsdt"), bookAtMs = o.optLong("bookAtMs"),
+    candles1m = candlesFromJson(o.optJSONArray("candles1m")),
+    candles15m = candlesFromJson(o.optJSONArray("candles15m")),
+    candles1h = candlesFromJson(o.optJSONArray("candles1h")),
+    candles4h = candlesFromJson(o.optJSONArray("candles4h")),
+)
+
 data class Ihg3ScanTask(
     val botId: String,
     val symbol: String,
@@ -120,6 +143,20 @@ data class Ihg3ScannerStatus(
     val tasks: List<Ihg3ScanStatus> = emptyList(),
     val totalRequests: Long = 0L,
 ) { val trafficZero: Boolean get() = tasks.isEmpty() }
+
+fun ihg3ScanStatusToJson(s: Ihg3ScanStatus): JSONObject = JSONObject().apply {
+    put("botId", s.task.botId); put("symbol", s.task.symbol); put("phase", s.task.phase.name)
+    put("revision", s.task.revision); put("inFlight", s.inFlight)
+    put("lastSuccessMs", s.lastSuccessMs); put("lastError", s.lastError); put("requests", s.requests)
+}
+
+fun ihg3ScanStatusFromJson(o: JSONObject): Ihg3ScanStatus {
+    val task = Ihg3ScanTask(o.getString("botId"), o.getString("symbol"),
+        runCatching { Ihg3Phase.valueOf(o.optString("phase")) }.getOrDefault(Ihg3Phase.T4),
+        o.optLong("revision", 1L))
+    return Ihg3ScanStatus(task, o.optBoolean("inFlight"), o.optLong("lastSuccessMs"),
+        o.optString("lastError"), o.optLong("requests"))
+}
 
 /** Нога — история pending/fill/fee; tpPrice сохранён только для чтения legacy JSON. */
 data class Ihg3Leg(
@@ -335,9 +372,15 @@ private fun Ihg3TradeEvent.toJson(): JSONObject = JSONObject().apply {
     put("atMs", atMs); put("level", level); put("netPnl", netPnl)
 }
 
+private fun Ihg3Counterfactual.toJson(): JSONObject = JSONObject().apply {
+    put("createdMs", createdMs); put("side", side.name); put("entry", entry); put("step", step)
+    put("reason", reason); put("resolvedMs", resolvedMs); put("outcome", outcome)
+}
+
 fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("schema", IHG3_SCHEMA); put("botId", s.botId); put("symbol", s.symbol); put("running", s.running)
     put("phase", s.phase.name); put("lastPrice", s.lastPrice); put("lastPriceMs", s.lastPriceMs)
+    put("tickError", s.tickError); put("floatingPnl", s.floatingPnl); put("marginUsed", s.marginUsed)
     put("direction", s.direction.name); put("governor", s.governor.name)
     put("scenario", s.scenario); put("scenarioCode", s.scenarioCode.name); put("riskBlocks", JSONArray(s.riskBlocks))
     put("equity", s.equity); put("realizedPnl", s.realizedPnl); put("feesPaid", s.feesPaid)
@@ -348,6 +391,8 @@ fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     // Lifetime SIM-эпоха не обрезается при save/restore.
     put("rounds", JSONArray().also { a -> s.recentRounds.forEach { a.put(it.toJson()) } })
     put("events", JSONArray().also { a -> s.tradeEvents.forEach { a.put(it.toJson()) } })
+    put("counterfactuals", JSONArray().also { a -> s.counterfactuals.takeLast(80).forEach { a.put(it.toJson()) } })
+    put("chartCandles", candlesToJson(s.chartCandles.takeLast(150)))
     put("anchorL", s.anchorL); put("anchorS", s.anchorS); put("cycleStartedL", s.cycleStartedL)
     put("transitionMs", s.transitionMs); put("governorSinceMs", s.governorSinceMs)
     put("stasisWindowStartMs", s.stasisWindowStartMs)
@@ -358,6 +403,9 @@ fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("tpVersionL", s.tpVersionL); put("tpVersionS", s.tpVersionS)
     put("quarantineUntilMs", s.quarantineUntilMs); put("stormUntilMs", s.stormUntilMs)
     put("lastFundingMs", s.lastFundingMs); put("generation", s.generation); put("migrationNote", s.migrationNote)
+    put("farTicksL", s.farTicksL); put("farTicksS", s.farTicksS)
+    put("lastReanchorL", s.lastReanchorL); put("lastReanchorS", s.lastReanchorS)
+    put("persistError", s.persistError)
 }.toString()
 
 fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
@@ -368,10 +416,13 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
     val la = o.optJSONArray("legs") ?: JSONArray()
     val ra = o.optJSONArray("rounds") ?: JSONArray()
     val ea = o.optJSONArray("events") ?: JSONArray()
+    val ca = o.optJSONArray("counterfactuals") ?: JSONArray()
     val parsed = Ihg3State(
         botId = o.getString("botId"), symbol = o.getString("symbol"), running = o.optBoolean("running"),
         phase = runCatching { Ihg3Phase.valueOf(o.optString("phase")) }.getOrDefault(Ihg3Phase.T4),
         lastPrice = o.finiteDouble("lastPrice"), lastPriceMs = o.optLong("lastPriceMs"),
+        tickError = o.optString("tickError"), floatingPnl = o.finiteDouble("floatingPnl"),
+        marginUsed = o.finiteDouble("marginUsed"),
         direction = runCatching { Ihg3Direction.valueOf(o.optString("direction")) }.getOrDefault(Ihg3Direction.MIXED),
         governor = runCatching { Ihg3Governor.valueOf(o.optString("governor")) }.getOrDefault(Ihg3Governor.TRANSITION),
         scenario = o.optString("scenario", "MIXED / TRANSITION"),
@@ -391,6 +442,12 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
             Ihg3TradeEvent(e.getString("id"), Ihg3Side.valueOf(e.getString("side")),
                 Ihg3TradeEventType.valueOf(e.getString("type")), e.finiteDouble("price"), e.finiteDouble("qty"),
                 e.getLong("atMs"), e.optInt("level", -1), e.finiteDouble("netPnl")) } },
+        counterfactuals = (0 until ca.length()).map { i -> ca.getJSONObject(i).let { c ->
+            Ihg3Counterfactual(c.optLong("createdMs"),
+                runCatching { Ihg3Side.valueOf(c.optString("side")) }.getOrDefault(Ihg3Side.LONG),
+                c.finiteDouble("entry"), c.finiteDouble("step"), c.optString("reason"),
+                c.optLong("resolvedMs"), c.optString("outcome")) } },
+        chartCandles = candlesFromJson(o.optJSONArray("chartCandles")),
         anchorL = o.finiteDouble("anchorL"), anchorS = o.finiteDouble("anchorS"),
         cycleStartedL = o.optLong("cycleStartedL"), cycleStartedS = o.optLong("cycleStartedS"),
         transitionMs = o.optLong("transitionMs"), governorSinceMs = o.optLong("governorSinceMs"),
@@ -403,6 +460,9 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
         quarantineUntilMs = o.optLong("quarantineUntilMs"), stormUntilMs = o.optLong("stormUntilMs"),
         lastFundingMs = o.optLong("lastFundingMs"), generation = o.optLong("generation"),
         migrationNote = o.optString("migrationNote"),
+        farTicksL = o.optInt("farTicksL"), farTicksS = o.optInt("farTicksS"),
+        lastReanchorL = o.optLong("lastReanchorL"), lastReanchorS = o.optLong("lastReanchorS"),
+        persistError = o.optString("persistError"),
     )
     if (!legacy) return parsed
     return parsed.copy(

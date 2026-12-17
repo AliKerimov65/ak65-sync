@@ -14,6 +14,8 @@ import com.cryptobot.app.data.ActaTradePlan
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Side
 import com.cryptobot.app.data.actaEvGate
+import com.cryptobot.app.data.candlesFromJson
+import com.cryptobot.app.data.candlesToJson
 import com.cryptobot.app.indicators.ActaRegime
 import com.cryptobot.app.indicators.ScalpSignals
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1528,6 +1530,49 @@ class ActaBotEngine(
         dealJournal.take(30).forEach { darr.put(recToJson(it)) }   // newest-first
         o.put("dealJournal", darr)
         return o
+    }
+
+    /** Полный read-only снимок для Android-вьювера Б2 (не меняет торговый движок). */
+    fun viewerJson(): org.json.JSONObject {
+        val o = snapshotJson()
+        val s = state.value
+        o.put("status", s.status); o.put("regime", s.regime); o.put("regimeBars", s.regimeBars)
+        o.put("message", s.message); o.put("lastPrice", s.lastPrice); o.put("lastTick", s.lastTick)
+        o.put("takerFeePct", s.takerFeePct); o.put("makerFeePct", s.makerFeePct)
+        o.put("feeRatesLive", s.feeRatesLive); o.put("equityUsdt", s.equityUsdt)
+        o.put("lastAdaptNote", s.lastAdaptNote); o.put("lastReject", s.lastReject)
+        o.put("blocksText", s.blocksText); o.put("portfolioHalt", s.portfolioHalt)
+        o.put("portfolioOpen", s.portfolioOpen); o.put("freshVeto", s.freshVeto)
+        o.put("anomalyText", s.anomalyText); o.put("chartCandles", candlesToJson(s.chartCandles.takeLast(150)))
+        return o
+    }
+
+    /** Б2: наполнение карточки серверным снимком. running остаётся false — локальных тиков нет. */
+    fun applyViewerJson(o: org.json.JSONObject) {
+        journal.clear(); dealJournal.clear()
+        pos = null; pending = null; closePending = null; ledger = null
+        restoreFrom(o)
+        running = false
+        equityUsdt = o.optDouble("equityUsdt")
+        feeRatesLive = o.optBoolean("feeRatesLive")
+        takerFeeRate = o.optDouble("takerFeePct", 0.055) / 100.0
+        makerFeeRate = o.optDouble("makerFeePct", 0.02) / 100.0
+        lastAdaptNote = o.optString("lastAdaptNote")
+        lastReject = o.optString("lastReject")
+        regimeStableBars = o.optInt("regimeBars")
+        portfolioHalt = o.optBoolean("portfolioHalt")
+        portfolioOpenCount = o.optInt("portfolioOpen")
+        anomalyText = o.optString("anomalyText")
+        candles1m = candlesFromJson(o.optJSONArray("chartCandles"))
+        val message = o.optString("message")
+        publish(message.ifBlank { "Серверный снимок" }, o.optDouble("lastPrice"), o.optLong("lastTick"))
+        _state.value = _state.value.copy(
+            status = o.optString("status", "STOPPED"), regime = o.optString("regime"),
+            regimeBars = o.optInt("regimeBars"), message = message,
+            lastPrice = o.optDouble("lastPrice"), lastTick = o.optLong("lastTick"),
+            blocksText = o.optString("blocksText"), freshVeto = o.optString("freshVeto"),
+            anomalyText = o.optString("anomalyText"), chartCandles = candles1m,
+        )
     }
 
     fun restoreFrom(o: org.json.JSONObject) {

@@ -126,6 +126,7 @@ object B1Capsule {
 
     /** Единая точка запуска (CryptoBotApp / HeadlessMain). Идемпотентно. */
     fun ensureLoop() {
+        if (Platform.serverViewerMode) return
         if (started) return
         started = true
         prefs = Platform.prefs()

@@ -33,6 +33,11 @@ class Prefs(
         get() = secure.getString("api_secret", "") ?: ""
         set(v) = secure.edit().putString("api_secret", v.filter { !it.isWhitespace() }).apply()
 
+    /** Токен серверного пульта Б2 — только в зашифрованном хранилище телефона. */
+    var panelToken: String
+        get() = secure.getString("panel_token", "") ?: ""
+        set(v) = secure.edit().putString("panel_token", v.filter { !it.isWhitespace() }).apply()
+
     // ---- Trading environment (MAINNET / DEMO / TESTNET) ----
     /**
      * Среда Bybit. У каждой среды свои API-ключи: ключ MAINNET не работает на

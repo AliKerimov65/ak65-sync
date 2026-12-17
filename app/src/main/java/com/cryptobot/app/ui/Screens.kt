@@ -53,6 +53,7 @@ import com.cryptobot.app.engine.BotsPerfSummary
 import com.cryptobot.app.engine.Ihg3Manager
 import com.cryptobot.app.engine.ScannerPerfStats
 import com.cryptobot.app.service.TradingService
+import com.cryptobot.app.remote.RemotePanel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -162,6 +163,9 @@ fun DashboardScreen() {
     val gridEnginesVer = gridBots
     val scannerEngine = remember { com.cryptobot.app.engine.ScannerOrderEngine.get() }
     val scannerOrders by scannerEngine.orders.collectAsState()
+    val remoteStatus by RemotePanel.status.collectAsState()
+    val remoteConnection by RemotePanel.connection.collectAsState()
+    val dashboardScope = rememberCoroutineScope()
     // R388 «ФИНАЛЬНЫЙ ДЕМОНТАЖ»: ScannerLoop изъят — сканирование ведут
     // капсулы Б1–Б4; строка «Сканирование рынка» показывает архивный статус.
 
@@ -170,7 +174,8 @@ fun DashboardScreen() {
         while (true) { kotlinx.coroutines.delay(3000); value = value + 1 }
     }
     @Suppress("UNUSED_EXPRESSION") tick
-    val serviceAlive = TradingService.isAlive
+    val serviceAlive = if (com.cryptobot.app.Platform.serverViewerMode)
+        remoteConnection.online else TradingService.isAlive
     val ihgRunning = gridBots.count { gridManager.statesOf(it.id)?.value?.running == true }
     val actaRunning = actaBots.count { actaManager.statesOf(it.id)?.value?.status == "RUNNING" }
 
@@ -184,7 +189,9 @@ fun DashboardScreen() {
         } else value = null
     }
 
-    val activeScanner = scannerOrders.count {
+    val activeScanner = if (com.cryptobot.app.Platform.serverViewerMode)
+        remoteStatus?.contours?.get("scan")?.optInt("ordersActive") ?: 0
+    else scannerOrders.count {
         it.status == com.cryptobot.app.data.ScannerOrderStatus.WORKING ||
             it.status == com.cryptobot.app.data.ScannerOrderStatus.SENT ||
             it.status == com.cryptobot.app.data.ScannerOrderStatus.PENDING_ENTRY
@@ -213,7 +220,9 @@ fun DashboardScreen() {
     // tick — пересчёт правила свежести суток (какой день UTC «сейчас»).
     val perfBlocks = remember(ihgStates, actaStates, scannerOrders, tick) {
         val now = System.currentTimeMillis()
-        val perf = ScannerPerfStats.compute(scannerOrders, prefs.loadScannerPerfCum(), now)
+        val perf = ScannerPerfStats.compute(
+            if (com.cryptobot.app.Platform.serverViewerMode) emptyList() else scannerOrders,
+            prefs.loadScannerPerfCum(), now)
         listOf(
             // R388: сканер демонтирован — «работает» больше не светим
             BotsPerfSummary.scannerBlock(perf.today, perf.total, false),
@@ -226,8 +235,9 @@ fun DashboardScreen() {
         item {
             CardBlock("Сервис ботов") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (serviceAlive) Text("● РАБОТАЕТ", color = Green, fontWeight = FontWeight.Bold)
-                    else Text("○ Остановлен", color = Muted, fontWeight = FontWeight.Bold)
+                    if (serviceAlive) Text(if (com.cryptobot.app.Platform.serverViewerMode) "● РАБОТАЕТ НА VPS" else "● РАБОТАЕТ",
+                        color = Green, fontWeight = FontWeight.Bold)
+                    else Text("○ Нет связи", color = Muted, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
                     Text(
                         when {
@@ -245,16 +255,24 @@ fun DashboardScreen() {
                         fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(6.dp))
-                Text("Фоновая работа ботов: IHG (вкладка «Боты»), АЦТА и трёхблочный " +
-                    "сканер AlgoTrading. Сканер также работает, пока открыто приложение.",
+                Text("Движок единый и находится на VPS: IHG, АЦТА и капсулы Б1–Б4. " +
+                    "Телефон — вьювер и пульт; остановка здесь останавливает только опрос, не торговлю.",
                     color = Muted, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
-                        onClick = { TradingService.start(context) },
+                        onClick = {
+                            if (com.cryptobot.app.Platform.serverViewerMode) {
+                                RemotePanel.setPolling(true)
+                                dashboardScope.launch { RemotePanel.refreshNow() }
+                            } else TradingService.start(context)
+                        },
                         colors = ButtonDefaults.buttonColors(containerColor = Green)
                     ) { Text("Запустить") }
-                    OutlinedButton(onClick = { TradingService.stop(context) }) { Text("Остановить") }
+                    OutlinedButton(onClick = {
+                        if (com.cryptobot.app.Platform.serverViewerMode) RemotePanel.setPolling(false)
+                        else TradingService.stop(context)
+                    }) { Text("Остановить") }
                 }
             }
         }
@@ -274,7 +292,14 @@ fun DashboardScreen() {
         // R384 «УЧЁТ ТРАФИКА»: каждый контур-потребитель сети отдельной
         // строкой — видно, кто сколько интернета ест (замер TrafficMeter)
         item {
-            val trafficRows = remember(tick) { com.cryptobot.app.data.TrafficMeter.snapshotAll() }
+            val trafficRows = remember(tick, remoteStatus) {
+                if (com.cryptobot.app.Platform.serverViewerMode)
+                    remoteStatus?.traffic?.map {
+                        com.cryptobot.app.data.TrafficMeter.Row(it.id, it.label, it.upBytes,
+                            it.downBytes, it.calls, it.lastAtMs)
+                    } ?: emptyList()
+                else com.cryptobot.app.data.TrafficMeter.snapshotAll()
+            }
             val trafficSince = remember(tick) { com.cryptobot.app.data.TrafficMeter.sinceMs() }
             CardBlock("📡 Учёт трафика (по контурам)") {
                 if (trafficRows.isEmpty()) {
@@ -327,7 +352,7 @@ fun DashboardScreen() {
                     }
                     // Сброс — двухтаповый (без диалога): тап → подтверждение → тап
                     var resetArm by remember { mutableStateOf(false) }
-                    TextButton(onClick = {
+                    TextButton(enabled = !com.cryptobot.app.Platform.serverViewerMode, onClick = {
                         if (resetArm) {
                             com.cryptobot.app.data.TrafficMeter.reset()
                             resetArm = false
@@ -350,10 +375,22 @@ fun DashboardScreen() {
         // Главной — полные журналы и рубильники живут на вкладках блоков в
         // AlgoTrading; здесь — оперативный срез «что сейчас делают капсулы»
         item {
-            val jB1 = remember(tick) { com.cryptobot.app.capsule.B1Capsule.journal().take(3) }
-            val jB2 = remember(tick) { com.cryptobot.app.capsule.B2Capsule.journal().take(3) }
-            val jB3 = remember(tick) { com.cryptobot.app.capsule.B3Capsule.journal().take(3) }
-            val jB4 = remember(tick) { com.cryptobot.app.capsule.B4Capsule.journal().take(3) }
+            val jB1 = remember(tick, remoteStatus) {
+                if (com.cryptobot.app.Platform.serverViewerMode)
+                    remoteStatus?.contours?.get("b1")?.optJSONArray("journal")?.let { a -> (0 until a.length()).map { a.optString(it) } }?.takeLast(3) ?: emptyList()
+                else com.cryptobot.app.capsule.B1Capsule.journal().take(3) }
+            val jB2 = remember(tick, remoteStatus) {
+                if (com.cryptobot.app.Platform.serverViewerMode)
+                    remoteStatus?.contours?.get("b2")?.optJSONArray("journal")?.let { a -> (0 until a.length()).map { a.optString(it) } }?.takeLast(3) ?: emptyList()
+                else com.cryptobot.app.capsule.B2Capsule.journal().take(3) }
+            val jB3 = remember(tick, remoteStatus) {
+                if (com.cryptobot.app.Platform.serverViewerMode)
+                    remoteStatus?.contours?.get("b3")?.optJSONArray("journal")?.let { a -> (0 until a.length()).map { a.optString(it) } }?.takeLast(3) ?: emptyList()
+                else com.cryptobot.app.capsule.B3Capsule.journal().take(3) }
+            val jB4 = remember(tick, remoteStatus) {
+                if (com.cryptobot.app.Platform.serverViewerMode)
+                    remoteStatus?.contours?.get("b4")?.optJSONArray("journal")?.let { a -> (0 until a.length()).map { a.optString(it) } }?.takeLast(3) ?: emptyList()
+                else com.cryptobot.app.capsule.B4Capsule.journal().take(3) }
             CardBlock("📒 Журналы капсул") {
                 Text("Последние записи автономных контуров. Полные журналы, " +
                     "открытые монеты и рубильники — AlgoTrading → кнопка блока.",
@@ -434,6 +471,9 @@ fun SettingsScreen() {
     var keyCheckResult by remember { mutableStateOf<String?>(null) }
     var keyCheckOk by remember { mutableStateOf(false) }
     var keyChecking by remember { mutableStateOf(false) }
+    var panelToken by remember { mutableStateOf("") }
+    var panelTokenVisible by remember { mutableStateOf(false) }
+    var hasPanelToken by remember { mutableStateOf(prefs.panelToken.isNotBlank()) }
     val settingsScope = rememberCoroutineScope()
     // Признак того, что ключи лежат в незашифрованном fallback-хранилище
     // (EncryptedSharedPreferences недоступен на устройстве). При незащищённом
@@ -441,6 +481,38 @@ fun SettingsScreen() {
     val insecureStorage = prefs.insecureStorage
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
+        CardBlock("Серверный движок · пульт A65") {
+            val connection by RemotePanel.connection.collectAsState()
+            Text("https://a65.aniigb.ru · токен хранится в зашифрованном secure_prefs. " +
+                "Телефонные торговые циклы выключены; экраны получают снимки VPS каждые 5 секунд.",
+                color = Muted, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = panelToken,
+                onValueChange = { panelToken = it.filter { c -> !c.isWhitespace() } },
+                label = { Text("Токен пульта") },
+                placeholder = { if (hasPanelToken) Text("•••••••• сохранён", color = Muted) },
+                visualTransformation = if (panelTokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = { TextButton(onClick = { panelTokenVisible = !panelTokenVisible }) {
+                    Text(if (panelTokenVisible) "Скрыть" else "Показать")
+                } },
+                modifier = Modifier.fillMaxWidth(), singleLine = true)
+            Spacer(Modifier.height(6.dp))
+            Button(onClick = {
+                if (panelToken.isNotBlank()) {
+                    prefs.panelToken = panelToken.trim()
+                    panelToken = ""
+                    hasPanelToken = true
+                }
+                RemotePanel.reconfigure()
+            }, enabled = panelToken.isNotBlank() || hasPanelToken, modifier = Modifier.fillMaxWidth()) {
+                Text(if (hasPanelToken && panelToken.isBlank()) "Проверить подключение" else "Сохранить и подключить")
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(if (connection.online) "● Сервер на связи · uptime ${connection.uptimeSec / 60} мин"
+                else "○ Нет связи" + (if (connection.error.isNotBlank()) " · ${connection.error}" else ""),
+                color = if (connection.online) Green else Orange, style = MaterialTheme.typography.bodySmall)
+        }
         CardBlock("API-ключи Bybit (шифруются на устройстве)") {
             OutlinedTextField(
                 apiKey.filter { !it.isWhitespace() }.also { if (it != apiKey) apiKey = it },
@@ -594,7 +666,8 @@ fun SettingsScreen() {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Реальная торговля (LIVE)")
-                Spacer(Modifier.weight(1f)); Switch(liveEnabled, { liveEnabled = it })
+                Spacer(Modifier.weight(1f)); Switch(liveEnabled, { liveEnabled = it },
+                    enabled = !com.cryptobot.app.Platform.serverViewerMode)
             }
             if (liveEnabled && !keyCheckOk) {
                 Spacer(Modifier.height(4.dp))

@@ -101,6 +101,7 @@ object B2Capsule {
     fun isEnabled(): Boolean = Platform.prefs().b2cEnabled
 
     fun ensureLoop() {
+        if (Platform.serverViewerMode) return
         if (started) return
         started = true
         prefs = Platform.prefs()

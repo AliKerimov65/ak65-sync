@@ -38,6 +38,12 @@ class Ihg3Engine(
         config = updated.normalized()
     }
 
+    /** Б2: публикация серверного снимка без запуска локального торгового цикла. */
+    fun applyViewerState(snapshot: Ihg3State) {
+        require(snapshot.botId == config.id && snapshot.symbol == config.symbol) { "viewer state identity mismatch" }
+        _state.value = snapshot
+    }
+
     fun updatePortfolioRisk(equity: Double, margin: Double) {
         portfolioEquity = equity
         portfolioMargin = margin

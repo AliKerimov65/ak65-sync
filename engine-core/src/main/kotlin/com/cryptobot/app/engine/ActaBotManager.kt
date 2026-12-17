@@ -35,24 +35,26 @@ class ActaBotManager private constructor() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     init {
-        // R164 (Э4): контурный журнал — персистентность через Prefs
-        ActaContourJournal.attach(prefs)
-        // R164 (Э1): провайдер занятости — позиции/ордера РАБОТАЮЩИХ АЦТА-ботов
-        PortfolioOccupancy.register {
-            runCatching {
-                engines.values.filter { it.running }.mapNotNull { e ->
-                    val st = e.state.value
-                    when {
-                        st.pos != null -> e.config.symbol to
-                            PortfolioOccupancy.Occupant("АЦТА", "открытая позиция АЦТА-бота")
-                        st.pending != null -> e.config.symbol to
-                            PortfolioOccupancy.Occupant("АЦТА", "висящий ордер входа АЦТА-бота")
-                        else -> null
-                    }
-                }.toMap()
-            }.getOrDefault(emptyMap())
+        if (!Platform.serverViewerMode) {
+            // R164 (Э4): контурный журнал — персистентность через Prefs
+            ActaContourJournal.attach(prefs)
+            // R164 (Э1): провайдер занятости — позиции/ордера РАБОТАЮЩИХ АЦТА-ботов
+            PortfolioOccupancy.register {
+                runCatching {
+                    engines.values.filter { it.running }.mapNotNull { e ->
+                        val st = e.state.value
+                        when {
+                            st.pos != null -> e.config.symbol to
+                                PortfolioOccupancy.Occupant("АЦТА", "открытая позиция АЦТА-бота")
+                            st.pending != null -> e.config.symbol to
+                                PortfolioOccupancy.Occupant("АЦТА", "висящий ордер входа АЦТА-бота")
+                            else -> null
+                        }
+                    }.toMap()
+                }.getOrDefault(emptyMap())
+            }
+            ensureOccupancyLoop()
         }
-        ensureOccupancyLoop()
     }
 
     // R164 (Э1): биржевая сверка занятости — раз в 5 мин; ошибка API = занято
@@ -76,13 +78,15 @@ class ActaBotManager private constructor() {
 
     private val engines = mutableMapOf<String, ActaBotEngine>()
 
-    private val _bots = MutableStateFlow(prefs.loadActaBots())
+    private val _bots = MutableStateFlow(
+        if (Platform.serverViewerMode) emptyList() else prefs.loadActaBots())
     val bots: StateFlow<List<ActaConfig>> = _bots
 
     // R153: журнал АЦТА — суточный цикл (TTL 24ч, JournalCycle), переживает
     // перезапуск (SharedPreferences); раньше был только в памяти и обнулялся
     private val journalTs =
-        java.util.concurrent.CopyOnWriteArrayList<Pair<Long, String>>(prefs.loadActaEventsTs())
+        java.util.concurrent.CopyOnWriteArrayList<Pair<Long, String>>(
+            if (Platform.serverViewerMode) emptyList() else prefs.loadActaEventsTs())
     private val _events = MutableStateFlow<List<String>>(journalTs.map { it.second })
     val events: StateFlow<List<String>> = _events
 
@@ -106,6 +110,7 @@ class ActaBotManager private constructor() {
     private val lastTickDispatch = mutableMapOf<String, Long>()
 
     fun statesOf(id: String): StateFlow<ActaState>? = engines[id]?.state
+    fun viewerStateJson(id: String): org.json.JSONObject? = engines[id]?.viewerJson()
 
     /** R147: экспорт персонального журнала АЦТА-бота (события + циклы). */
     fun exportBotJournal(id: String): String {
@@ -158,6 +163,7 @@ class ActaBotManager private constructor() {
     }
 
     fun addBot(config: ActaConfig) {
+        if (Platform.serverViewerMode) return
         val dup = _bots.value.firstOrNull { it.symbol == config.symbol && it.id != config.id }
         if (dup != null) {
             pushEvent("⛔ ${config.symbol}: бот по этой паре уже существует — §2.1: одна пара = один цикл")
@@ -174,6 +180,7 @@ class ActaBotManager private constructor() {
         _bots.value.filter { engines[it.id]?.running == true }.map { it.symbol }.toSet()
 
     fun removeBot(id: String) {
+        if (Platform.serverViewerMode) return
         stopBot(id)
         engines.remove(id)
         prefs.clearActaSnap(id)
@@ -186,6 +193,7 @@ class ActaBotManager private constructor() {
     private val startMutexes = mutableMapOf<String, Mutex>()
 
     fun startBot(id: String) {
+        if (Platform.serverViewerMode) return
         val config = _bots.value.firstOrNull { it.id == id } ?: return
         // Идемпотентность: работающий движок не пересоздаём (дубли запуска, батч B)
         if (engines[id]?.running == true) {
@@ -366,6 +374,7 @@ class ActaBotManager private constructor() {
     }
 
     fun stopBot(id: String) {
+        if (Platform.serverViewerMode) return
         detachTickFeed(id)
         engines[id]?.let { engine ->
             // R132 (аудит Д3): живой maker-ордер нельзя бросать на бирже без надзора —
@@ -389,6 +398,7 @@ class ActaBotManager private constructor() {
     }
 
     fun stopAll() {
+        if (Platform.serverViewerMode) return
         engines.keys.toList().forEach { detachTickFeed(it) }
         engines.values.forEach {
             if (it.running) it.stop("Остановка всех ботов")
@@ -399,8 +409,24 @@ class ActaBotManager private constructor() {
         priceLoopJob = null
     }
 
+    /** Б2: серверные конфиги и полные состояния для существующих Compose-карточек. */
+    fun applyRemoteSnapshot(items: List<Pair<ActaConfig, org.json.JSONObject>>, sharedJournal: List<String>) {
+        if (!Platform.serverViewerMode) return
+        val configs = items.map { it.first }
+        val ids = configs.mapTo(HashSet()) { it.id }
+        engines.keys.filter { it !in ids }.forEach { engines.remove(it) }
+        items.forEach { (config, json) ->
+            val engine = engines.getOrPut(config.id) {
+                ActaBotEngine(config, BybitApi("", "", BybitEnv.MAINNET)) { }
+            }
+            engine.applyViewerJson(json)
+        }
+        if (_bots.value != configs) _bots.value = configs
+        _events.value = sharedJournal
+    }
+
     fun resumeIfNeeded() {
-        if (!prefs.actaBotsWereRunning) return
+        if (Platform.serverViewerMode || !prefs.actaBotsWereRunning) return
         _bots.value.forEach { startBot(it.id) }
     }
 

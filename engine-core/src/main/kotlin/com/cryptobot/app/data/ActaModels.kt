@@ -19,6 +19,21 @@ data class ActaConfig(
     val plan: ActaTradePlan? = null,
 )
 
+fun actaConfigToJson(c: ActaConfig): org.json.JSONObject = org.json.JSONObject().apply {
+    put("id", c.id); put("symbol", c.symbol); put("riskPct", c.riskPct)
+    put("rangeModuleOn", c.rangeModuleOn); put("paperMode", c.paperMode)
+    put("targetPnlUsdt", c.targetPnlUsdt ?: 0.0)
+    c.plan?.let { put("plan", it.toJson()) }
+}
+
+fun actaConfigFromJson(o: org.json.JSONObject): ActaConfig = ActaConfig(
+    id = o.getString("id"), symbol = o.getString("symbol"),
+    riskPct = o.optDouble("riskPct", 0.0075).coerceIn(0.005, 0.01),
+    rangeModuleOn = o.optBoolean("rangeModuleOn"), paperMode = o.optBoolean("paperMode", true),
+    targetPnlUsdt = o.optDouble("targetPnlUsdt").takeIf { it > 0 },
+    plan = ActaTradePlan.fromJson(o.optJSONObject("plan")),
+)
+
 /** Открытая/сопровождаемая позиция АЦТА (одна на движок). */
 data class ActaPosition(
     val side: Side,

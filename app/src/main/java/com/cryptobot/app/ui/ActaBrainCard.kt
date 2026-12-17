@@ -15,10 +15,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,8 +28,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.cryptobot.app.Platform
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.engine.ActaBrainManager
+import com.cryptobot.app.remote.RemotePanel
+import kotlinx.coroutines.launch
 
 // ═══ R276 «ЕДИНЫЙ МОЗГ»: карточка мета-контура в шапке вкладки АЦТА ═══
 // Переключатели «Запуск» и «Симуляция/Live» — сразу в шапке («под ключ»:
@@ -52,6 +57,17 @@ fun ActaBrainCard(prefs: Prefs) {
     var autostart by remember { mutableStateOf(prefs.brainAutostart) }
     var slots by remember { mutableStateOf(prefs.brainSlots.coerceIn(1, 3)) }   // R276: потолок 3
     var showReset by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val serverStatus by RemotePanel.status.collectAsState()
+    val remoteBrain = serverStatus?.contours?.get("brain")?.optJSONObject("remote")
+    if (Platform.serverViewerMode) {
+        LaunchedEffect(ui.enabled) { enabled = ui.enabled }
+        LaunchedEffect(ui.slots) { slots = ui.slots.coerceIn(1, 3) }
+        LaunchedEffect(remoteBrain?.optBoolean("autostart", true)) {
+            autostart = remoteBrain?.optBoolean("autostart", true) ?: true
+        }
+        LaunchedEffect(Unit) { live = false }
+    }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
@@ -81,13 +97,16 @@ fun ActaBrainCard(prefs: Prefs) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("Запуск", color = BrainGreen, modifier = Modifier.weight(1f))
                 Switch(checked = enabled, onCheckedChange = {
-                    enabled = it; prefs.brainEnabled = it
+                    enabled = it
+                    if (Platform.serverViewerMode) scope.launch {
+                        RemotePanel.post("/api/brain", mapOf("action" to "set", "enabled" to if (it) "1" else "0"))
+                    } else prefs.brainEnabled = it
                 })
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(if (live) "Режим: LIVE — реальные сделки" else "Режим: СИМУЛЯЦИЯ (paper)",
                     color = if (live) BrainOrange else BrainBlue, modifier = Modifier.weight(1f))
-                Switch(checked = live, onCheckedChange = {
+                Switch(checked = live, enabled = !Platform.serverViewerMode, onCheckedChange = {
                     live = it; prefs.brainLive = it
                 })
             }
@@ -98,7 +117,10 @@ fun ActaBrainCard(prefs: Prefs) {
                 Text("Автозапуск с приложением",
                     color = BrainGreen, modifier = Modifier.weight(1f))
                 Switch(checked = autostart, onCheckedChange = {
-                    autostart = it; prefs.brainAutostart = it
+                    autostart = it
+                    if (Platform.serverViewerMode) scope.launch {
+                        RemotePanel.post("/api/brain", mapOf("action" to "set", "autostart" to if (it) "1" else "0"))
+                    } else prefs.brainAutostart = it
                 })
             }
             // R276: потолок слотов — ТЗ «не более трёх монет»; выбор 1/2/3
@@ -110,7 +132,12 @@ fun ActaBrainCard(prefs: Prefs) {
                         "  $n  ",
                         color = if (slots == n) Color.White else BrainMuted,
                         fontWeight = if (slots == n) FontWeight.Bold else FontWeight.Normal,
-                        modifier = Modifier.clickable { slots = n; prefs.brainSlots = n }
+                        modifier = Modifier.clickable {
+                            slots = n
+                            if (Platform.serverViewerMode) scope.launch {
+                                RemotePanel.post("/api/brain", mapOf("action" to "set", "slots" to n.toString()))
+                            } else prefs.brainSlots = n
+                        }
                     )
                 }
             }
@@ -167,7 +194,9 @@ fun ActaBrainCard(prefs: Prefs) {
                     },
                     confirmButton = {
                         TextButton(onClick = {
-                            brain.resetStatistics()
+                            if (Platform.serverViewerMode) scope.launch {
+                                RemotePanel.post("/api/brain", mapOf("action" to "reset"))
+                            } else brain.resetStatistics()
                             showReset = false
                         }) { Text("Обнулить статистику", color = BrainRed) }
                     },

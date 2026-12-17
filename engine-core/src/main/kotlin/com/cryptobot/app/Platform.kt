@@ -11,6 +11,14 @@ import com.cryptobot.app.data.Prefs
  */
 object Platform {
 
+    /**
+     * Android работает только как вьювер серверного движка (R427, Б2).
+     * Устанавливается приложением ДО создания любого менеджера: локальные
+     * торговые циклы, восстановление риска и фоновые капсулы в этом режиме
+     * запрещены. На VPS всегда false.
+     */
+    @Volatile var serverViewerMode: Boolean = false
+
     /** Снимок зеркала IHG для WalletMirror (app-поставщик Ihg3Manager). */
     data class IhgPeekSnap(
         val equity: Double,

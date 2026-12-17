@@ -33,6 +33,26 @@ data class Candle(
     val volume: Double,
 )
 
+/** Общий компактный JSON свечей для серверного зеркала Б2. */
+fun candlesToJson(items: List<Candle>): org.json.JSONArray =
+    org.json.JSONArray().also { arr ->
+        items.forEach { c ->
+            arr.put(org.json.JSONArray().put(c.startTime).put(c.open).put(c.high)
+                .put(c.low).put(c.close).put(c.volume))
+        }
+    }
+
+fun candlesFromJson(arr: org.json.JSONArray?): List<Candle> {
+    if (arr == null) return emptyList()
+    return (0 until arr.length()).mapNotNull { i ->
+        val a = arr.optJSONArray(i) ?: return@mapNotNull null
+        if (a.length() < 6) return@mapNotNull null
+        val values = (1..5).map { a.optDouble(it, Double.NaN) }
+        if (values.any { !it.isFinite() }) return@mapNotNull null
+        Candle(a.optLong(0), values[0], values[1], values[2], values[3], values[4])
+    }
+}
+
 data class PositionInfo(
     val symbol: String,
     val side: Side,

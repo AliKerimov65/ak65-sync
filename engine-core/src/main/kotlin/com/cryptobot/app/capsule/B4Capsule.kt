@@ -266,6 +266,7 @@ object B4Capsule {
 
     /** Единая точка запуска (CryptoBotApp). Идемпотентно. */
     fun ensureLoop() {
+        if (Platform.serverViewerMode) return
         if (started) return
         started = true
         prefs = Platform.prefs()

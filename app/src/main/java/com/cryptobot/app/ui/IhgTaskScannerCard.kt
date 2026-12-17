@@ -14,6 +14,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cryptobot.app.engine.Ihg3ScanStatus
 import com.cryptobot.app.engine.Ihg3Scanner
+import com.cryptobot.app.remote.RemotePanel
 import kotlinx.coroutines.launch
 
 private val ScanGreen = Color(0xFF3FB950)
@@ -92,7 +93,10 @@ private fun Ihg3ScanRow(scanner: Ihg3Scanner, task: Ihg3ScanStatus) {
             if (task.lastError.isNotBlank()) Text(task.lastError, color = ScanRed, style = MaterialTheme.typography.bodySmall)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 OutlinedButton(enabled = !refresh && !task.inFlight, onClick = { scope.launch {
-                    refresh = true; try { scanner.refreshTaskNow(task.task.botId) } finally { refresh = false }
+                    refresh = true
+                    try {
+                        RemotePanel.post("/api/ihg", mapOf("action" to "refresh", "id" to task.task.botId))
+                    } finally { refresh = false }
                 } }) { Text(if (refresh || task.inFlight) "Обновление…" else "Обновить монету") }
             }
         }

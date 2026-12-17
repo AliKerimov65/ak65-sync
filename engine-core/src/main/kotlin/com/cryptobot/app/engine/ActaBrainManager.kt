@@ -101,6 +101,41 @@ class ActaBrainManager private constructor() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui
+
+    fun remoteUiJson(): JSONObject = JSONObject().apply {
+        val s = _ui.value
+        put("enabled", prefs.brainEnabled); put("live", prefs.brainLive)
+        put("autostart", prefs.brainAutostart); put("slots", prefs.brainSlots)
+        put("phase", s.phase); put("phaseDetail", s.phaseDetail)
+        put("active", JSONArray(s.active)); put("kazna", s.kazna); put("dayPnl", s.dayPnl)
+        put("cyclesTotal", s.cyclesTotal); put("cyclesWon", s.cyclesWon)
+        put("consecLosses", s.consecLosses); put("riskMul", s.riskMul)
+        put("pauseLeftMs", s.pauseLeftMs); put("shieldOn", s.shieldOn)
+        put("candidates", JSONArray(s.candidates)); put("lastEpisodes", JSONArray(s.lastEpisodes))
+        put("scannerError", s.scannerError); put("scannerNote", s.scannerNote)
+        put("statsResetAtMs", s.statsResetAtMs)
+    }
+
+    fun applyRemoteUi(o: JSONObject) {
+        if (!Platform.serverViewerMode) return
+        fun strings(key: String): List<String> {
+            val a = o.optJSONArray(key) ?: return emptyList()
+            return (0 until a.length()).map { a.optString(it) }
+        }
+        _ui.value = UiState(
+            enabled = o.optBoolean("enabled", true), live = false,
+            slots = o.optInt("slots", 2), phase = o.optString("phase"),
+            phaseDetail = o.optString("phaseDetail"), active = strings("active"),
+            kazna = o.optDouble("kazna"), dayPnl = o.optDouble("dayPnl"),
+            cyclesTotal = o.optInt("cyclesTotal"), cyclesWon = o.optInt("cyclesWon"),
+            consecLosses = o.optInt("consecLosses"), riskMul = o.optDouble("riskMul", 1.0),
+            pauseLeftMs = o.optLong("pauseLeftMs"), shieldOn = o.optBoolean("shieldOn"),
+            candidates = strings("candidates"), lastEpisodes = strings("lastEpisodes"),
+            scannerError = o.optString("scannerError"), scannerNote = o.optString("scannerNote"),
+            statsResetAtMs = o.optLong("statsResetAtMs"),
+        )
+    }
+
     private val plans = mutableMapOf<String, ActaBrainScanner.Candidate>()
     private val armedMs = mutableMapOf<String, Long>()
     private val symbolQuar = mutableMapOf<String, Long>()   // R228: карантин символа → до (мс)
@@ -151,6 +186,11 @@ class ActaBrainManager private constructor() {
     @Synchronized private fun start() {
         if (loopStarted) return
         loopStarted = true
+        if (Platform.serverViewerMode) {
+            _ui.value = _ui.value.copy(enabled = prefs.brainEnabled, live = false,
+                slots = prefs.brainSlots)
+            return
+        }
         prefs.clearBrainLegacyKeys()   // R276: зачистка следов снятых контуров (разово, идемпотентно)
         val statsReset = prefs.migrateActaBrainStatisticsIfNeeded()
         ActaContourJournal.attach(prefs)
@@ -446,6 +486,7 @@ class ActaBrainManager private constructor() {
 
     /** Ручной сброс только внутренней статистики/обучения. Позиции, ордера и баланс не затрагиваются. */
     fun resetStatistics() {
+        if (Platform.serverViewerMode) return
         prefs.resetActaBrainStatistics()
         _ui.value = _ui.value.copy(
             kazna = 0.0, dayPnl = 0.0, cyclesTotal = 0, cyclesWon = 0,

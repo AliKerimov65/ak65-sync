@@ -99,6 +99,10 @@ private fun pfText(pf: Double?): String = when {
  */
 @Composable
 fun AlgoTradingScreen() {
+    if (com.cryptobot.app.Platform.serverViewerMode) {
+        RemoteAlgoTradingScreen()
+        return
+    }
     val context = LocalContext.current
     val prefs = remember { PrefsAndroid.from(context) }
     val engine = remember { ScannerOrderEngine.get() }

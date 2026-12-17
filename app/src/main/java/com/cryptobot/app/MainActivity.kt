@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
         }
         // Просим исключить приложение из оптимизации батареи (критично для фоновой торговли)
         val pm = getSystemService(POWER_SERVICE) as PowerManager
-        if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+        if (!Platform.serverViewerMode && !pm.isIgnoringBatteryOptimizations(packageName)) {
             runCatching {
                 startActivity(
                     Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)

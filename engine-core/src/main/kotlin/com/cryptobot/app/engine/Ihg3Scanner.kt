@@ -33,6 +33,7 @@ class Ihg3Scanner private constructor() {
 
     @Synchronized
     fun ensureRunning() {
+        if (com.cryptobot.app.Platform.serverViewerMode) return
         if (started) return
         started = true
         scope.launch {
@@ -48,6 +49,19 @@ class Ihg3Scanner private constructor() {
 
     fun snapshot(botId: String): Ihg3Snapshot? = snapshotFlow(botId).value
     fun taskCount(): Int = tasks.size
+
+    fun applyRemoteSnapshot(remoteTasks: List<Ihg3ScanStatus>, snapshots: Map<String, Ihg3Snapshot>) {
+        if (!com.cryptobot.app.Platform.serverViewerMode) return
+        tasks.clear(); statuses.clear()
+        remoteTasks.forEach { st ->
+            tasks[st.task.botId] = st.task
+            statuses[st.task.botId] = st
+        }
+        val ids = remoteTasks.mapTo(HashSet()) { it.task.botId }
+        flows.keys.filter { it !in ids }.forEach { flows.remove(it) }
+        snapshots.forEach { (id, snap) -> snapshotFlow(id).value = snap }
+        publishStatus()
+    }
 
     fun upsertTask(botId: String, symbol: String, phase: Ihg3Phase) {
         if (phase == Ihg3Phase.T4) { removeTask(botId); return }

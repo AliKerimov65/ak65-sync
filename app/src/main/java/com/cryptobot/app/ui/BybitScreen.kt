@@ -68,7 +68,10 @@ fun BybitScreen() {
     val prefs = remember { PrefsAndroid.from(context) }
     val hasKeys = remember { prefs.apiKey.isNotBlank() }
     // R96: фоновое независимое наблюдение «Оценки монеты» (идемпотентно)
-    remember { ScoutWatcher.ensureLoop(); true }
+    remember {
+        if (!com.cryptobot.app.Platform.serverViewerMode) ScoutWatcher.ensureLoop()
+        true
+    }
     val envName = remember {
         if (prefs.environment == BybitEnv.TESTNET) "TESTNET" else "MAINNET"
     }

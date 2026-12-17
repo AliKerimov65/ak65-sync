@@ -42,6 +42,11 @@ class TradingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (com.cryptobot.app.Platform.serverViewerMode) {
+            isAlive = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> {
                 isAlive = false
@@ -125,6 +130,7 @@ class TradingService : Service() {
             private set
 
         fun start(context: Context) {
+            if (com.cryptobot.app.Platform.serverViewerMode) return
             runCatching {
                 val i = Intent(context, TradingService::class.java)
                 if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(i) else context.startService(i)
@@ -137,7 +143,8 @@ class TradingService : Service() {
 
         /** Восстанавливать сервис только если пользователь явно запускал ботов (fail-closed). */
         fun shouldRestore(prefs: Prefs): Boolean =
-            prefs.gridBotsWereRunning || prefs.actaBotsWereRunning
+            !com.cryptobot.app.Platform.serverViewerMode &&
+                (prefs.gridBotsWereRunning || prefs.actaBotsWereRunning)
     }
 }
 

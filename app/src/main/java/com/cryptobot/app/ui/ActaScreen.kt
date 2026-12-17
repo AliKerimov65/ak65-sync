@@ -44,6 +44,7 @@ import com.cryptobot.app.data.Side
 import com.cryptobot.app.engine.ActaBotManager
 import com.cryptobot.app.engine.BotsPerfSummary
 import com.cryptobot.app.service.TradingService
+import com.cryptobot.app.remote.RemotePanel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -469,7 +470,7 @@ private fun ActaCreateForm(prefs: Prefs, manager: ActaBotManager,
                          else "Полная логика без реальных ордеров; maker-вход моделируется проходом цены сквозь лимит",
                         color = ActaMuted, style = MaterialTheme.typography.bodySmall)
                 }
-                Switch(liveMode, { liveMode = it })
+                Switch(liveMode, { liveMode = it }, enabled = false)
             }
             if (liveMode) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -491,20 +492,28 @@ private fun ActaCreateForm(prefs: Prefs, manager: ActaBotManager,
                         else -> null
                     }
                     if (error != null) return@Button
-                    val cfg = ActaConfig(
-                        id = UUID.randomUUID().toString().take(8),
-                        symbol = symbol,
-                        riskPct = listOf(0.005, 0.0075, 0.01)[riskSel],
-                        rangeModuleOn = rangeOn,
-                        paperMode = !liveMode,
-                        targetPnlUsdt = fNumA(targetPnl),
-                    )
-                    manager.addBot(cfg)
+                    val riskPct = listOf(0.005, 0.0075, 0.01)[riskSel]
                     scope.launch {
-                        manager.startBot(cfg.id)
-                        TradingService.start(com.cryptobot.app.CryptoBotApp.instance)
+                        val body = org.json.JSONObject()
+                            .put("symbol", symbol).put("riskPct", riskPct * 100.0)
+                            .put("rangeModuleOn", rangeOn).put("paperMode", true)
+                            .put("targetPnlUsdt", fNumA(targetPnl) ?: 0.0)
+                        val added = RemotePanel.post("/api/acta", mapOf("action" to "add"), body)
+                        if (added.isFailure) {
+                            error = added.exceptionOrNull()?.message ?: "Сервер отклонил создание"
+                            return@launch
+                        }
+                        // Новый идентификатор присваивает сервер; свежий состав уже
+                        // зеркалится post() → старт по symbol запрещён, поэтому берём id.
+                        val cfg = ActaBotManager.get().bots.value.firstOrNull { it.symbol == symbol }
+                        if (cfg == null) {
+                            error = "Бот создан, но снимок состава ещё не получен — нажмите Старт в карточке"
+                            return@launch
+                        }
+                        val started = RemotePanel.post("/api/acta", mapOf("action" to "start", "id" to cfg.id))
+                        error = started.exceptionOrNull()?.message
+                        if (started.isSuccess) onDone()
                     }
-                    onDone()
                 },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Создать и запустить") }
@@ -517,6 +526,8 @@ private fun ActaCreateForm(prefs: Prefs, manager: ActaBotManager,
 @Composable
 private fun ActaBotCard(config: ActaConfig, flow: StateFlow<ActaState>?, manager: ActaBotManager) {
     val state = (flow?.collectAsState()?.value) ?: ActaState(id = config.id)
+    val scope = rememberCoroutineScope()
+    var commandError by remember(config.id) { mutableStateOf("") }
     val price = state.lastPrice
     val posPnl = state.pos?.let { p ->
         if (price > 0 && p.entry > 0)
@@ -693,12 +704,21 @@ private fun ActaBotCard(config: ActaConfig, flow: StateFlow<ActaState>?, manager
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
-                    if (state.status == "RUNNING") manager.stopBot(config.id) else manager.startBot(config.id)
+                    val action = if (state.status == "RUNNING") "stop" else "start"
+                    scope.launch {
+                        commandError = RemotePanel.post("/api/acta", mapOf("action" to action, "id" to config.id))
+                            .exceptionOrNull()?.message ?: ""
+                    }
                 }) { Text(if (state.status == "RUNNING") "Стоп" else "Старт", color = ActaBlue) }
-                OutlinedButton(onClick = { manager.removeBot(config.id) }) {
-                    Text("Удалить", color = ActaRed)
-                }
+                OutlinedButton(enabled = state.pos == null, onClick = {
+                    scope.launch {
+                        commandError = RemotePanel.post("/api/acta", mapOf("action" to "remove", "id" to config.id))
+                            .exceptionOrNull()?.message ?: ""
+                    }
+                }) { Text("Удалить", color = ActaRed) }
             }
+            if (commandError.isNotBlank()) Text(commandError, color = ActaRed,
+                style = MaterialTheme.typography.bodySmall)
         }
     }
 }
