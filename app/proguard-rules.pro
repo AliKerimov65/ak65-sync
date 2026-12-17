@@ -7,3 +7,13 @@
 -dontwarn okio.**
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn com.google.crypto.tink.**
+
+# В viewer нет локальных траекторий и советника. ActaBotManager.get() в общем
+# engine-core регистрирует эти серверные hook'и безусловно; без правила R8
+# удерживает цепочку TrajectoryTracker → PositionAdvisor → AdvisorPowers →
+# ScannerOrderEngine. Утверждение применяется ТОЛЬКО к Android APK: вызовы
+# viewer не использует, а server shadowJar эти правила не читает.
+-assumenosideeffects class com.cryptobot.app.engine.TrajectoryTracker {
+    public void registerProvider(...);
+    public void attach();
+}

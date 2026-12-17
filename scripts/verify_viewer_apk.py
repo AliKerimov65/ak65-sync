@@ -30,6 +30,9 @@ for descriptor in (
     b"Lcom/cryptobot/app/capsule/",
     b"Lcom/cryptobot/app/service/TradingService;",
     b"Lcom/cryptobot/app/engine/ScannerOrderEngine;",
+    b"Lcom/cryptobot/app/engine/TrajectoryTracker;",
+    b"Lcom/cryptobot/app/engine/PositionAdvisor;",
+    b"Lcom/cryptobot/app/engine/AdvisorPowers;",
     b"Lcom/cryptobot/app/ui/TransferToServerCardKt;",
 ):
     if descriptor in dex:
