@@ -1,8 +1,8 @@
 package com.cryptobot.app.engine
 
-import android.content.Context
+import com.cryptobot.app.Platform
+
 import com.cryptobot.app.data.Prefs
-import com.cryptobot.app.data.PrefsAndroid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,11 +24,10 @@ data class Ihg3Portfolio(
 )
 
 /** Тонкий оркестратор: конфиги, подписки и журнал. Торгового цикла здесь нет. */
-class Ihg3Manager private constructor(context: Context) {
-    private val app = context.applicationContext
-    private val prefs = PrefsAndroid.from(app)
-    private val persister = Ihg3Persister(app)
-    private val scanner = Ihg3Scanner.get(app)
+class Ihg3Manager private constructor() {
+    private val prefs = Platform.prefs()
+    private val persister = Ihg3Persister()
+    private val scanner = Ihg3Scanner.get()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val engines = ConcurrentHashMap<String, Ihg3Engine>()
     private val jobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
@@ -207,8 +206,8 @@ class Ihg3Manager private constructor(context: Context) {
 
     companion object {
         @Volatile private var instance: Ihg3Manager? = null
-        fun get(context: Context): Ihg3Manager = instance ?: synchronized(this) {
-            instance ?: Ihg3Manager(context.applicationContext).also { instance = it }
+        fun get(): Ihg3Manager = instance ?: synchronized(this) {
+            instance ?: Ihg3Manager().also { instance = it }
         }
         fun peek(): Ihg3Manager? = instance
         private fun fmt(v: Double): String = if (v >= 1) "%.4f".format(Locale.US, v) else "%.8f".format(Locale.US, v)

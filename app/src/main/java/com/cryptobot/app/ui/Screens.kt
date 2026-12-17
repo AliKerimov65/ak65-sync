@@ -155,12 +155,12 @@ fun DashboardScreen() {
     val context = LocalContext.current
     val prefs = remember { PrefsAndroid.from(context) }
 
-    val gridManager = remember { Ihg3Manager.get(context) }
-    val actaManager = remember { ActaBotManager.get(context) }
+    val gridManager = remember { Ihg3Manager.get() }
+    val actaManager = remember { ActaBotManager.get() }
     val gridBots by gridManager.bots.collectAsState()
     val actaBots by actaManager.bots.collectAsState()
     val gridEnginesVer = gridBots
-    val scannerEngine = remember { com.cryptobot.app.engine.ScannerOrderEngine.get(context) }
+    val scannerEngine = remember { com.cryptobot.app.engine.ScannerOrderEngine.get() }
     val scannerOrders by scannerEngine.orders.collectAsState()
     // R388 «ФИНАЛЬНЫЙ ДЕМОНТАЖ»: ScannerLoop изъят — сканирование ведут
     // капсулы Б1–Б4; строка «Сканирование рынка» показывает архивный статус.
@@ -754,9 +754,9 @@ fun SettingsScreen() {
 @Composable
 private fun JournalsSection() {
     val context = LocalContext.current
-    val ihg = remember { com.cryptobot.app.engine.Ihg3Manager.get(context) }
-    val acta = remember { com.cryptobot.app.engine.ActaBotManager.get(context) }
-    val scanner = remember { com.cryptobot.app.engine.ScannerOrderEngine.get(context) }
+    val ihg = remember { com.cryptobot.app.engine.Ihg3Manager.get() }
+    val acta = remember { com.cryptobot.app.engine.ActaBotManager.get() }
+    val scanner = remember { com.cryptobot.app.engine.ScannerOrderEngine.get() }
     val ihgBots by ihg.bots.collectAsState()
     val botEvents by ihg.botEvents.collectAsState()
     val sharedEvents by ihg.events.collectAsState()

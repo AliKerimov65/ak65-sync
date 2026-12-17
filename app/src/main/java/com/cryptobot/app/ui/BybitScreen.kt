@@ -68,7 +68,7 @@ fun BybitScreen() {
     val prefs = remember { PrefsAndroid.from(context) }
     val hasKeys = remember { prefs.apiKey.isNotBlank() }
     // R96: фоновое независимое наблюдение «Оценки монеты» (идемпотентно)
-    remember { ScoutWatcher.ensureLoop(context); true }
+    remember { ScoutWatcher.ensureLoop(); true }
     val envName = remember {
         if (prefs.environment == BybitEnv.TESTNET) "TESTNET" else "MAINNET"
     }
@@ -91,8 +91,8 @@ fun BybitScreen() {
 
     // R92: позиции под управлением ботов/сканера — для них «Спасатель» работает
     // в режиме «только анализ» (не трогаем чужие позиции)
-    val actaMgr = remember { ActaBotManager.get(context) }
-    val ihgMgr = remember { Ihg3Manager.get(context) }
+    val actaMgr = remember { ActaBotManager.get() }
+    val ihgMgr = remember { Ihg3Manager.get() }
     val actaBots by actaMgr.bots.collectAsState()
     val ihgBots by ihgMgr.bots.collectAsState()
     val managedSymbols: Map<String, String> = run {

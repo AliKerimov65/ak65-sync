@@ -84,7 +84,7 @@ object AnalyticsSense {
     }
 
     /** Тестовый сброс (JVM-тесты): мост возвращается к пустым провайдерам. */
-    internal fun resetForTests() {
+    fun resetForTests() {
         wire({ emptyList() }, { ContourContext(0, 0, 0.0) }, { emptyMap() }, { emptyMap() })
     }
 

@@ -1,10 +1,10 @@
 package com.cryptobot.app.scout
 
-import android.content.Context
+import com.cryptobot.app.Platform
+
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.data.Prefs
-import com.cryptobot.app.data.PrefsAndroid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,14 +52,13 @@ object ScoutWatcher {
      * подхватываются без перезапуска.
      */
     @Synchronized
-    fun ensureLoop(context: Context) {
+    fun ensureLoop() {
         if (loopStarted) return
         loopStarted = true
-        val app = context.applicationContext
         // R384: проходы скаута — трафик контура «Скаут»
         scope.launch(com.cryptobot.app.data.TrafficMeter.asElement(
             com.cryptobot.app.data.TrafficMeter.SCOUT)) {
-            val prefs = PrefsAndroid.from(app)
+            val prefs = Platform.prefs()
             restore(prefs)
             var lastRun = 0L
             while (true) {
@@ -68,7 +67,7 @@ object ScoutWatcher {
                     .coerceIn(1, 24 * 60) * 60_000L
                 if (prefs.scoutWatchEnabled && prefs.apiKey.isNotBlank() &&
                     now - lastRun >= intervalMs && !sweeping) {
-                    runSweep(app)
+                    runSweep()
                     lastRun = System.currentTimeMillis()
                 }
                 delay(20_000)
@@ -90,16 +89,16 @@ object ScoutWatcher {
     }
 
     /** Скрыть алерт (пользователь разобрался) — с персистентностью. */
-    fun dismissAlert(context: Context, id: String) {
+    fun dismissAlert(id: String) {
         alerts.value = alerts.value.filter { it.id != id }
-        PrefsAndroid.from(context.applicationContext).scoutWatchAlertsJson =
+        Platform.prefs().scoutWatchAlertsJson =
             ScoutAlerts.alertsToJson(alerts.value)
     }
 
     /** Очистить все алерты. */
-    fun clearAlerts(context: Context) {
+    fun clearAlerts() {
         alerts.value = emptyList()
-        PrefsAndroid.from(context.applicationContext).scoutWatchAlertsJson = ""
+        Platform.prefs().scoutWatchAlertsJson = ""
     }
 
     /**
@@ -108,13 +107,12 @@ object ScoutWatcher {
      * портфеля); решения об алертах — ScoutAlerts.decide (дедуп внутри).
      * Потокобезопасно: повторный вход во время прохода пропускается.
      */
-    suspend fun runSweep(context: Context) {
+    suspend fun runSweep() {
         if (sweeping) return
         sweeping = true
         isRunning.value = true
         lastError.value = null
-        val app = context.applicationContext
-        val prefs = PrefsAndroid.from(app)
+        val prefs = Platform.prefs()
         try {
             if (prefs.apiKey.isBlank()) {
                 lastError.value = "API-ключи не заданы — наблюдение невозможно"
@@ -149,7 +147,7 @@ object ScoutWatcher {
                         if (alert != null) {
                             alerts.value = (listOf(alert) + alerts.value)
                                 .take(ScoutAlerts.MAX_ALERTS)
-                            ScoutPush.notify(app, alert)
+                            Platform.scoutPush?.invoke(alert)
                             next += WatchState(sym, rep.verdict.name, rep.direction,
                                 rep.rating, alert.atMs, alert.atMs, rep.direction)
                         } else {

@@ -1,13 +1,13 @@
 package com.cryptobot.app.engine
 
-import android.content.Context
+import com.cryptobot.app.Platform
+
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.ActaConfig
 import com.cryptobot.app.data.ActaState
 import com.cryptobot.app.data.Prefs
-import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.data.Ticker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,9 +29,9 @@ import kotlinx.coroutines.sync.withLock
  * монеты на старте и вето перед входом (Э2), профит-контур — доля прибыли
  * в общем эквити (Э3), контурный журнал (Э4), биржевая сверка занятости fail-closed.
  */
-class ActaBotManager private constructor(private val context: Context) {
+class ActaBotManager private constructor() {
 
-    private val prefs = PrefsAndroid.from(context)
+    private val prefs = Platform.prefs()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     init {
@@ -234,7 +234,7 @@ class ActaBotManager private constructor(private val context: Context) {
         // R226: дирижёр — честный итог цикла (все исходы, один раз на полное
         // закрытие); внутри отфильтровываются только боты дирижёра (id brain-*)
         engine.onCycleClosed = { net, reason, cid, trusted ->
-            ActaBrainManager.get(context).onCycleClosed(config.id, config.symbol, net, reason, cid, trusted)
+            ActaBrainManager.get().onCycleClosed(config.id, config.symbol, net, reason, cid, trusted)
         }
         // Восстановление kill-switch'ей/журнала — рестарт не создаёт амнезии (§2)
         prefs.loadActaSnap(config.id)?.let { snap ->
@@ -645,16 +645,16 @@ class ActaBotManager private constructor(private val context: Context) {
          *  траекторий не должен инициировать подсистему АЦТА. */
         fun peek(): ActaBotManager? = instance
 
-        fun get(context: Context): ActaBotManager =
+        fun get(): ActaBotManager =
             instance ?: synchronized(this) {
-                instance ?: ActaBotManager(context.applicationContext).also {
+                instance ?: ActaBotManager().also {
                     instance = it
                     // R291 «ТЕЛЕМЕТРИЯ ТРАЕКТОРИЙ»: read-only витрина позиций
                     // АЦТА для блок-агностичного трекера (нулевые полномочия).
                     TrajectoryTracker.registerProvider("ACTA") {
                         peek()?.trajectorySamples().orEmpty()
                     }
-                    TrajectoryTracker.attach(context)
+                    TrajectoryTracker.attach()
                 }
             }
     }

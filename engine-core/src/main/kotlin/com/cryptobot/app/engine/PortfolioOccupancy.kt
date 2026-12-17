@@ -4,7 +4,7 @@ import com.cryptobot.app.bybit.BybitApi
 import org.json.JSONObject
 
 /** Биржевая занятость строится по symbol позиций и активных ордеров, never по orderId. */
-internal fun occupiedExchangeSymbols(positionSymbols: List<String>, openOrders: List<JSONObject>): Set<String> =
+fun occupiedExchangeSymbols(positionSymbols: List<String>, openOrders: List<JSONObject>): Set<String> =
     (positionSymbols.filter { it.isNotBlank() } + openOrders.map { it.optString("symbol") }
         .filter { it.isNotBlank() }).toSet()
 

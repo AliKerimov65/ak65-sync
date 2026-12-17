@@ -85,7 +85,7 @@ private fun StatChip(label: String, value: String, color: Color, modifier: Modif
 @Composable
 fun BotsScreen() {
     val context = LocalContext.current
-    val manager = remember { Ihg3Manager.get(context) }
+    val manager = remember { Ihg3Manager.get() }
     val bots by manager.bots.collectAsState()
     val allEvents by manager.botEvents.collectAsState()
     val portfolio by manager.simPortfolio.collectAsState()

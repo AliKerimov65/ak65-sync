@@ -56,16 +56,16 @@ class TradingService : Service() {
                 isAlive = true
                 // IHG/АЦТА-боты живут в том же сервисе — работают после закрытия UI
                 // R305: исключение одного контура не должно ронять подъём остальных
-                runCatching { com.cryptobot.app.engine.Ihg3Manager.get(this).resumeIfNeeded() }
-                runCatching { com.cryptobot.app.engine.ActaBotManager.get(this).resumeIfNeeded() }
+                runCatching { com.cryptobot.app.engine.Ihg3Manager.get().resumeIfNeeded() }
+                runCatching { com.cryptobot.app.engine.ActaBotManager.get().resumeIfNeeded() }
                 // R271 (Б4): контур дирижёра — автостарт с сервисом при включённой
                 // настройке (по умолчанию ON; одновременно не более двух монет)
                 if (com.cryptobot.app.data.PrefsAndroid.from(this).brainAutostart)
-                    com.cryptobot.app.engine.ActaBrainManager.get(this)
+                    com.cryptobot.app.engine.ActaBrainManager.get()
                 // R34: ордера сканера — часовой сторож дедлайнов живёт в сервисе,
                 // 15-минутный WatchdogWorker теперь добивает и просроченные тайм-стопы
                 runCatching {
-                    com.cryptobot.app.engine.ScannerOrderEngine.get(this).resumeTracking()
+                    com.cryptobot.app.engine.ScannerOrderEngine.get().resumeTracking()
                 }
                 WatchdogWorker.schedule(this)
                 return START_STICKY

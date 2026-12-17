@@ -22,8 +22,27 @@ object Platform {
 
     @Volatile var prefsFactory: (() -> Prefs)? = null
 
-    /** Поставщик снимка IHG-зеркала; на сервере до портирования IHG — null. */
+    /** Поставщик снимка IHG-зеркала; null — зеркало пустое. */
     @Volatile var ihgPeek: (() -> IhgPeekSnap?)? = null
+
+    /**
+     * Каталог внутренних файлов движка (журналы advisor.jsonl / trajectory.jsonl,
+     * модель советника). Android: context.filesDir; Server: <workDir>/journal.
+     */
+    @Volatile var filesDir: java.io.File? = null
+
+    fun requireFilesDir(): java.io.File =
+        filesDir ?: error("Platform.filesDir не инициализирован (нет регистрации платформы)")
+
+    /** Пуш-уведомление скаута (Android-реализация; на сервере null — алерт живёт в StateFlow). */
+    @Volatile var scoutPush: ((com.cryptobot.app.scout.EntryAlert) -> Unit)? = null
+
+    /**
+     * Kill-switch обновлений (R209): UpdateChecker (app) зеркалит сюда состояние
+     * из манифеста; движки читают. На сервере всегда false/0 (обновлений нет).
+     */
+    @Volatile var killSwitchActive: Boolean = false
+    @Volatile var killSwitchMinCode: Int = 0
 
     fun prefs(): Prefs =
         prefsFactory?.invoke() ?: error("Platform.prefsFactory не инициализирован (нет регистрации платформы)")

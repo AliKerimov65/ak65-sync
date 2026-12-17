@@ -1,11 +1,11 @@
 package com.cryptobot.app.capsule
 
-import android.content.Context
+import com.cryptobot.app.Platform
+
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
-import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.data.Ticker
 import com.cryptobot.app.engine.DirectionEngine
 import kotlinx.coroutines.CoroutineScope
@@ -122,13 +122,13 @@ object B1Capsule {
 
     // ================= РУБИЛЬНИК / ЗАПУСК =================
 
-    fun isEnabled(context: Context): Boolean = PrefsAndroid.from(context).b1CapsuleEnabled
+    fun isEnabled(): Boolean = Platform.prefs().b1CapsuleEnabled
 
-    /** Единая точка запуска (CryptoBotApp). Идемпотентно. */
-    fun ensureLoop(context: Context) {
+    /** Единая точка запуска (CryptoBotApp / HeadlessMain). Идемпотентно. */
+    fun ensureLoop() {
         if (started) return
         started = true
-        prefs = PrefsAndroid.from(context.applicationContext)
+        prefs = Platform.prefs()
         restore()
         // R384: вся сетевая работа петли капсулы — трафик контура «Б1 · Капсула»
         scope.launch(com.cryptobot.app.data.TrafficMeter.asElement(
@@ -259,7 +259,7 @@ object B1Capsule {
                     val long: Boolean = true)
 
     /** Решение по одному символу. Только наблюдаемые факты последнего ЗАКРЫТОГО бара. */
-    internal fun kernelDecide(t: Ticker, candles: List<Candle>, now: Long,
+    fun kernelDecide(t: Ticker, candles: List<Candle>, now: Long,
                               longSide: Boolean = true): Plan? {
         // klines Bybit: newest-first → приводим к хронологии
         val cs = candles.sortedBy { it.startTime }

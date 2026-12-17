@@ -35,9 +35,9 @@ object AdvisorLog {
 
     @Volatile private var file: File? = null
 
-    fun init(context: android.content.Context) {
+    fun init(dir: File) {
         if (file == null) {
-            file = File(context.filesDir, FILE_NAME)
+            file = File(dir, FILE_NAME)
             // подсчёт строк — один раз на старте, фоном (как TrajectoryLog)
             Thread {
                 runCatching { rowCountInternal = file?.takeIf { it.exists() }

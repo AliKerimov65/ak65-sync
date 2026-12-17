@@ -10,7 +10,7 @@ import com.cryptobot.app.data.ScannerOrder
  * счётчики «Блок×ТФ» и находки по этим ордерам; активные ордера, журналы
  * и общий накопитель результата НЕ затрагиваются.
  */
-internal object BlockStatsPurge {
+object BlockStatsPurge {
 
     /** id закрытых ордеров указанного блока (активные не трогаем никогда). */
     fun purgeIdsOf(orders: List<ScannerOrder>, block: String): Set<String> =

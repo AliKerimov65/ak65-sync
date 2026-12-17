@@ -76,7 +76,7 @@ private fun pfA(v: Double): String = when {
 fun ActaScreen() {
     val context = LocalContext.current
     val prefs = remember { PrefsAndroid.from(context) }
-    val manager = remember { ActaBotManager.get(context) }
+    val manager = remember { ActaBotManager.get() }
     val bots by manager.bots.collectAsState()
     var creating by remember { mutableStateOf(false) }
     // R92: предзаполнение формы из паспорта «Оценки монеты» (вкладка Bybit)

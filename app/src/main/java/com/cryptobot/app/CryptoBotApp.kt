@@ -42,6 +42,11 @@ class CryptoBotApp : Application() {
                 Platform.IhgPeekSnap(sp.equity, sp.available, sp.marginUsed, sp.positions, sp.tsMs)
             }
         }
+        // R422: каталог журналов движков и пуш-канал скаута — Android-реализации
+        Platform.filesDir = applicationContext.filesDir
+        Platform.scoutPush = { alert ->
+            com.cryptobot.app.scout.ScoutPush.notify(applicationContext, alert)
+        }
         installCrashHandler()   // R31: до любой работы — ловим всё
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
@@ -54,7 +59,7 @@ class CryptoBotApp : Application() {
         )
         // R96: фоновое независимое наблюдение «Оценки монеты» (идемпотентно;
         // внутри — проверки тумблера/ключей/периода на каждом тике)
-        com.cryptobot.app.scout.ScoutWatcher.ensureLoop(this)
+        com.cryptobot.app.scout.ScoutWatcher.ensureLoop()
         val prefs = Platform.prefs()
         // R384 «УЧЁТ ТРАФИКА»: по-контурный счётчик сети — накопители с диска
         // + петля персиста (раз в 30 с при изменениях)
@@ -91,7 +96,7 @@ class CryptoBotApp : Application() {
         com.cryptobot.app.capsule.B2Capsule.ensureLoop()
         // R382 «Б1-КАПСУЛА»: автономный контур Блока 1 — свой датчик/мозг/
         // журнал/рубильник, никаких связей с общим сканером и движком ордеров
-        com.cryptobot.app.capsule.B1Capsule.ensureLoop(this)
+        com.cryptobot.app.capsule.B1Capsule.ensureLoop()
         // R386 «Б3-КАПСУЛА»: автономный контур Блока 3 «Разворотный скальпер»
         // (R1/R2/R3, ReversalCore) — свой датчик/мозг/исполнитель/журнал/
         // рубильник; R280: авто-вход REAL заблокирован, SIM копит замер

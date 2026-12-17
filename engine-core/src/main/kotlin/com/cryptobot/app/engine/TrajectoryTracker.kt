@@ -1,6 +1,5 @@
 package com.cryptobot.app.engine
 
-import android.content.Context
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.sqrt
 import org.json.JSONObject
@@ -114,11 +113,11 @@ object TrajectoryTracker {
     // Ядро (чистое, без Android — тестируется JVM-тестами)
     // ------------------------------------------------------------------
 
-    internal class Core(
+    class Core(
         val sink: (String) -> Unit,
         var muPctProvider: () -> Double = { 0.0 },
     ) {
-        internal class PosState(
+        class PosState(
             val engine: String, val pid: String, val symbol: String, val side: String,
             val entry: Double, var openTimeMs: Long,
             var mfePct: Double = 0.0, var maePct: Double = 0.0,
@@ -127,18 +126,18 @@ object TrajectoryTracker {
             var seenThisSweep: Boolean = false,
         )
 
-        internal class Pending(
+        class Pending(
             val sid: String, val ts: Long, val symbol: String, val side: String,
             val px0: Double, val sl: Double, val tp: Double,
             val written: MutableSet<Long> = mutableSetOf(),
             var firstHitDone: Boolean = false,
         )
 
-        internal val positions = HashMap<String, PosState>()
-        internal val pendings = LinkedHashMap<String, Pending>()
-        internal val lastPxBySymbol = HashMap<String, Pair<Double, Long>>()
-        internal val returnsBySymbol = HashMap<String, ArrayDeque<Double>>()
-        internal val fundingBySymbol = HashMap<String, Double>()
+        val positions = HashMap<String, PosState>()
+        val pendings = LinkedHashMap<String, Pending>()
+        val lastPxBySymbol = HashMap<String, Pair<Double, Long>>()
+        val returnsBySymbol = HashMap<String, ArrayDeque<Double>>()
+        val fundingBySymbol = HashMap<String, Double>()
         private var sidSeq = 0
 
         /** R292: слушатель готовых снимков (ставит продакшн-обвязка из
@@ -256,10 +255,10 @@ object TrajectoryTracker {
 
         private fun nextSid(nowMs: Long): String = "s${nowMs}_${++sidSeq}"
 
-        internal fun distPct(px: Double, level: Double): Double =
+        fun distPct(px: Double, level: Double): Double =
             if (level > 0 && px > 0) (level / px - 1.0) * 100.0 else 0.0
 
-        internal fun tvol(symbol: String): Double {
+        fun tvol(symbol: String): Double {
             val dq = returnsBySymbol[symbol] ?: return 0.0
             if (dq.size < 4) return 0.0
             val n = dq.size
@@ -404,12 +403,12 @@ object TrajectoryTracker {
     // Продакшн-обвязка
     // ------------------------------------------------------------------
 
-    @Volatile internal var core: Core? = null
+    @Volatile var core: Core? = null
     @Volatile private var running = false
 
-    /** Подключение журнала и петли опроса (вызывать один раз из приложения). */
-    fun attach(context: Context) {
-        TrajectoryLog.init(context)
+    /** Подключение журнала и петли опроса (вызывать один раз из платформы). */
+    fun attach() {
+        TrajectoryLog.init(Platform.requireFilesDir())
         if (core == null) {
             val c = Core(sink = { line -> TrajectoryLog.append(line) },
                 muPctProvider = { WalletMirror.snap.value?.marginUsedPct ?: 0.0 })
@@ -419,7 +418,7 @@ object TrajectoryTracker {
         }
         // R292: теневой советник подключается к тому же потоку снимков
         // (идемпотентно; сам ничего не исполняет).
-        PositionAdvisor.attach(context)
+        PositionAdvisor.attach()
         if (running) return
         running = true
         Thread {
@@ -430,7 +429,7 @@ object TrajectoryTracker {
         }.apply { isDaemon = true; name = "trajectory-tracker" }.start()
     }
 
-    internal fun tick() {
+    fun tick() {
         val c = core ?: return
         val nowMs = System.currentTimeMillis()
         val all = ArrayList<PosSample>(64)

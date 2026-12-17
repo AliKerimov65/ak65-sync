@@ -1,6 +1,5 @@
 package com.cryptobot.app.engine
 
-import android.content.Context
 import java.io.File
 import org.json.JSONObject
 
@@ -49,11 +48,11 @@ object TrajectoryLog {
 
     @Volatile var rowCount: Int = 0
         private set
-    @Volatile private var appCtx: Context? = null
+    @Volatile private var dir: File? = null
 
     /** Ленивая инициализация из TrajectoryTracker.attach (подсчёт — в фоне). */
-    fun init(context: Context) {
-        appCtx = context.applicationContext
+    fun init(dir: File) {
+        this.dir = dir
         Thread {
             rowCount = runCatching {
                 val f = file()
@@ -62,11 +61,11 @@ object TrajectoryLog {
         }.apply { isDaemon = true }.start()
     }
 
-    internal fun file(): File =
-        File(appCtx?.filesDir ?: throw IllegalStateException("TrajectoryLog not init"), FILE_NAME)
+    fun file(): File =
+        File(dir ?: throw IllegalStateException("TrajectoryLog not init"), FILE_NAME)
 
     /** Компактная сериализация снимка (чистая, для JVM-тестов). */
-    internal fun snapLine(
+    fun snapLine(
         sid: String, ts: Long, eng: String, pid: String, sym: String, side: String,
         event: String, qty: Double, entry: Double, px: Double, lev: Double,
         sl: Double, tp: Double,
@@ -94,7 +93,7 @@ object TrajectoryLog {
     }
 
     /** Компактная сериализация метки горизонта или first-hit призрака. */
-    internal fun labelLine(sid: String, horizonSec: Long, px: Double, upPct: Double,
+    fun labelLine(sid: String, horizonSec: Long, px: Double, upPct: Double,
                            hit: String = "", mins: Double = 0.0): String {
         val o = JSONObject()
         o.put("t", "l"); o.put("sid", sid); o.put("h", horizonSec)
@@ -109,21 +108,21 @@ object TrajectoryLog {
     /** Дописать готовую строку (сериализация снаружи, запись атомарна). */
     @Synchronized
     fun append(line: String) {
-        val ctx = appCtx ?: return
+        val d = dir ?: return
         runCatching {
             val f = file()
             f.appendText(line + "\n")
             rowCount++
-            if (rowCount > MAX_ROWS) trimRing(ctx, f)
+            if (rowCount > MAX_ROWS) trimRing(d, f)
         }
     }
 
     /** Кольцо: при переполнении оставляем TRIM_TO_ROWS свежих строк. */
-    private fun trimRing(ctx: Context, f: File) {
+    private fun trimRing(d: File, f: File) {
         runCatching {
             val lines = f.readLines()
             val keep = lines.takeLast(TRIM_TO_ROWS)
-            val tmp = File(ctx.filesDir, "$FILE_NAME.tmp")
+            val tmp = File(d, "$FILE_NAME.tmp")
             tmp.writeText(keep.joinToString("\n") + "\n")
             if (tmp.renameTo(f).not()) {
                 f.delete(); tmp.renameTo(f)
@@ -136,7 +135,7 @@ object TrajectoryLog {
      * Хвост файла для восстановления реестра меток после перезапуска
      * (читаем не более maxLines последних строк; только парсинг, без записи).
      */
-    internal fun tailLines(maxLines: Int): List<String> {
+    fun tailLines(maxLines: Int): List<String> {
         val f = runCatching { file() }.getOrNull() ?: return emptyList()
         if (!f.exists()) return emptyList()
         return runCatching {
@@ -148,8 +147,8 @@ object TrajectoryLog {
     // ---- округления для компактности строк ----
     // ВАЖНО: только toLong — (цена × 1e8) для BTC 100 000+ переполняет Int
     // (урок теста «line format round trip» R291: 3030.0 превращалось в 21.47).
-    internal fun r2(v: Double): Double = (v * 100).toLong() / 100.0
-    internal fun r4(v: Double): Double = (v * 10_000).toLong() / 10_000.0
-    internal fun r6(v: Double): Double = (v * 1_000_000).toLong() / 1_000_000.0
-    internal fun r8(v: Double): Double = (v * 100_000_000).toLong() / 100_000_000.0
+    fun r2(v: Double): Double = (v * 100).toLong() / 100.0
+    fun r4(v: Double): Double = (v * 10_000).toLong() / 10_000.0
+    fun r6(v: Double): Double = (v * 1_000_000).toLong() / 1_000_000.0
+    fun r8(v: Double): Double = (v * 100_000_000).toLong() / 100_000_000.0
 }

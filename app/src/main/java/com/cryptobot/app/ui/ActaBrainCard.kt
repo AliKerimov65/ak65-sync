@@ -45,7 +45,7 @@ private fun brainPf(v: Double): String = (if (v >= 0) "+" else "") + "%.2f".form
 @Composable
 fun ActaBrainCard(prefs: Prefs) {
     val brainContext = LocalContext.current
-    val brain = remember { ActaBrainManager.get(brainContext) }
+    val brain = remember { ActaBrainManager.get() }
     val ui by brain.ui.collectAsState()
     var enabled by remember { mutableStateOf(prefs.brainEnabled) }
     var live by remember { mutableStateOf(prefs.brainLive) }

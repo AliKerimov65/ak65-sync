@@ -1,6 +1,5 @@
 package com.cryptobot.app.engine
 
-import android.content.Context
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import kotlinx.coroutines.CoroutineScope
@@ -16,7 +15,7 @@ import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 
 /** Единственный владелец рыночной цены IHG-3. Нет задания — нет запросов. */
-class Ihg3Scanner private constructor(context: Context) {
+class Ihg3Scanner private constructor() {
     private val api = BybitApi("", "", BybitEnv.MAINNET)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tasks = ConcurrentHashMap<String, Ihg3ScanTask>()
@@ -165,8 +164,8 @@ class Ihg3Scanner private constructor(context: Context) {
 
     companion object {
         @Volatile private var instance: Ihg3Scanner? = null
-        fun get(context: Context): Ihg3Scanner = instance ?: synchronized(this) {
-            instance ?: Ihg3Scanner(context.applicationContext).also { instance = it }
+        fun get(): Ihg3Scanner = instance ?: synchronized(this) {
+            instance ?: Ihg3Scanner().also { instance = it }
         }
         fun peek(): Ihg3Scanner? = instance
     }

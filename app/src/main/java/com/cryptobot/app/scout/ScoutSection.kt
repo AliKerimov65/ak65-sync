@@ -107,14 +107,14 @@ fun ScoutBlock(prefs: Prefs, api: BybitApi) {
                 modifier = Modifier.fillMaxWidth()) {
                 Text("🚨 Поймана точка входа (${watchAlerts.size})",
                     color = BybitTheme.Yellow, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                TextButton(onClick = { ScoutWatcher.clearAlerts(context) }) {
+                TextButton(onClick = { ScoutWatcher.clearAlerts() }) {
                     Text("очистить", color = ScMuted, fontSize = 11.sp)
                 }
             }
             watchAlerts.forEach { a ->
                 EntryAlertCard(a,
                     onOpen = { run(a.symbol) },
-                    onDismiss = { ScoutWatcher.dismissAlert(context, a.id) })
+                    onDismiss = { ScoutWatcher.dismissAlert(a.id) })
                 Spacer(Modifier.height(6.dp))
             }
             Spacer(Modifier.height(4.dp))
@@ -190,7 +190,7 @@ fun ScoutBlock(prefs: Prefs, api: BybitApi) {
                     else -> "Прохода ещё не было — цикл стартует с приложением"
                 },
                 color = ScMuted, fontSize = 10.sp, modifier = Modifier.weight(1f))
-            TextButton(onClick = { scope.launch { ScoutWatcher.runSweep(context) } },
+            TextButton(onClick = { scope.launch { ScoutWatcher.runSweep() } },
                 enabled = !watchRunning) {
                 Text(if (watchRunning) "Оценка…" else "Проверить сейчас", color = ScBlue)
             }

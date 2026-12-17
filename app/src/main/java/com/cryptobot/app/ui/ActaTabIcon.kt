@@ -34,7 +34,7 @@ private val ActaTabGreen = Color(0xFF66BB6A)
 @Composable
 fun ActaTabIcon() {
     val context = LocalContext.current
-    val manager = remember { ActaBotManager.get(context) }
+    val manager = remember { ActaBotManager.get() }
     val bots by manager.bots.collectAsState()
     var pulse by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {

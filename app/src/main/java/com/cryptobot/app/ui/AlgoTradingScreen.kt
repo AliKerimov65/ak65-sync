@@ -101,7 +101,7 @@ private fun pfText(pf: Double?): String = when {
 fun AlgoTradingScreen() {
     val context = LocalContext.current
     val prefs = remember { PrefsAndroid.from(context) }
-    val engine = remember { ScannerOrderEngine.get(context) }
+    val engine = remember { ScannerOrderEngine.get() }
     val orders by engine.orders.collectAsState()
 
     // R401 «ЗАЧИСТКА»: датчики сканирования живут в капсулах Б1–Б4
@@ -502,7 +502,7 @@ private fun B1CapsuleSection(prefs: com.cryptobot.app.data.Prefs) {
             }
             Switch(enabled, {
                 enabled = it; prefs.b1CapsuleEnabled = it
-                if (it) cap.ensureLoop(context)
+                if (it) cap.ensureLoop()
             })
         }
         Spacer(Modifier.height(4.dp))

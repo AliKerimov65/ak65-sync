@@ -25,7 +25,7 @@ private val ScanMuted = Color(0xFF8B949E)
 @Composable
 fun IhgTaskScannerCard(openKey: String?, onToggle: (String?) -> Unit) {
     val context = LocalContext.current
-    val scanner = remember { Ihg3Scanner.get(context) }
+    val scanner = remember { Ihg3Scanner.get() }
     val status by scanner.status.collectAsState()
     val expanded = openKey == "ihg-task-scanner"
     val errors = status.tasks.count { it.lastError.isNotBlank() }
@@ -55,7 +55,7 @@ fun IhgTaskScannerCard(openKey: String?, onToggle: (String?) -> Unit) {
 @Composable
 fun IhgCoinScannerPanel(botId: String) {
     val context = LocalContext.current
-    val scanner = remember { Ihg3Scanner.get(context) }
+    val scanner = remember { Ihg3Scanner.get() }
     val status by scanner.status.collectAsState()
     val task = status.tasks.firstOrNull { it.task.botId == botId }
     if (task == null) {

@@ -223,8 +223,10 @@ object UpdateChecker {
             is CheckResult.Available -> {
                 val kill = r.manifest.minVersionCode > currentVersionCode()
                 killSwitchMinCode = r.manifest.minVersionCode
+                com.cryptobot.app.Platform.killSwitchMinCode = killSwitchMinCode
                 if (kill != killSwitchActive) {
                     killSwitchActive = kill
+                    com.cryptobot.app.Platform.killSwitchActive = kill
                     Log.w(TAG, "R300 стоп-кран: active=$kill " +
                         "(minVersionCode=${r.manifest.minVersionCode}, наша=${currentVersionCode()})")
                 }
@@ -236,5 +238,7 @@ object UpdateChecker {
     /** Тестовый крюк (JVM-тесты не ходят в сеть). */
     internal fun setKillSwitchForTests(active: Boolean, minCode: Int) {
         killSwitchActive = active; killSwitchMinCode = minCode
+        com.cryptobot.app.Platform.killSwitchActive = active
+        com.cryptobot.app.Platform.killSwitchMinCode = minCode
     }
 }

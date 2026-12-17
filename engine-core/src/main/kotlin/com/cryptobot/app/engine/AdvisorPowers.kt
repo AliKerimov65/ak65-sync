@@ -1,9 +1,9 @@
 package com.cryptobot.app.engine
 
-import android.content.Context
+import com.cryptobot.app.Platform
+
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Prefs
-import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.data.ScannerOrderMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,8 +92,8 @@ object AdvisorPowers {
     @Volatile var lastExecDetail: String = ""; private set
 
     /** Идемпотентно. Вызывается из PositionAdvisor.attach — единая точка. */
-    fun attach(context: Context) {
-        if (prefs == null) prefs = PrefsAndroid.from(context.applicationContext)
+    fun attach() {
+        if (prefs == null) prefs = Platform.prefs()
     }
 
     /** Флаг полномочий движка (OFF по умолчанию — тень). */
@@ -120,7 +120,7 @@ object AdvisorPowers {
     data class ExecResult(val executed: Boolean, val detail: String)
 
     /** Исполнение предложения с перепроверкой каждого инварианта. */
-    internal suspend fun execute(p: PositionAdvisor.Proposal): ExecResult {
+    suspend fun execute(p: PositionAdvisor.Proposal): ExecResult {
         val eng = ScannerOrderEngine.peek()
             ?: return veto(p, "движок контура не запущен")
         val o = eng.orders.value.firstOrNull { it.id == p.pid }
@@ -176,7 +176,7 @@ object AdvisorPowers {
     }
 
     /** Тестовый сброс (JVM-тесты). */
-    internal fun resetForTests() {
+    fun resetForTests() {
         executedTotal = 0; vetoedTotal = 0; lastExecDetail = ""
     }
 }

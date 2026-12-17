@@ -1,6 +1,7 @@
 package com.cryptobot.app.engine
 
-import android.content.Context
+import com.cryptobot.app.Platform
+
 import java.io.File
 import kotlin.math.ln
 import kotlin.math.max
@@ -72,38 +73,38 @@ object PositionAdvisor {
     )
 
     // ---- пороги эвристики (прозрачные, из доктрины инвариантов) ----
-    internal const val H_CLOSE_MAE = -2.0     // пузо хуже −2%
-    internal const val H_CLOSE_UP = -1.5      // и текущий минус хуже −1.5%
-    internal const val H_CLOSE_DSL = 0.8      // а до стопа ещё дальше 0.8%
-    internal const val H_TIGHT_MFE = 1.2      // пик был ≥ +1.2%
-    internal const val H_TIGHT_GIVEBACK = 0.8 // и отдано ≥ 0.8 п.п.
-    internal const val H_TP_UP = 2.0          // прибыль ≥ +2%
-    internal const val H_TP_DTP = 1.5         // а до тейка ещё ≥ 1.5%
-    internal const val H_TP_GIVEBACK = 0.5    // и цена у пика (отдано ≤ 0.5)
+    const val H_CLOSE_MAE = -2.0     // пузо хуже −2%
+    const val H_CLOSE_UP = -1.5      // и текущий минус хуже −1.5%
+    const val H_CLOSE_DSL = 0.8      // а до стопа ещё дальше 0.8%
+    const val H_TIGHT_MFE = 1.2      // пик был ≥ +1.2%
+    const val H_TIGHT_GIVEBACK = 0.8 // и отдано ≥ 0.8 п.п.
+    const val H_TP_UP = 2.0          // прибыль ≥ +2%
+    const val H_TP_DTP = 1.5         // а до тейка ещё ≥ 1.5%
+    const val H_TP_GIVEBACK = 0.5    // и цена у пика (отдано ≤ 0.5)
     // R300 «СТЕНА»: РОЖДЕНА МЁРТВОЙ. Стоп ближе 0.05% от цены на первых
     // минутах жизни НЕВОЗМОЖЕН при честном рождении: движок держит стоп
     // Б4 не ближе буфера экстремума 0.05% (B4LimitBlock.STOP_BUFFER_PCT),
     // у Б1/Б2/Б3 стопы шире. Инцидент 05.10: стоп 0.024% от фила — советник
     // был слеп, потому что H_CLOSE_DSL=0.8 предполагал здравую геометрию.
-    internal const val H_BORN_DEAD_DSL = 0.05   // стоп ближе, % — невозможно
-    internal const val H_BORN_DEAD_AGE = 2.0    // окно рождения, минут
+    const val H_BORN_DEAD_DSL = 0.05   // стоп ближе, % — невозможно
+    const val H_BORN_DEAD_AGE = 2.0    // окно рождения, минут
 
     // ---- пороги модели ----
-    internal const val M_CLOSE_P = 0.35       // p(удержание) ниже — выход
-    internal const val M_TIGHT_P = 0.50       // ниже — слабая вера + отдача
+    const val M_CLOSE_P = 0.35       // p(удержание) ниже — выход
+    const val M_TIGHT_P = 0.50       // ниже — слабая вера + отдача
 
-    internal const val COOLDOWN_MS = 15 * 60_000L
-    internal const val GHOST_M15_MS = 15 * 60_000L
-    internal const val GHOST_M60_MS = 60 * 60_000L
-    internal const val GHOST_EXPIRE_MS = 2 * 3_600_000L
-    internal const val RIGHT_BAND = 0.05      // полоса нейтрали, п.п.
+    const val COOLDOWN_MS = 15 * 60_000L
+    const val GHOST_M15_MS = 15 * 60_000L
+    const val GHOST_M60_MS = 60 * 60_000L
+    const val GHOST_EXPIRE_MS = 2 * 3_600_000L
+    const val RIGHT_BAND = 0.05      // полоса нейтрали, п.п.
     private const val MODEL_FILE = "advisor_model.json"
     private const val RESTORE_TAIL_LINES = 20_000
     private const val MAX_RECENT = 50
 
     // ---- состояние ----
 
-    internal class PosBook(
+    class PosBook(
         val engine: String, val pid: String,
         var symbol: String, var side: String, var entry: Double,
         var lastPx: Double, var lastUp: Double, var lastSeenMs: Long,
@@ -111,14 +112,14 @@ object PositionAdvisor {
         var closeGhostId: String? = null,
     )
 
-    internal class Ghost(
+    class Ghost(
         val id: String, val posKey: String, val symbol: String, val side: String,
         val px0: Double, val up0: Double, val atMs: Long,
         var m15Done: Boolean = false, var m60Done: Boolean = false,
     )
 
-    internal val books = HashMap<String, PosBook>()
-    internal val ghosts = LinkedHashMap<String, Ghost>()
+    val books = HashMap<String, PosBook>()
+    val ghosts = LinkedHashMap<String, Ghost>()
     private val recent = ArrayList<Proposal>()
     private var seq = 0
 
@@ -135,9 +136,9 @@ object PositionAdvisor {
     // ------------------------------------------------------------------
 
     /** Идемпотентно. Вызывается из TrajectoryTracker.attach — единая точка. */
-    fun attach(context: Context) {
-        AdvisorLog.init(context)
-        AdvisorPowers.attach(context)   // R293 ПОЛНОМОЧИЯ (флаги OFF = тень)
+    fun attach() {
+        AdvisorLog.init(Platform.requireFilesDir())
+        AdvisorPowers.attach()   // R293 ПОЛНОМОЧИЯ (флаги OFF = тень)
         if (attached) {
             TrajectoryTracker.setSnapListener { v -> runCatching { onSnap(v) } }
             return
@@ -145,7 +146,7 @@ object PositionAdvisor {
         attached = true
         // модель с диска (если оператор/конвейер положил пакет); нет — эвристика
         runCatching {
-            val f = File(context.filesDir, MODEL_FILE)
+            val f = File(Platform.requireFilesDir(), MODEL_FILE)
             if (f.exists()) PositionAdvisorScorer.loadModel(f.readText())
         }
         restoreScorecard()
@@ -153,8 +154,8 @@ object PositionAdvisor {
     }
 
     /** Перезагрузка модели с диска (будущий импорт из UI/штаба). */
-    fun reloadModel(context: Context): Boolean = runCatching {
-        val f = File(context.filesDir, MODEL_FILE)
+    fun reloadModel(): Boolean = runCatching {
+        val f = File(Platform.requireFilesDir(), MODEL_FILE)
         if (f.exists()) PositionAdvisorScorer.loadModel(f.readText()) else false
     }.getOrDefault(false)
 
@@ -176,7 +177,7 @@ object PositionAdvisor {
     // ------------------------------------------------------------------
 
     @Synchronized
-    internal fun onSnap(v: TrajectoryTracker.SnapView) {
+    fun onSnap(v: TrajectoryTracker.SnapView) {
         val key = "${v.engine}|${v.pid}"
         if (v.event == "close") {
             // финальное разрешение призраков позиции по последней цене
@@ -245,7 +246,7 @@ object PositionAdvisor {
 
     /** Этап B: счётчики кодов находок из extras снимка (подмешал адаптер
      *  контура; у IHG/АЦТА кодов нет — нули). Словарь версионирован. */
-    internal fun flagCounts(extras: Map<String, String>): DoubleArray {
+    fun flagCounts(extras: Map<String, String>): DoubleArray {
         val v = DoubleArray(AnalyticsSense.FLAG_DICT.size)
         val of = extras["of"].orEmpty()
         if (of.isEmpty()) return v
@@ -257,7 +258,7 @@ object PositionAdvisor {
     }
 
     /** Вектор признаков (порядок PositionAdvisorScorer.FEATURES). */
-    internal fun featuresOf(v: TrajectoryTracker.SnapView): DoubleArray {
+    fun featuresOf(v: TrajectoryTracker.SnapView): DoubleArray {
         val fr = v.extras["fr"]?.toDoubleOrNull() ?: 0.0
         val eng = when (v.engine) { "IHG" -> 0.0; "CONTOUR" -> 1.0; "ACTA" -> 2.0; else -> 3.0 }
         val paper = if (v.extras["md"] == "PAPER") 1.0 else 0.0
@@ -278,7 +279,7 @@ object PositionAdvisor {
      * нет → прозрачная эвристика. Оба мозга НИКОГДА не предлагают добавку
      * и не двигают уровни дальше — только инвариантные действия.
      */
-    internal fun decide(v: TrajectoryTracker.SnapView, pHold: Double?): Decision? {
+    fun decide(v: TrajectoryTracker.SnapView, pHold: Double?): Decision? {
         val giveback = v.mfePct - v.upPct
         // R300 «СТЕНА»: РОЖДЕНА МЁРТВОЙ — первая проверка, выше модели и
         // прочих эвристик. Стоп ближе минимального буфера экстремума на
@@ -396,7 +397,7 @@ object PositionAdvisor {
 
     /** Тестовый сброс (JVM-тесты). */
     @Synchronized
-    internal fun resetForTests() {
+    fun resetForTests() {
         books.clear(); ghosts.clear(); recent.clear()
         proposalsTotal = 0; resolved = 0; right = 0; wrong = 0; neutral = 0
         sumDelta = 0.0; seq = 0; attached = false
@@ -404,7 +405,7 @@ object PositionAdvisor {
 
     // ---- утилиты ----
 
-    internal fun actionCode(a: Action): String = when (a) {
+    fun actionCode(a: Action): String = when (a) {
         Action.CLOSE_EARLY -> "C"; Action.TIGHTEN_SL -> "T"; Action.TAKE_PROFIT -> "P" }
 
     private fun pct(v: Double): String = "${(v * 100).toInt()}%"

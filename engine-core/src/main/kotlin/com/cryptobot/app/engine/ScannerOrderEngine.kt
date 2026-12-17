@@ -1,13 +1,13 @@
 package com.cryptobot.app.engine
 
-import android.content.Context
+import com.cryptobot.app.Platform
+
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.ErrorClassifier
 import com.cryptobot.app.bybit.FeeLedger
 import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Prefs
-import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.data.PositionInfo
 import com.cryptobot.app.data.ScannerOrder
 import com.cryptobot.app.data.ScannerOrderMode
@@ -73,7 +73,7 @@ private class LocalRejectException(val reason: String) :
  * REAL — поллинг позиции ~6 с, комиссии из execution/list, восстановление
  * филлов биржевых TP из исполнений (R61), часовой сторож дедлайнов (R34).
  */
-class ScannerOrderEngine private constructor(context: Context) {
+class ScannerOrderEngine private constructor() {
 
     init {
         // R164 (Э1): реестр занятости портфеля — провайдер авто-исполнения сканера
@@ -87,7 +87,7 @@ class ScannerOrderEngine private constructor(context: Context) {
         }
     }
 
-    private val prefs = PrefsAndroid.from(context.applicationContext)
+    private val prefs = Platform.prefs()
     // R165 (А2): контурный журнал AlgoTrading — инициализация до любых событий
     private val contourJournalInit: Unit = AlgoContourJournal.attach(prefs)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default +
@@ -441,10 +441,10 @@ class ScannerOrderEngine private constructor(context: Context) {
             // запрещены до обновления (роутер глохнет раньше, это — последний
             // рубеж). Ручные ордера — выбор оператора, не блокируются.
             if (source == ScannerOrderSource.AUTO &&
-                com.cryptobot.app.updates.UpdateChecker.killSwitchActive)
+                Platform.killSwitchActive)
                 throw LocalRejectException(
                     "СТОП-КРАН R300: версия ниже минимально допустимой " +
-                    "(≥${com.cryptobot.app.updates.UpdateChecker.killSwitchMinCode}) — " +
+                    "(≥${Platform.killSwitchMinCode}) — " +
                     "авто-входы запрещены до обновления приложения")
             // R296 «РЕЖИМ БЛОКА»: место исполнения решает гейт блока
             // (мастер Live × ключи × хранилище × блок в prefs.liveBlocks);
@@ -3403,9 +3403,9 @@ class ScannerOrderEngine private constructor(context: Context) {
          *  траекторий не должен инициировать контур сканера. */
         fun peek(): ScannerOrderEngine? = instance
 
-        fun get(context: Context): ScannerOrderEngine =
+        fun get(): ScannerOrderEngine =
             instance ?: synchronized(this) {
-                instance ?: ScannerOrderEngine(context.applicationContext)
+                instance ?: ScannerOrderEngine()
                     .also {
                         instance = it
                         // R291 «ТЕЛЕМЕТРИЯ ТРАЕКТОРИЙ»: read-only витрина
@@ -3461,7 +3461,7 @@ class ScannerOrderEngine private constructor(context: Context) {
                                 }.orEmpty()
                             },
                         )
-                        TrajectoryTracker.attach(context)
+                        TrajectoryTracker.attach()
                     }
             }
     }

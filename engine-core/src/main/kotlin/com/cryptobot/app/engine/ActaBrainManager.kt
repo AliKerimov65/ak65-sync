@@ -1,13 +1,13 @@
 package com.cryptobot.app.engine
 
-import android.content.Context
+import com.cryptobot.app.Platform
+
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.data.ActaConfig
 import com.cryptobot.app.data.ActaRevival
 import com.cryptobot.app.data.ActaTradePlan
 import com.cryptobot.app.data.ActaState
 import com.cryptobot.app.data.Prefs
-import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.data.Side
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Направление вооружённой кампании учитывается до появления ордера/позиции. */
-internal fun actaDirectionalSlotAvailable(
+fun actaDirectionalSlotAvailable(
     candidateDir: Int,
     campaigns: List<ActaConfig>,
     stateOf: (String) -> ActaState?,
@@ -68,7 +68,7 @@ internal fun actaDirectionalSlotAvailable(
 // Fail-closed: любые ошибки сети/данных — пустой проход или пропуск тика,
 //   никогда исключение наверх.
 
-class ActaBrainManager private constructor(private val context: Context) {
+class ActaBrainManager private constructor() {
 
     /** Эпизод закрытой кампании (эпизодическая память R179). */
     data class Episode(val ts: Long, val symbol: String, val dir: Int,
@@ -97,7 +97,7 @@ class ActaBrainManager private constructor(private val context: Context) {
         val statsResetAtMs: Long = 0L,
     )
 
-    private val prefs = PrefsAndroid.from(context)
+    private val prefs = Platform.prefs()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui
@@ -132,16 +132,16 @@ class ActaBrainManager private constructor(private val context: Context) {
         const val SHIELD_EDGE_RATIO = 2.0            // гейт эджа сканера в режиме щита
         const val EP_KEEP = 30                       // эпизодическая память
         @Volatile private var instance: ActaBrainManager? = null
-        fun get(context: Context): ActaBrainManager =
+        fun get(): ActaBrainManager =
             instance ?: synchronized(this) {
-                instance ?: ActaBrainManager(context.applicationContext).also {
+                instance ?: ActaBrainManager().also {
                     instance = it
                     it.start()
                 }
             }
     }
 
-    private val acta: ActaBotManager by lazy { ActaBotManager.get(context) }
+    private val acta: ActaBotManager by lazy { ActaBotManager.get() }
     private val scanner by lazy {
         ActaBrainScanner(BybitApi(prefs.apiKey, prefs.apiSecret, prefs.environment))
     }
