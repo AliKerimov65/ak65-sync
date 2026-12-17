@@ -80,6 +80,16 @@ jobs:
           CRYPTOBOT_KEY_PASSWORD: ${{ secrets.CRYPTOBOT_KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
+      - name: Диагностический APK + R8 mapping
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: viewer-r8-v${{ steps.ver.outputs.vc }}
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/mapping/debug/mapping.txt
+          if-no-files-found: error
+
       - name: Контроль viewer-состава APK
         run: python3 scripts/verify_viewer_apk.py app/build/outputs/apk/debug/app-debug.apk
 

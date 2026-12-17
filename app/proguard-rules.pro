@@ -17,3 +17,6 @@
     public void registerProvider(...);
     public void attach();
 }
+
+# Диагностика фактического пути удержания в журнале CI.
+-whyareyoukeeping class com.cryptobot.app.engine.ScannerOrderEngine { *; }
