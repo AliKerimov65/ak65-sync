@@ -1,12 +1,17 @@
 package com.cryptobot.app.headless
 
 import com.cryptobot.app.Platform
+import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.capsule.B1Capsule
 import com.cryptobot.app.capsule.B2Capsule
 import com.cryptobot.app.capsule.B3Capsule
 import com.cryptobot.app.capsule.B4Capsule
+import com.cryptobot.app.data.ActaConfig
 import com.cryptobot.app.data.TrafficMeter
+import com.cryptobot.app.engine.ActaBotManager
 import com.cryptobot.app.engine.ActaBrainManager
+import com.cryptobot.app.engine.Ihg3Config
 import com.cryptobot.app.engine.Ihg3Manager
 import com.cryptobot.app.engine.ScannerOrderEngine
 import com.sun.net.httpserver.HttpExchange
@@ -15,6 +20,9 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.time.Instant
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * R422 «ПУЛЬТ»: мини-панель движка на 127.0.0.1:8080 — наружу смотрит только
@@ -26,6 +34,10 @@ import java.time.Instant
  *
  * Тумблеры — те же Prefs-ключи, что читают петли контуров: переключение
  * действует живьём, без рестарта (петли перечитывают Prefs каждый проход).
+ *
+ * Б1 «ПУЛЬТ-МАСТЕР»: состав ботов IHG/АЦТА рождается на сервере —
+ * добавление монеты (валидация пары на MAINNET), старт/стоп/удаление.
+ * Все новые боты — paperMode=true принудительно (SIM-only доктрина).
  */
 object PanelServer {
 
@@ -46,6 +58,8 @@ object PanelServer {
         srv.createContext("/api/toggle") { ex -> guarded(ex) { handleToggle(ex) } }
         srv.createContext("/api/import") { ex -> guarded(ex) { handleImport(ex) } }
         srv.createContext("/api/restart") { ex -> guarded(ex) { handleRestart(ex) } }
+        srv.createContext("/api/ihg") { ex -> guarded(ex) { handleIhg(ex) } }
+        srv.createContext("/api/acta") { ex -> guarded(ex) { handleActa(ex) } }
         srv.createContext("/") { ex -> respond(ex, 200, INDEX_HTML, "text/html; charset=utf-8") }
         srv.executor = java.util.concurrent.Executors.newCachedThreadPool { r ->
             Thread(r, "panel-http").apply { isDaemon = true }
@@ -162,6 +176,174 @@ object PanelServer {
             Thread.sleep(2000)
             kotlin.system.exitProcess(0)
         }.apply { isDaemon = true; name = "panel-restart" }.start()
+    }
+
+    // ---------------- состав ботов IHG / АЦТА (пульт-мастер, Б1) ----------------
+
+    private fun queryParam(ex: HttpExchange, name: String): String? =
+        (ex.requestURI.rawQuery ?: "").split("&").filter { it.contains("=") }
+            .firstOrNull { it.substringBefore("=") == name }?.substringAfter("=")
+
+    private fun jsonError(ex: HttpExchange, code: Int, message: String) {
+        respond(ex, code, "{\"error\":\"" + esc(message) + "\"}", "application/json; charset=utf-8")
+    }
+
+    private fun readJsonBody(ex: HttpExchange, maxBytes: Int): org.json.JSONObject? {
+        val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+        if (body.length > maxBytes) { jsonError(ex, 413, "too large"); return null }
+        val o = runCatching { org.json.JSONObject(body) }.getOrNull()
+        if (o == null) jsonError(ex, 400, "bad json")
+        return o
+    }
+
+    private fun validSymbol(raw: String): String? =
+        raw.trim().uppercase().takeIf { it.matches(Regex("[A-Z0-9]{2,20}USDT")) }
+
+    /** Публичная проверка: пара существует и торгуется на Bybit MAINNET. */
+    private fun instrumentTrading(symbol: String): Boolean = runCatching {
+        runBlocking {
+            withTimeoutOrNull(12_000) {
+                BybitApi("", "", BybitEnv.MAINNET).instrumentRules(symbol)
+            }
+        } != null
+    }.getOrDefault(false)
+
+    private fun handleIhg(ex: HttpExchange) {
+        if (ex.requestMethod == "GET") {
+            respond(ex, 200, ihgListJson(), "application/json; charset=utf-8"); return
+        }
+        if (ex.requestMethod != "POST") { jsonError(ex, 405, "method"); return }
+        val mgr = Ihg3Manager.get()
+        when (queryParam(ex, "action")) {
+            "add" -> {
+                val o = readJsonBody(ex, 8 * 1024) ?: return
+                val sym = validSymbol(o.optString("symbol"))
+                    ?: run { jsonError(ex, 400, "символ в формате XXXUSDT"); return }
+                if (mgr.bots.value.any { it.symbol == sym }) {
+                    jsonError(ex, 400, "$sym уже есть в составе"); return
+                }
+                if (!instrumentTrading(sym)) {
+                    jsonError(ex, 400, "$sym не найден на Bybit MAINNET (опечатка или пара не торгуется)"); return
+                }
+                val cfg = Ihg3Config(
+                    id = "ihg-" + UUID.randomUUID().toString().take(8),
+                    symbol = sym, paperMode = true,
+                    paperEquityUsdt = o.optDouble("paperEquityUsdt", 1000.0),
+                    leverage = o.optInt("leverage", 5),
+                )
+                if (mgr.addBot(cfg)) {
+                    respond(ex, 200, "{\"ok\":true,\"symbol\":\"$sym\"}", "application/json; charset=utf-8")
+                } else jsonError(ex, 400, "движок отклонил добавление (дубликат/невалид)")
+            }
+            "start" -> {
+                val id = queryParam(ex, "id") ?: ""
+                if (mgr.startBot(id)) {
+                    respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+                } else jsonError(ex, 400, "бот не найден или старт запрещён (LIVE-гейт)")
+            }
+            "stop" -> {
+                mgr.stopBot(queryParam(ex, "id") ?: "")
+                respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+            }
+            "remove" -> {
+                val id = queryParam(ex, "id") ?: ""
+                if (mgr.removeBot(id)) {
+                    respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+                } else jsonError(ex, 400, "удаление запрещено: бот не найден или есть открытая корзина")
+            }
+            else -> jsonError(ex, 400, "unknown action")
+        }
+    }
+
+    private fun ihgListJson(): String {
+        val mgr = Ihg3Manager.get()
+        val sb = StringBuilder(2048)
+        sb.append("{\"bots\":[")
+        mgr.bots.value.forEachIndexed { i, c ->
+            if (i > 0) sb.append(',')
+            val st = mgr.statesOf(c.id)?.value
+            sb.append("{\"id\":\"").append(esc(c.id)).append("\",\"symbol\":\"").append(esc(c.symbol)).append('"')
+                .append(",\"running\":").append(st?.running == true)
+                .append(",\"phase\":\"").append(st?.phase?.name ?: "—").append('"')
+                .append(",\"equity\":").append(r4(st?.equity ?: c.paperEquityUsdt))
+                .append(",\"floating\":").append(r4(st?.floatingPnl ?: 0.0))
+                .append(",\"dayNet\":").append(r4(st?.dayNetPnl ?: 0.0))
+                .append(",\"openLegs\":").append(st?.legs?.count { it.openPosition } ?: 0)
+                .append(",\"leverage\":").append(c.leverage)
+                .append('}')
+        }
+        return sb.append("]}").toString()
+    }
+
+    private fun handleActa(ex: HttpExchange) {
+        if (ex.requestMethod == "GET") {
+            respond(ex, 200, actaListJson(), "application/json; charset=utf-8"); return
+        }
+        if (ex.requestMethod != "POST") { jsonError(ex, 405, "method"); return }
+        val mgr = ActaBotManager.get()
+        when (queryParam(ex, "action")) {
+            "add" -> {
+                val o = readJsonBody(ex, 8 * 1024) ?: return
+                val sym = validSymbol(o.optString("symbol"))
+                    ?: run { jsonError(ex, 400, "символ в формате XXXUSDT"); return }
+                if (mgr.bots.value.any { it.symbol == sym }) {
+                    jsonError(ex, 400, "$sym уже есть в составе"); return
+                }
+                if (!instrumentTrading(sym)) {
+                    jsonError(ex, 400, "$sym не найден на Bybit MAINNET (опечатка или пара не торгуется)"); return
+                }
+                val riskPct = (o.optDouble("riskPct", 0.75) / 100.0).coerceIn(0.005, 0.01)
+                val target = o.optDouble("targetPnlUsdt", 0.0).takeIf { it > 0 }
+                val cfg = ActaConfig(
+                    id = "acta-" + UUID.randomUUID().toString().take(8),
+                    symbol = sym, riskPct = riskPct,
+                    rangeModuleOn = o.optBoolean("rangeModuleOn", false),
+                    paperMode = true, targetPnlUsdt = target, plan = null,
+                )
+                mgr.addBot(cfg)
+                respond(ex, 200, "{\"ok\":true,\"symbol\":\"$sym\"}", "application/json; charset=utf-8")
+            }
+            "start" -> {
+                mgr.startBot(queryParam(ex, "id") ?: "")
+                respond(ex, 200,
+                    "{\"ok\":true,\"note\":\"старт инициирован — исход смотри в журнале АЦТА\"}",
+                    "application/json; charset=utf-8")
+            }
+            "stop" -> {
+                mgr.stopBot(queryParam(ex, "id") ?: "")
+                respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+            }
+            "remove" -> {
+                val id = queryParam(ex, "id") ?: ""
+                if (mgr.statesOf(id)?.value?.pos?.isOpen == true) {
+                    jsonError(ex, 400, "есть открытая позиция — сначала закрой её"); return
+                }
+                mgr.removeBot(id)
+                respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+            }
+            else -> jsonError(ex, 400, "unknown action")
+        }
+    }
+
+    private fun actaListJson(): String {
+        val mgr = ActaBotManager.get()
+        val sb = StringBuilder(2048)
+        sb.append("{\"bots\":[")
+        mgr.bots.value.forEachIndexed { i, c ->
+            if (i > 0) sb.append(',')
+            val st = mgr.statesOf(c.id)?.value
+            sb.append("{\"id\":\"").append(esc(c.id)).append("\",\"symbol\":\"").append(esc(c.symbol)).append('"')
+                .append(",\"running\":").append(st?.status == "RUNNING")
+                .append(",\"status\":\"").append(esc(st?.status ?: "IDLE")).append('"')
+                .append(",\"net\":").append(r4(st?.realizedNet ?: 0.0))
+                .append(",\"pos\":").append(st?.pos?.isOpen == true)
+                .append(",\"riskPct\":").append(c.riskPct * 100.0)
+                .append(",\"rangeModuleOn\":").append(c.rangeModuleOn)
+                .append(",\"targetPnlUsdt\":").append(c.targetPnlUsdt ?: 0.0)
+                .append(",\"lastReject\":\"").append(esc(st?.lastReject ?: "")).append('"')
+                .append('}')
+        }
+        return sb.append("]}").toString()
     }
 
     // ---------------- status ----------------
@@ -296,6 +478,11 @@ h1{font-size:19px;margin:8px 0 4px}
 .pos{color:#4ade80}.neg{color:#f87171}
 button{background:#1f6feb;color:#fff;border:0;border-radius:10px;padding:8px 14px;font-size:14px;font-weight:600;cursor:pointer}
 button.off2{background:#374151;color:#d1d5db}
+button.small{padding:4px 10px;font-size:12px}
+input.in{background:#0d1117;border:1px solid #30363d;border-radius:10px;color:#e6e9ef;padding:8px 10px;font-size:14px;width:100%;margin-top:6px}
+.botrow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #232b3d;font-size:13px}
+.botrow:last-child{border-bottom:0}
+.botrow b{min-width:100px}
 pre{background:#0d1117;border:1px solid #21262d;border-radius:10px;padding:10px;margin-top:10px;font-size:11px;line-height:1.5;overflow-x:auto;white-space:pre-wrap;word-break:break-word;max-height:260px;overflow-y:auto}
 .login{margin-top:30vh;text-align:center}
 .login input{background:#0d1117;border:1px solid #30363d;border-radius:10px;color:#e6e9ef;padding:10px 12px;font-size:16px;width:min(320px,80%);text-align:center}
@@ -310,13 +497,40 @@ pre{background:#0d1117;border:1px solid #21262d;border-radius:10px;padding:10px;
 <h1>🎛 Пульт CryptoBot</h1>
 <div class="sub" id="meta">подключение…</div>
 <div id="login" class="login card" style="display:none">
-  <p style="margin-bottom:12px">Токен пульта (из <code>~/.panel-token</code>… вернее <code>/opt/cryptobot/.panel-token</code>)</p>
+  <p style="margin-bottom:12px">Токен пульта (из <code>/opt/cryptobot/.panel-token</code>)</p>
   <input id="tok" type="password" placeholder="токен" autocomplete="off">
   <div><button onclick="saveTok()">Войти</button></div>
   <div class="err" id="tokerr"></div>
 </div>
 <div id="app" style="display:none">
   <div id="contours"></div>
+  <div class="card"><h2>IHG · состав <button class="small" onclick="toggleAdd('ihgadd')">+ монета</button></h2>
+    <div id="ihglist"><div class="sub">загрузка…</div></div>
+    <div id="ihgadd" style="display:none;margin-top:8px">
+      <input class="in" id="ihgsym" placeholder="Символ (напр. BTCUSDT)">
+      <input class="in" id="ihgeq" type="number" placeholder="Эквити SIM, USDT (по умолч. 1000)">
+      <input class="in" id="ihglev" type="number" placeholder="Плечо (по умолч. 5)">
+      <div style="margin-top:8px;display:flex;gap:8px">
+        <button class="small" onclick="ihgAdd()">Создать</button>
+        <button class="small off2" onclick="toggleAdd('ihgadd')">Отмена</button>
+      </div>
+    </div>
+    <div class="err" id="ihgerr"></div>
+  </div>
+  <div class="card"><h2>АЦТА · состав <button class="small" onclick="toggleAdd('actaadd')">+ монета</button></h2>
+    <div id="actalist"><div class="sub">загрузка…</div></div>
+    <div id="actaadd" style="display:none;margin-top:8px">
+      <input class="in" id="actasym" placeholder="Символ (напр. ETHUSDT)">
+      <input class="in" id="actarisk" type="number" step="0.05" placeholder="Риск на цикл, % (0.5–1.0; по умолч. 0.75)">
+      <input class="in" id="actatarget" type="number" placeholder="Цель PnL, USDT (пусто = без цели)">
+      <label style="display:block;margin-top:8px;font-size:13px"><input type="checkbox" id="actarange"> RANGE-модуль</label>
+      <div style="margin-top:8px;display:flex;gap:8px">
+        <button class="small" onclick="actaAdd()">Создать</button>
+        <button class="small off2" onclick="toggleAdd('actaadd')">Отмена</button>
+      </div>
+    </div>
+    <div class="err" id="actaerr"></div>
+  </div>
   <div class="card"><h2>Перенос конфигов с телефона</h2>
     <p class="sub">JSON из приложения («Перенос на сервер» → «Экспорт») — запишется в state сервера; затем перезапуск.</p>
     <textarea id="importjson" style="width:100%;height:110px;background:#0d1117;color:#e6e9ef;border:1px solid #30363d;border-radius:10px;padding:10px;font-size:12px" placeholder='{"v":1,"plain":{…}}'></textarea>
@@ -344,9 +558,10 @@ function saveTok(){
 }
 function fmt(n){ return (n>=0?'+':'') + Number(n).toFixed(4); }
 function cls(n){ return n>=0?'pos':'neg'; }
+function toggleAdd(id){ const el=$(id); el.style.display = el.style.display==='none'?'block':'none'; }
 async function api(path, method, body){
   const ctrl = new AbortController();
-  const timer = setTimeout(()=>ctrl.abort(), 8000);
+  const timer = setTimeout(()=>ctrl.abort(), 15000);
   const r = await fetch(path, {method: method||'GET',
     headers:{'Authorization':'Bearer '+TOKEN}, body: body, signal: ctrl.signal});
   clearTimeout(timer);
@@ -373,6 +588,55 @@ async function doRestart(){
 async function toggle(id, enabled){
   await api('/api/toggle?id='+id+'&v='+(enabled?'1':'0'), 'POST');
   refresh();
+}
+function botRow(b, kind){
+  const running = b.running;
+  let info = '';
+  if(kind==='ihg') info = ' фаза '+b.phase+' · день '+fmt(b.dayNet)+' ᵮ · ног '+b.openLegs+' · плечо '+b.leverage+'x';
+  else info = ' '+b.status+' · нетто '+fmt(b.net)+' ᵮ · риск '+Number(b.riskPct).toFixed(2)+'%'+(b.pos?' · ПОЗИЦИЯ':'');
+  return '<div class="botrow"><b>'+b.symbol+'</b>'+
+    '<span class="badge '+(running?'on':'off')+'">'+(running?'работает':'стоп')+'</span>'+
+    '<span style="flex:1 1 100%;color:#8b93a5">'+info+'</span>'+
+    '<button class="small" onclick="'+kind+'Act(\''+(running?'stop':'start')+'\',\''+b.id+'\')">'+(running?'Стоп':'Старт')+'</button>'+
+    '<button class="small off2" onclick="'+kind+'Act(\'remove\',\''+b.id+'\')">Удалить</button></div>';
+}
+async function listRefresh(kind){
+  try{
+    const r = await api('/api/'+kind);
+    const host = $(kind+'list');
+    host.innerHTML = r.bots.length ? r.bots.map(b=>botRow(b,kind)).join('') :
+      '<div class="sub">пусто — добавь первую монету (SIM)</div>';
+  }catch(e){}
+}
+async function ihgAct(action, id){
+  const r = await api('/api/ihg?action='+action+'&id='+encodeURIComponent(id), 'POST');
+  $('ihgerr').textContent = r.error || r.note || '';
+  listRefresh('ihg'); refresh();
+}
+async function actaAct(action, id){
+  const r = await api('/api/acta?action='+action+'&id='+encodeURIComponent(id), 'POST');
+  $('actaerr').textContent = r.error || r.note || '';
+  listRefresh('acta'); refresh();
+}
+async function ihgAdd(){
+  const out = $('ihgerr'); out.textContent='Проверяю пару на MAINNET…';
+  const body = JSON.stringify({symbol: $('ihgsym').value.trim(),
+    paperEquityUsdt: Number($('ihgeq').value)||1000, leverage: Number($('ihglev').value)||5});
+  const r = await api('/api/ihg?action=add', 'POST', body);
+  if(r.ok){ out.textContent=''; $('ihgsym').value=''; toggleAdd('ihgadd'); }
+  else out.textContent = r.error || 'отказ';
+  listRefresh('ihg'); refresh();
+}
+async function actaAdd(){
+  const out = $('actaerr'); out.textContent='Проверяю пару на MAINNET…';
+  const body = JSON.stringify({symbol: $('actasym').value.trim(),
+    riskPct: Number($('actarisk').value)||0.75,
+    targetPnlUsdt: Number($('actatarget').value)||0,
+    rangeModuleOn: $('actarange').checked});
+  const r = await api('/api/acta?action=add', 'POST', body);
+  if(r.ok){ out.textContent=''; $('actasym').value=''; toggleAdd('actaadd'); }
+  else out.textContent = r.error || 'отказ';
+  listRefresh('acta'); refresh();
 }
 async function refresh(){
   let s;
@@ -414,6 +678,7 @@ async function refresh(){
   const tb = $('traffic'); let rows='<tr><th>контур</th><th>запросы</th><th>↑ Б</th><th>↓ Б</th></tr>';
   for(const t of s.traffic) rows += '<tr><td>'+t.label+'</td><td>'+t.calls+'</td><td>'+t.up+'</td><td>'+t.down+'</td></tr>';
   tb.innerHTML = rows;
+  listRefresh('ihg'); listRefresh('acta');
 }
 function boot(){ $('login').style.display='none'; refresh(); setInterval(()=>{refresh().catch(()=>{})}, 5000); }
 if(TOKEN) boot(); else { $('login').style.display='block'; $('meta').textContent='нужен токен'; }
