@@ -1898,4 +1898,32 @@ class Prefs(
         // перезапись реестра без dirOverride (R276: поле снято из ActaConfig)
         saveActaBots(loadActaBots())
     }
+
+    /**
+     * R422 «ПЕРЕНОС КОНФИГОВ»: импорт ключей plain-хранилища (миграция
+     * телефон→сервер). Пишет только поддерживаемые типы; blocklist отсекает
+     * секреты/среду/LIVE-рубильники (задаёт вызывающий). Возвращает число
+     * записанных ключей. Одна транзакция commit — атомарный flush JsonKvStore.
+     */
+    fun importPlain(entries: Map<String, Any?>, blocklist: Set<String>): Int {
+        val e = plain.edit()
+        var n = 0
+        for ((k, v) in entries) {
+            if (k in blocklist) continue
+            when (v) {
+                is String -> e.putString(k, v)
+                is Boolean -> e.putBoolean(k, v)
+                is Int -> e.putInt(k, v)
+                is Long -> e.putLong(k, v)
+                is Float -> e.putFloat(k, v)
+                is Double -> e.putFloat(k, v.toFloat())
+                is Set<*> -> @Suppress("UNCHECKED_CAST") e.putStringSet(k, v as Set<String>)
+                null -> e.putString(k, null)
+                else -> continue
+            }
+            n++
+        }
+        e.commit()
+        return n
+    }
 }

@@ -44,6 +44,8 @@ object PanelServer {
         val srv = HttpServer.create(InetSocketAddress("127.0.0.1", 8080), 16)
         srv.createContext("/api/status") { ex -> guarded(ex) { respond(ex, 200, statusJson(), "application/json; charset=utf-8") } }
         srv.createContext("/api/toggle") { ex -> guarded(ex) { handleToggle(ex) } }
+        srv.createContext("/api/import") { ex -> guarded(ex) { handleImport(ex) } }
+        srv.createContext("/api/restart") { ex -> guarded(ex) { handleRestart(ex) } }
         srv.createContext("/") { ex -> respond(ex, 200, INDEX_HTML, "text/html; charset=utf-8") }
         srv.executor = java.util.concurrent.Executors.newCachedThreadPool { r ->
             Thread(r, "panel-http").apply { isDaemon = true }
@@ -111,6 +113,55 @@ object PanelServer {
         }
         if (ok) respond(ex, 200, "{\"ok\":true,\"id\":\"${esc(id)}\",\"enabled\":$v}", "application/json; charset=utf-8")
         else respond(ex, 400, "{\"error\":\"unknown contour\"}", "application/json; charset=utf-8")
+    }
+
+    // ---------------- import / restart (перенос конфигов телефон→сервер) ----------------
+
+    /** Ключи, которые НЕ переезжают: секреты, среда, LIVE-рубильники, флаги платформы. */
+    private val IMPORT_BLOCKLIST = setOf(
+        "apiKey", "apiSecret", "environment", "testnet",
+        "liveTradingEnabled", "insecureStorage",
+    )
+
+    private fun handleImport(ex: HttpExchange) {
+        if (ex.requestMethod != "POST") {
+            respond(ex, 405, "{\"error\":\"method\"}", "application/json; charset=utf-8"); return
+        }
+        val body = ex.requestBody.readBytes().toString(Charsets.UTF_8)
+        if (body.length > 512 * 1024) {
+            respond(ex, 413, "{\"error\":\"too large\"}", "application/json; charset=utf-8"); return
+        }
+        val root = runCatching { org.json.JSONObject(body) }.getOrNull()
+            ?: run { respond(ex, 400, "{\"error\":\"bad json\"}", "application/json; charset=utf-8"); return }
+        val plain = root.optJSONObject("plain")
+            ?: run { respond(ex, 400, "{\"error\":\"нет объекта plain\"}", "application/json; charset=utf-8"); return }
+        val entries = LinkedHashMap<String, Any?>()
+        plain.keys().forEach { k ->
+            val v = plain.get(k)
+            entries[k] = when (v) {
+                is String, is Boolean, is Int, is Long, is Double -> v
+                is Float -> v.toDouble()
+                is org.json.JSONArray -> buildSet<String> { (0 until v.length()).forEach { add(v.getString(it)) } }
+                org.json.JSONObject.NULL -> null
+                else -> null
+            }
+        }
+        val imported = Platform.prefs().importPlain(entries, IMPORT_BLOCKLIST)
+        respond(ex, 200,
+            "{\"ok\":true,\"imported\":$imported,\"skipped\":${entries.size - imported}}",
+            "application/json; charset=utf-8")
+    }
+
+    /** Мягкий перезапуск: systemd (Restart=always) поднимает движок с новыми конфигами. */
+    private fun handleRestart(ex: HttpExchange) {
+        if (ex.requestMethod != "POST") {
+            respond(ex, 405, "{\"error\":\"method\"}", "application/json; charset=utf-8"); return
+        }
+        respond(ex, 200, "{\"ok\":true,\"restartInSec\":2}", "application/json; charset=utf-8")
+        Thread {
+            Thread.sleep(2000)
+            kotlin.system.exitProcess(0)
+        }.apply { isDaemon = true; name = "panel-restart" }.start()
     }
 
     // ---------------- status ----------------
@@ -266,6 +317,15 @@ pre{background:#0d1117;border:1px solid #21262d;border-radius:10px;padding:10px;
 </div>
 <div id="app" style="display:none">
   <div id="contours"></div>
+  <div class="card"><h2>Перенос конфигов с телефона</h2>
+    <p class="sub">JSON из приложения («Перенос на сервер» → «Экспорт») — запишется в state сервера; затем перезапуск.</p>
+    <textarea id="importjson" style="width:100%;height:110px;background:#0d1117;color:#e6e9ef;border:1px solid #30363d;border-radius:10px;padding:10px;font-size:12px" placeholder='{"v":1,"plain":{…}}'></textarea>
+    <div style="margin-top:8px;display:flex;gap:8px">
+      <button onclick="doImport()">Импорт</button>
+      <button class="off2" onclick="doRestart()">Перезапуск движка</button>
+    </div>
+    <div class="err" id="importerr"></div>
+  </div>
   <div class="card"><h2>Трафик по контурам</h2><table class="traffic" id="traffic"></table></div>
 </div>
 <script>
@@ -284,13 +344,31 @@ function saveTok(){
 }
 function fmt(n){ return (n>=0?'+':'') + Number(n).toFixed(4); }
 function cls(n){ return n>=0?'pos':'neg'; }
-async function api(path, method){
+async function api(path, method, body){
   const ctrl = new AbortController();
   const timer = setTimeout(()=>ctrl.abort(), 8000);
-  const r = await fetch(path, {method: method||'GET', headers:{'Authorization':'Bearer '+TOKEN}, signal: ctrl.signal});
+  const r = await fetch(path, {method: method||'GET',
+    headers:{'Authorization':'Bearer '+TOKEN}, body: body, signal: ctrl.signal});
   clearTimeout(timer);
   if(r.status === 401) throw new Error('401');
   return r.json();
+}
+async function doImport(){
+  const txt = $('importjson').value.trim();
+  const out = $('importerr');
+  if(!txt){ out.style.color='#f87171'; out.textContent='Вставь JSON из приложения'; return; }
+  out.style.color='#8b93a5'; out.textContent='Записываю…';
+  try{
+    const r = await api('/api/import', 'POST', txt);
+    out.style.color='#4ade80';
+    out.textContent = 'Записано ключей: '+r.imported+' (пропущено '+r.skipped+'). Теперь — «Перезапуск движка».';
+  }catch(e){ out.style.color='#f87171'; out.textContent='Ошибка импорта: '+(e.message||e); }
+}
+async function doRestart(){
+  const out = $('importerr');
+  out.style.color='#8b93a5'; out.textContent='Перезапускаю… страница вернётся сама через ~15 с';
+  try{ await api('/api/restart','POST'); }catch(e){}
+  setTimeout(()=>location.reload(), 15000);
 }
 async function toggle(id, enabled){
   await api('/api/toggle?id='+id+'&v='+(enabled?'1':'0'), 'POST');

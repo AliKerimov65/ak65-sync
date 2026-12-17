@@ -97,6 +97,7 @@ fun BotsScreen() {
     }
     LazyColumn(Modifier.fillMaxSize().padding(vertical = 6.dp)) {
         item { Ihg3CommandHeader(states) }
+        item { TransferToServerCard() }
         item { Ihg3WalletMirrorCard() }
         item { Ihg3BotPortfolioCard(portfolio, states) }
         item { Ihg3StatsHeader(states) }
