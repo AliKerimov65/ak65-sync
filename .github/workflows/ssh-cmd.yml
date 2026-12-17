@@ -1,0 +1,34 @@
+# R422 «SSH-CMD»: аварийный канал — выполнить одну команду на VPS из CI.
+# Только ручной запуск (dispatch). Для диагностики, когда пульт недоступен.
+name: ssh-cmd
+
+on:
+  workflow_dispatch:
+    inputs:
+      cmd:
+        description: "Команда на VPS (от пользователя bot)"
+        required: true
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run command on VPS
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST || '83.141.74.214' }}
+          CMD: ${{ inputs.cmd }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          if printf '%s' "$VPS_SSH_KEY" | grep -q 'BEGIN OPENSSH PRIVATE KEY'; then
+            printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519
+          else
+            printf '%s' "$VPS_SSH_KEY" | base64 -di > ~/.ssh/id_ed25519
+          fi
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keygen -y -f ~/.ssh/id_ed25519 > /dev/null
+          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 \
+              bot@"$VPS_HOST" "$CMD"
+          rm -f ~/.ssh/id_ed25519
