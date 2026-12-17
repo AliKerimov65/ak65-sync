@@ -274,10 +274,10 @@ try{ TOKEN = localStorage.getItem('panel_token')||''; }catch(e){}
 const qp = new URLSearchParams(location.search).get('token');
 if(qp) TOKEN = qp;
 TOKEN = (TOKEN||'').replace(/\s+/g,'');
-const \$ = id => document.getElementById(id);
-window.onerror = e => { try{ \$('meta').textContent = 'JS: ' + (e.message||e); }catch(_){} };
+const $ = id => document.getElementById(id);
+window.onerror = e => { try{ $('meta').textContent = 'JS: ' + (e.message||e); }catch(_){} };
 function saveTok(){
-  TOKEN = \$('tok').value.replace(/\s+/g,'');
+  TOKEN = $('tok').value.replace(/\s+/g,'');
   if(!TOKEN) return;
   try{ localStorage.setItem('panel_token', TOKEN); }catch(e){}
   boot();
@@ -300,15 +300,15 @@ async function refresh(){
   let s;
   try { s = await api('/api/status'); }
   catch(e){
-    \$('app').style.display='none'; \$('login').style.display='block';
-    \$('tokerr').textContent = TOKEN ? 'Токен не подошёл — проверь и введи заново' : '';
-    if(!e.message || e.message!=='401') \$('tokerr').textContent = 'Нет связи с движком';
+    $('app').style.display='none'; $('login').style.display='block';
+    $('tokerr').textContent = TOKEN ? 'Токен не подошёл — проверь и введи заново' : '';
+    if(!e.message || e.message!=='401') $('tokerr').textContent = 'Нет связи с движком';
     return;
   }
-  \$('login').style.display='none'; \$('app').style.display='block';
-  \$('meta').textContent = 'движок жив · аптайм ' + Math.floor(s.uptimeSec/60) + ' мин · обновлено ' +
+  $('login').style.display='none'; $('app').style.display='block';
+  $('meta').textContent = 'движок жив · аптайм ' + Math.floor(s.uptimeSec/60) + ' мин · обновлено ' +
     new Date(s.nowMs).toLocaleTimeString('ru-RU');
-  const host = \$('contours'); host.innerHTML='';
+  const host = $('contours'); host.innerHTML='';
   for(const c of s.contours){
     const div = document.createElement('div'); div.className='card';
     let html = '<h2>'+c.name;
@@ -333,12 +333,12 @@ async function refresh(){
     if(c.journal && c.journal.length) html += '<pre>'+c.journal.map(x=>x.replace(/</g,'&lt;')).join('\n')+'</pre>';
     div.innerHTML = html; host.appendChild(div);
   }
-  const tb = \$('traffic'); let rows='<tr><th>контур</th><th>запросы</th><th>↑ Б</th><th>↓ Б</th></tr>';
+  const tb = $('traffic'); let rows='<tr><th>контур</th><th>запросы</th><th>↑ Б</th><th>↓ Б</th></tr>';
   for(const t of s.traffic) rows += '<tr><td>'+t.label+'</td><td>'+t.calls+'</td><td>'+t.up+'</td><td>'+t.down+'</td></tr>';
   tb.innerHTML = rows;
 }
-function boot(){ \$('login').style.display='none'; refresh(); setInterval(()=>{refresh().catch(()=>{})}, 5000); }
-if(TOKEN) boot(); else { \$('login').style.display='block'; \$('meta').textContent='нужен токен'; }
+function boot(){ $('login').style.display='none'; refresh(); setInterval(()=>{refresh().catch(()=>{})}, 5000); }
+if(TOKEN) boot(); else { $('login').style.display='block'; $('meta').textContent='нужен токен'; }
 </script>
 </body>
 </html>
