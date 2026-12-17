@@ -35,7 +35,7 @@ private val BotRed = androidx.compose.ui.graphics.Color(0xFFF85149)
 fun TransferToServerCard() {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var exportJson by remember { mutableStateOf<String?>(null) }
+    var exportInfo by remember { mutableStateOf<ExportInfo?>(null) }
     var confirmOff by remember { mutableStateOf(false) }
     var offDone by remember { mutableStateOf(false) }
 
@@ -55,7 +55,11 @@ fun TransferToServerCard() {
             )
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { exportJson = buildExportJson(context) }) { Text("Экспорт конфигов") }
+                Button(onClick = {
+                    val json = buildExportJson(context)
+                    clipboard.setText(AnnotatedString(json))
+                    exportInfo = ExportInfo.of(json)
+                }) { Text("Экспорт конфигов") }
                 OutlinedButton(
                     onClick = { confirmOff = true },
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = BotRed),
@@ -64,21 +68,39 @@ fun TransferToServerCard() {
         }
     }
 
-    exportJson?.let { json ->
+    exportInfo?.let { info ->
         AlertDialog(
-            onDismissRequest = { exportJson = null },
+            onDismissRequest = { exportInfo = null },
             confirmButton = {
                 TextButton(onClick = {
-                    clipboard.setText(AnnotatedString(json))
-                    exportJson = null
-                }) { Text("Скопировать") }
+                    clipboard.setText(AnnotatedString(info.json))
+                }) { Text("Скопировать снова") }
             },
-            dismissButton = { TextButton(onClick = { exportJson = null }) { Text("Закрыть") } },
-            title = { Text("JSON для пульта") },
+            dismissButton = { TextButton(onClick = { exportInfo = null }) { Text("Готово") } },
+            title = { Text("JSON скопирован в буфер") },
             text = {
-                Text(json, fontFamily = FontFamily.Monospace, fontSize = 10.sp,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState()))
+                Column {
+                    Text(
+                        "Ключей: ${info.keys} · размер: ${info.kilobytes} КБ · " +
+                            "контрольный хвост: ${info.tail}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Вставь в пульт (a65.aniigb.ru → Перенос → Импорт). " +
+                            "В ответе пульта число imported должно совпасть с числом ключей — " +
+                            "если меньше, буфер обрезал текст: повтори копирование.",
+                        color = BotMuted, style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        info.preview,
+                        fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+                        color = BotMuted,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                }
             },
         )
     }
@@ -99,6 +121,21 @@ fun TransferToServerCard() {
                 "торговый сервис погаснет. Торговлю продолжит сервер. Обратно — теми же тумблерами.")
         },
     )
+}
+
+/** Лёгкая сводка экспорта: полный текст живёт только в буфере, в UI — статистика. */
+private class ExportInfo(val json: String, val keys: Int, val kilobytes: Int, val tail: String, val preview: String) {
+    companion object {
+        fun of(json: String): ExportInfo {
+            val keys = runCatching { JSONObject(json).getJSONObject("plain").length() }.getOrDefault(0)
+            val tail = runCatching {
+                val md = java.security.MessageDigest.getInstance("MD5").digest(json.toByteArray(Charsets.UTF_8))
+                md.takeLast(4).joinToString("") { "%02x".format(it) }
+            }.getOrDefault("—")
+            val preview = if (json.length <= 400) json else json.take(400) + "…"
+            return ExportInfo(json, keys, json.toByteArray(Charsets.UTF_8).size / 1024, tail, preview)
+        }
+    }
 }
 
 /** Экспорт plain-хранилища (engine_prefs). Секреты (secure_prefs) НЕ выгружаются никогда. */
