@@ -59,7 +59,9 @@ class Ihg3Scanner private constructor() {
         }
         val ids = remoteTasks.mapTo(HashSet()) { it.task.botId }
         flows.keys.filter { it !in ids }.forEach { flows.remove(it) }
-        snapshots.forEach { (id, snap) -> snapshotFlow(id).value = snap }
+        snapshots.forEach { (id, snap) ->
+            flows.getOrPut(id) { MutableStateFlow(null) }.value = snap
+        }
         publishStatus()
     }
 
