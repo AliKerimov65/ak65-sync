@@ -15,6 +15,7 @@ on:
     branches: [main]
     paths:
       - "app/**"
+      - "engine-core/**"
       - "build.gradle.kts"
       - "settings.gradle.kts"
       - "gradle.properties"
