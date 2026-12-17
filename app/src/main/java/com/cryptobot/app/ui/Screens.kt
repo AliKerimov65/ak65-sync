@@ -45,14 +45,11 @@ import androidx.compose.ui.unit.dp
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.bybit.ErrorClassifier
-import com.cryptobot.app.bybit.LivePriceFeed
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.engine.ActaBotManager
 import com.cryptobot.app.engine.BotsPerfSummary
 import com.cryptobot.app.engine.Ihg3Manager
-import com.cryptobot.app.engine.ScannerPerfStats
-import com.cryptobot.app.service.TradingService
 import com.cryptobot.app.remote.RemotePanel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
@@ -153,34 +150,21 @@ fun AccordionCardBlock(title: String, expandedInit: Boolean = false,
  */
 @Composable
 fun DashboardScreen() {
-    val context = LocalContext.current
-    val prefs = remember { PrefsAndroid.from(context) }
-
     val gridManager = remember { Ihg3Manager.get() }
     val actaManager = remember { ActaBotManager.get() }
     val gridBots by gridManager.bots.collectAsState()
     val actaBots by actaManager.bots.collectAsState()
-    val gridEnginesVer = gridBots
-    val scannerEngine = remember { com.cryptobot.app.engine.ScannerOrderEngine.get() }
-    val scannerOrders by scannerEngine.orders.collectAsState()
     val remoteStatus by RemotePanel.status.collectAsState()
     val remoteConnection by RemotePanel.connection.collectAsState()
     val dashboardScope = rememberCoroutineScope()
-    // R388 «ФИНАЛЬНЫЙ ДЕМОНТАЖ»: ScannerLoop изъят — сканирование ведут
-    // капсулы Б1–Б4; строка «Сканирование рынка» показывает архивный статус.
-
-    // Лёгкий тик для опроса не-Flow признаков (TradingService.isAlive, статусы ботов)
     val tick by produceState(0) {
         while (true) { kotlinx.coroutines.delay(3000); value = value + 1 }
     }
     @Suppress("UNUSED_EXPRESSION") tick
-    val serviceAlive = if (com.cryptobot.app.Platform.serverViewerMode)
-        remoteConnection.online else TradingService.isAlive
+
     val ihgRunning = gridBots.count { gridManager.statesOf(it.id)?.value?.running == true }
     val actaRunning = actaBots.count { actaManager.statesOf(it.id)?.value?.status == "RUNNING" }
-
-    // Суммарные комиссии ботов (IHG + АЦТА)
-    val botsFees by produceState<Double?>(null, gridBots, actaBots, gridEnginesVer) {
+    val botsFees by produceState<Double?>(null, gridBots, actaBots) {
         val flows: List<kotlinx.coroutines.flow.Flow<Double>> =
             gridBots.mapNotNull { gridManager.statesOf(it.id) }.map { f -> f.map { it.feesPaid } } +
             actaBots.mapNotNull { actaManager.statesOf(it.id) }.map { f -> f.map { it.feesTotal } }
@@ -188,252 +172,168 @@ fun DashboardScreen() {
             kotlinx.coroutines.flow.combine(flows) { it.sum() }.collect { value = it }
         } else value = null
     }
-
-    val activeScanner = if (com.cryptobot.app.Platform.serverViewerMode)
-        remoteStatus?.contours?.get("scan")?.optInt("ordersActive") ?: 0
-    else scannerOrders.count {
-        it.status == com.cryptobot.app.data.ScannerOrderStatus.WORKING ||
-            it.status == com.cryptobot.app.data.ScannerOrderStatus.SENT ||
-            it.status == com.cryptobot.app.data.ScannerOrderStatus.PENDING_ENTRY
-    }
-
-    // R90: карточка результативности — блоками по вкладкам (AlgoTrading, Боты,
-    // АЦТА) + «Всего», у каждого блока скопы «сутки» (с 00:00 UTC) и «итого».
-    // IHG/АЦТА — живые StateFlow состояния движков (дневные и lifetime
-    // накопители персистятся движками); сканер — скопы «Сегодня»/«Всего»
-    // ScannerPerfStats (накопитель вытесненных + живое окно ордеров), та же
-    // методика, что в шапке AlgoTrading.
-    val ihgStates by produceState<List<com.cryptobot.app.engine.Ihg3State>>(
-        emptyList(), gridBots, gridEnginesVer) {
+    val ihgStates by produceState<List<com.cryptobot.app.engine.Ihg3State>>(emptyList(), gridBots) {
         val flows = gridBots.mapNotNull { cfg -> gridManager.statesOf(cfg.id) }
         if (flows.isNotEmpty()) {
             kotlinx.coroutines.flow.combine(flows) { it.toList() }.collect { value = it }
         } else value = emptyList()
     }
-    val actaStates by produceState<List<com.cryptobot.app.data.ActaState>>(
-        emptyList(), actaBots) {
+    val actaStates by produceState<List<com.cryptobot.app.data.ActaState>>(emptyList(), actaBots) {
         val flows = actaBots.mapNotNull { cfg -> actaManager.statesOf(cfg.id) }
         if (flows.isNotEmpty()) {
             kotlinx.coroutines.flow.combine(flows) { it.toList() }.collect { value = it }
         } else value = emptyList()
     }
-    // tick — пересчёт правила свежести суток (какой день UTC «сейчас»).
-    val perfBlocks = remember(ihgStates, actaStates, scannerOrders, tick) {
-        val now = System.currentTimeMillis()
-        val perf = ScannerPerfStats.compute(
-            if (com.cryptobot.app.Platform.serverViewerMode) emptyList() else scannerOrders,
-            prefs.loadScannerPerfCum(), now)
-        listOf(
-            // R388: сканер демонтирован — «работает» больше не светим
-            BotsPerfSummary.scannerBlock(perf.today, perf.total, false),
-            BotsPerfSummary.ihgBlock(ihgStates, now),
-            BotsPerfSummary.actaBlock(actaStates, now),
+
+    val capsuleRows = listOf("b1", "b2", "b3", "b4").map {
+        remoteStatus?.contours?.get(it) ?: org.json.JSONObject()
+    }
+    val activePositions = capsuleRows.sumOf { it.optInt("positions") }
+    val algoBlock = remember(remoteStatus) {
+        val day = (remoteStatus?.nowMs ?: 0L) / 86_400_000L
+        fun winsToday(c: org.json.JSONObject): Int {
+            val hist = c.optJSONObject("cum")?.optJSONArray("hist") ?: return 0
+            var n = 0
+            for (i in 0 until hist.length()) {
+                val h = hist.optJSONArray(i) ?: continue
+                if (h.optLong(0) / 86_400_000L == day && h.optDouble(1) > 0.0) n++
+            }
+            return n
+        }
+        BotsPerfSummary.BlockRow(
+            key = "scanner", title = "AlgoTrading", subtitle = "капсулы Б1–Б4 · VPS",
+            running = capsuleRows.any { it.optBoolean("enabled") }, sources = capsuleRows.size,
+            todayDeals = capsuleRows.sumOf { it.optInt("closedToday") },
+            todayWins = capsuleRows.sumOf { winsToday(it) },
+            todayPnl = capsuleRows.sumOf { it.optDouble("todayNet") },
+            totalDeals = capsuleRows.sumOf { it.optJSONObject("cum")?.optInt("closed") ?: 0 },
+            totalWins = capsuleRows.sumOf { it.optJSONObject("cum")?.optInt("wins") ?: 0 },
+            totalPnl = capsuleRows.sumOf { it.optJSONObject("cum")?.optDouble("net") ?: 0.0 },
         )
+    }
+    val perfBlocks = remember(ihgStates, actaStates, algoBlock, tick) {
+        listOf(algoBlock, BotsPerfSummary.ihgBlock(ihgStates, System.currentTimeMillis()),
+            BotsPerfSummary.actaBlock(actaStates, System.currentTimeMillis()))
     }
 
     LazyColumn(Modifier.fillMaxSize().padding(vertical = 8.dp)) {
         item {
-            CardBlock("Сервис ботов") {
+            CardBlock("Серверный торговый контур") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (serviceAlive) Text(if (com.cryptobot.app.Platform.serverViewerMode) "● РАБОТАЕТ НА VPS" else "● РАБОТАЕТ",
-                        color = Green, fontWeight = FontWeight.Bold)
-                    else Text("○ Нет связи", color = Muted, fontWeight = FontWeight.Bold)
+                    Text(if (remoteConnection.online) "● VPS НА СВЯЗИ" else "○ НЕТ СВЯЗИ С VPS",
+                        color = if (remoteConnection.online) Green else Orange, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        when {
-                            prefs.environment == BybitEnv.TESTNET -> "TESTNET"
-                            prefs.environment == BybitEnv.DEMO -> "ДЕМО-СЧЁТ"
-                            prefs.liveTradingEnabled -> "MAINNET LIVE"
-                            else -> "СИМУЛЯЦИЯ"
-                        },
-                        color = when {
-                            prefs.environment == BybitEnv.TESTNET -> Orange
-                            prefs.environment == BybitEnv.DEMO -> Blue
-                            prefs.liveTradingEnabled -> Red
-                            else -> Blue
-                        },
-                        fontWeight = FontWeight.Bold)
+                    Text("MAINNET · SIM", color = Blue, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(6.dp))
-                Text("Движок единый и находится на VPS: IHG, АЦТА и капсулы Б1–Б4. " +
-                    "Телефон — вьювер и пульт; остановка здесь останавливает только опрос, не торговлю.",
+                Text("IHG, АЦТА и капсулы Б1–Б4 исполняются только на VPS. Телефон показывает " +
+                    "серверные снимки и отправляет команды; закрытие приложения торговлю не останавливает.",
                     color = Muted, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = {
-                            if (com.cryptobot.app.Platform.serverViewerMode) {
-                                RemotePanel.setPolling(true)
-                                dashboardScope.launch { RemotePanel.refreshNow() }
-                            } else TradingService.start(context)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Green)
-                    ) { Text("Запустить") }
-                    OutlinedButton(onClick = {
-                        if (com.cryptobot.app.Platform.serverViewerMode) RemotePanel.setPolling(false)
-                        else TradingService.stop(context)
-                    }) { Text("Остановить") }
+                    Button(onClick = { dashboardScope.launch { RemotePanel.refreshNow() } },
+                        colors = ButtonDefaults.buttonColors(containerColor = Green)) { Text("Обновить") }
+                    OutlinedButton(onClick = { RemotePanel.setPolling(!remoteConnection.polling) }) {
+                        Text(if (remoteConnection.polling) "Пауза опроса" else "Возобновить опрос")
+                    }
+                }
+                if (!remoteConnection.polling) {
+                    Text("Автоопрос приостановлен. Серверный движок продолжает работать.",
+                        color = Orange, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
         item {
-            CardBlock("Боты") {
+            CardBlock("Боты на VPS") {
                 InfoRow("IHG (вкладка «Боты»)",
                     if (gridBots.isEmpty()) "нет ботов" else "${gridBots.size} бот(а) · работают $ihgRunning")
                 InfoRow("АЦТА (вкладка «АЦТА»)",
                     if (actaBots.isEmpty()) "нет ботов" else "${actaBots.size} бот(а) · работают $actaRunning")
-                InfoRow("AlgoTrading — активных ордеров", "$activeScanner")
-                InfoRow("Сканирование рынка",
-                    "ведут капсулы Б1–Б4 (общий сканер демонтирован, R388)")
-                InfoRow("Комиссии ботов (накопл.)",
-                    botsFees?.let { "−${fmt(it)} USDT" } ?: "—", Muted)
+                InfoRow("AlgoTrading — открытые позиции", "$activePositions")
+                InfoRow("Сканирование рынка", "серверные капсулы Б1–Б4 и сканер IHG")
+                InfoRow("Комиссии ботов (накопл.)", botsFees?.let { "−${fmt(it)} USDT" } ?: "—", Muted)
             }
         }
-        // R384 «УЧЁТ ТРАФИКА»: каждый контур-потребитель сети отдельной
-        // строкой — видно, кто сколько интернета ест (замер TrafficMeter)
         item {
-            val trafficRows = remember(tick, remoteStatus) {
-                if (com.cryptobot.app.Platform.serverViewerMode)
-                    remoteStatus?.traffic?.map {
-                        com.cryptobot.app.data.TrafficMeter.Row(it.id, it.label, it.upBytes,
-                            it.downBytes, it.calls, it.lastAtMs)
-                    } ?: emptyList()
-                else com.cryptobot.app.data.TrafficMeter.snapshotAll()
-            }
-            val trafficSince = remember(tick) { com.cryptobot.app.data.TrafficMeter.sinceMs() }
-            CardBlock("📡 Учёт трафика (по контурам)") {
-                if (trafficRows.isEmpty()) {
-                    Text("Замеров пока нет — строки появятся после первых " +
-                        "сетевых запросов контуров.",
-                        color = Muted, style = MaterialTheme.typography.bodySmall)
+            val trafficRows = remoteStatus?.traffic ?: emptyList()
+            CardBlock("📡 Сетевой трафик VPS") {
+                if (remoteStatus == null) {
+                    Text("Ожидание снимка сервера…", color = Muted,
+                        style = MaterialTheme.typography.bodySmall)
+                } else if (trafficRows.isEmpty()) {
+                    Text("Сервер пока не передал замеры трафика.", color = Muted,
+                        style = MaterialTheme.typography.bodySmall)
                 } else {
                     val totalDown = trafficRows.sumOf { it.downBytes }
                     val totalUp = trafficRows.sumOf { it.upBytes }
                     val totalCalls = trafficRows.sumOf { it.calls }
                     val totalAll = totalDown + totalUp
-                    Text("Всего с ${fmtTime(trafficSince)}: " +
-                        "↓ ${fmtBytes(totalDown)} · ↑ ${fmtBytes(totalUp)} · вызовов $totalCalls",
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodySmall)
+                    Text("Снимок ${fmtTime(remoteStatus!!.nowMs)}: ↓ ${fmtBytes(totalDown)} · " +
+                        "↑ ${fmtBytes(totalUp)} · вызовов $totalCalls",
+                        fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(4.dp))
                     trafficRows.forEach { r ->
-                        // R386: нулевые контуры ВИДИМЫ серым (АЦТА/IHG без
-                        // ботов = нулевой трафик — это норма, а не пропажа);
-                        // у WS-ленты счётчик — фреймы, а не REST-вызовы
-                        val callsLabel = if (r.id == com.cryptobot.app.data.TrafficMeter.WS)
-                            "фреймов" else "вызовов"
-                        if (r.calls == 0L) {
-                            Row {
-                                Text(r.label, Modifier.weight(1f), color = Muted,
-                                    style = MaterialTheme.typography.bodySmall)
-                                Text("нет трафика", color = Muted,
-                                    style = MaterialTheme.typography.labelSmall)
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            return@forEach
-                        }
-                        val share = if (totalAll > 0) r.totalBytes * 100.0 / totalAll else 0.0
+                        val callsLabel = if (r.id == com.cryptobot.app.data.TrafficMeter.WS) "фреймов" else "вызовов"
                         Row {
-                            Text(r.label, Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodySmall)
+                            Text(r.label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                             Text("↓ ${fmtBytes(r.downBytes)} · ↑ ${fmtBytes(r.upBytes)}",
                                 style = MaterialTheme.typography.bodySmall)
                         }
                         Row {
                             Text("${r.calls} $callsLabel" +
                                 (if (r.lastAtMs > 0) " · последний ${fmtTime(r.lastAtMs)}" else ""),
-                                Modifier.weight(1f), color = Muted,
-                                style = MaterialTheme.typography.labelSmall)
-                            Text(fmt(share, 1) + "%", color = Blue,
-                                fontWeight = FontWeight.Bold,
+                                Modifier.weight(1f), color = Muted, style = MaterialTheme.typography.labelSmall)
+                            val share = if (totalAll > 0) r.totalBytes * 100.0 / totalAll else 0.0
+                            Text(fmt(share, 1) + "%", color = Blue, fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.labelSmall)
                         }
                         Spacer(Modifier.height(3.dp))
                     }
-                    // Сброс — двухтаповый (без диалога): тап → подтверждение → тап
-                    var resetArm by remember { mutableStateOf(false) }
-                    TextButton(enabled = !com.cryptobot.app.Platform.serverViewerMode, onClick = {
-                        if (resetArm) {
-                            com.cryptobot.app.data.TrafficMeter.reset()
-                            resetArm = false
-                        } else resetArm = true
-                    }) {
-                        Text(if (resetArm) "❗ Точно сбросить? Нажмите ещё раз"
-                             else "🧹 Сбросить счётчики",
-                            color = if (resetArm) Orange else Red,
-                            style = MaterialTheme.typography.bodySmall)
-                    }
+                    Text("Это серверные накопители, а не трафик телефона. Объёмы — распакованные " +
+                        "ответы; проводной трафик обычно меньше.", color = Muted,
+                        style = MaterialTheme.typography.labelSmall)
                 }
-                Text("Объёмы — распакованные ответы (gzip снят сетевым слоем): " +
-                    "проводной трафик обычно в несколько раз меньше. Доли между " +
-                    "контурами сопоставимы — по ним видно, кто ест сеть. " +
-                    "Запрос = URL + заголовки (оценка), ответ = точный размер JSON.",
-                    color = Muted, style = MaterialTheme.typography.labelSmall)
             }
         }
-        // R386 «ЖУРНАЛЫ КАПСУЛ»: последние записи капсул Б1/Б2/Б3 прямо на
-        // Главной — полные журналы и рубильники живут на вкладках блоков в
-        // AlgoTrading; здесь — оперативный срез «что сейчас делают капсулы»
         item {
-            val jB1 = remember(tick, remoteStatus) {
-                if (com.cryptobot.app.Platform.serverViewerMode)
-                    remoteStatus?.contours?.get("b1")?.optJSONArray("journal")?.let { a -> (0 until a.length()).map { a.optString(it) } }?.takeLast(3) ?: emptyList()
-                else com.cryptobot.app.capsule.B1Capsule.journal().take(3) }
-            val jB2 = remember(tick, remoteStatus) {
-                if (com.cryptobot.app.Platform.serverViewerMode)
-                    remoteStatus?.contours?.get("b2")?.optJSONArray("journal")?.let { a -> (0 until a.length()).map { a.optString(it) } }?.takeLast(3) ?: emptyList()
-                else com.cryptobot.app.capsule.B2Capsule.journal().take(3) }
-            val jB3 = remember(tick, remoteStatus) {
-                if (com.cryptobot.app.Platform.serverViewerMode)
-                    remoteStatus?.contours?.get("b3")?.optJSONArray("journal")?.let { a -> (0 until a.length()).map { a.optString(it) } }?.takeLast(3) ?: emptyList()
-                else com.cryptobot.app.capsule.B3Capsule.journal().take(3) }
-            val jB4 = remember(tick, remoteStatus) {
-                if (com.cryptobot.app.Platform.serverViewerMode)
-                    remoteStatus?.contours?.get("b4")?.optJSONArray("journal")?.let { a -> (0 until a.length()).map { a.optString(it) } }?.takeLast(3) ?: emptyList()
-                else com.cryptobot.app.capsule.B4Capsule.journal().take(3) }
-            CardBlock("📒 Журналы капсул") {
-                Text("Последние записи автономных контуров. Полные журналы, " +
-                    "открытые монеты и рубильники — AlgoTrading → кнопка блока.",
+            CardBlock("📒 Серверные журналы капсул") {
+                Text("Последние записи из снимка VPS. Полные доступные журналы и рубильники — AlgoTrading.",
                     color = Muted, style = MaterialTheme.typography.labelSmall)
                 Spacer(Modifier.height(4.dp))
-                listOf("Б1 «Снайпер»" to jB1, "Б2 «Скальпер»" to jB2,
-                    "Б3 «Разворот»" to jB3, "Б4 «Лимитник»" to jB4).forEach { (name, lines) ->
-                    Text(name, fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodySmall)
-                    if (lines.isEmpty()) {
-                        Text("— записей пока нет —", color = Muted,
-                            style = MaterialTheme.typography.labelSmall)
-                    } else lines.forEach { line ->
+                listOf("b1" to "Б1 «Снайпер»", "b2" to "Б2 «Скальпер»",
+                    "b3" to "Б3 «Разворот»", "b4" to "Б4 «Лимитник»").forEach { (id, name) ->
+                    val lines = remoteStatus?.contours?.get(id)?.optJSONArray("journal")?.let { a ->
+                        (0 until a.length()).map { a.optString(it) }
+                    }?.takeLast(3) ?: emptyList()
+                    Text(name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                    if (lines.isEmpty()) Text("— записей пока нет —", color = Muted,
+                        style = MaterialTheme.typography.labelSmall)
+                    else lines.forEach { line ->
                         Text(line, fontFamily = FontFamily.Monospace,
                             color = when {
                                 "СТОП" in line || "СНЯТИЕ" in line || "❌" in line -> Red
                                 "TP" in line || "ТРАЛ" in line || "✅" in line -> Green
                                 "ВХОД" in line || "ЗАЯВКА" in line -> Blue
                                 else -> Muted
-                            },
-                            style = MaterialTheme.typography.labelSmall)
+                            }, style = MaterialTheme.typography.labelSmall)
                     }
                     Spacer(Modifier.height(4.dp))
                 }
             }
         }
-        // R90: результативность — блоки вкладок (сутки / итого) + «Всего» (Bybit)
-        item {
-            BotsPerfCard(perfBlocks)
-        }
+        item { BotsPerfCard(perfBlocks) }
         item {
             CardBlock("Управление") {
-                Text("AlgoTrading — сканер точек входа (три блока: антиманипуляция, " +
-                    "скальпер, разворотный скальпер): сигналы, ордера, риск-гейты и аудит.",
+                Text("AlgoTrading — серверные капсулы Б1–Б4: состояние, результативность, рубильники и журналы.",
                     style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(4.dp))
-                Text("«Боты» — бесконечный хеджированный бот (IHG): создание, циклы конвейера сторон, автонаблюдение.",
+                Text("«Боты» — IHG-3 на VPS: создание и настройка монет, старт/стоп, сканер, риск и корзины.",
                     style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(4.dp))
-                Text("«АЦТА» — адаптивный циклический алгоритм: циклы, режимы, журнал решений.",
+                Text("«АЦТА» — серверные циклы и дирижёр: состав ботов, режимы, позиции и журнал решений.",
                     style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(4.dp))
-                Text("«Bybit» — портфель аккаунта в режиме наблюдения.",
+                Text("«Bybit» — отдельный read-only просмотр аккаунта; ключи на VPS не передаются.",
                     style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -465,8 +365,6 @@ fun SettingsScreen() {
     var secretVisible by remember { mutableStateOf(false) }
     var env by remember { mutableStateOf(prefs.environment) }
     var envSuggest by remember { mutableStateOf<BybitEnv?>(null) }
-    var liveEnabled by remember { mutableStateOf(prefs.liveTradingEnabled) }
-    var liveConfirm by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(false) }
     var keyCheckResult by remember { mutableStateOf<String?>(null) }
     var keyCheckOk by remember { mutableStateOf(false) }
@@ -475,10 +373,6 @@ fun SettingsScreen() {
     var panelTokenVisible by remember { mutableStateOf(false) }
     var hasPanelToken by remember { mutableStateOf(prefs.panelToken.isNotBlank()) }
     val settingsScope = rememberCoroutineScope()
-    // Признак того, что ключи лежат в незашифрованном fallback-хранилище
-    // (EncryptedSharedPreferences недоступен на устройстве). При незащищённом
-    // хранилище LIVE запрещён — см. гейт ниже.
-    val insecureStorage = prefs.insecureStorage
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
         CardBlock("Серверный движок · пульт A65") {
@@ -513,7 +407,7 @@ fun SettingsScreen() {
                 else "○ Нет связи" + (if (connection.error.isNotBlank()) " · ${connection.error}" else ""),
                 color = if (connection.online) Green else Orange, style = MaterialTheme.typography.bodySmall)
         }
-        CardBlock("API-ключи Bybit (шифруются на устройстве)") {
+        CardBlock("API-ключи Bybit · только просмотр аккаунта") {
             OutlinedTextField(
                 apiKey.filter { !it.isWhitespace() }.also { if (it != apiKey) apiKey = it },
                 { apiKey = it.filter { c -> !c.isWhitespace() }; keyCheckOk = false },
@@ -547,7 +441,7 @@ fun SettingsScreen() {
                 ),
                 modifier = Modifier.fillMaxWidth(), singleLine = true)
             Spacer(Modifier.height(6.dp))
-            Text("Создайте ключ с правами только на торговлю (без вывода средств). См. урок №8.",
+            Text("Ключ нужен только вкладке Bybit и зеркалу портфеля. Рекомендуется право «только чтение», без торговли и вывода. На VPS ключи не отправляются.",
                 color = Muted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
@@ -609,7 +503,7 @@ fun SettingsScreen() {
                                     "проверьте интернет, отключите антивирус/AdGuard или включите VPN " +
                                     "(в РФ возможна фильтрация доменов биржи провайдером). " +
                                     "Если связь есть, но ключ отклонён — проверьте в кабинете Bybit, " +
-                                    "что ключ активен, без белого списка IP, и права «Чтение и запись» включены."
+                                    "что ключ активен, без белого списка IP, и право чтения аккаунта включено."
                             }
                         }
                     }
@@ -629,7 +523,6 @@ fun SettingsScreen() {
                     onClick = {
                         env = sug
                         prefs.environment = sug
-                        LivePriceFeed.setEnvironment(sug)
                         envSuggest = null
                         keyCheckOk = true
                         keyCheckResult = "Среда переключена на «${sug.title}» — ключ уже проверен и действителен. Нажмите «Сохранить»."
@@ -640,57 +533,14 @@ fun SettingsScreen() {
             }
         }
 
-        CardBlock("Режим торговли") {
-            Text("Среда Bybit — у каждой среды СВОИ API-ключи!",
-                color = Muted, style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                BybitEnv.entries.forEach { e ->
-                    val selected = e == env
-                    OutlinedButton(
-                        onClick = { env = e; envSuggest = null; keyCheckOk = false },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (selected) Blue.copy(alpha = 0.18f) else Color.Transparent
-                        )
-                    ) {
-                        Text(e.title, color = if (selected) Blue else Muted,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal)
-                    }
-                }
-            }
+        CardBlock("Режим торгового контура") {
+            Text("Bybit MAINNET · SIM · движок на VPS", color = Blue,
+                fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(4.dp))
-            Text(env.hint, color = if (env == BybitEnv.DEMO) Orange else Muted,
-                style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Реальная торговля (LIVE)")
-                Spacer(Modifier.weight(1f)); Switch(liveEnabled, { liveEnabled = it },
-                    enabled = !com.cryptobot.app.Platform.serverViewerMode)
-            }
-            if (liveEnabled && !keyCheckOk) {
-                Spacer(Modifier.height(4.dp))
-                Text("⛔ LIVE не активируется: сначала нажмите «Проверить ключи на Bybit» и " +
-                    "дождитесь «ключ ДЕЙСТВИТЕЛЕН» для выбранной среды «${env.title}».",
-                    color = Orange, style = MaterialTheme.typography.bodySmall)
-            }
-            if (liveEnabled && insecureStorage) {
-                Spacer(Modifier.height(4.dp))
-                Text("⛔ LIVE запрещён: ключи хранятся в НЕзашифрованном хранилище " +
-                    "(на устройстве недоступен Android Keystore). Включите LIVE только после " +
-                    "восстановления шифрованного хранилища.",
-                    color = Red, style = MaterialTheme.typography.bodySmall)
-            }
-            if (liveEnabled && env == BybitEnv.MAINNET) {
-                Spacer(Modifier.height(6.dp))
-                Text("⚠ Вы включаете торговлю реальными деньгами. Убедитесь, что протестировали бота на testnet минимум 2 недели.",
-                    color = Orange)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(liveConfirm, { liveConfirm = it })
-                    Text("Я понимаю риск полной потери средств", style = MaterialTheme.typography.bodySmall)
-                }
-            }
+            Text("LIVE закрыт до положительной SIM-эпохи и отдельного решения Ali. " +
+                "Телефонный LIVE-переключатель упразднён. Настройки ниже относятся только " +
+                "к read-only просмотру аккаунта и не передаются на сервер.",
+                color = Muted, style = MaterialTheme.typography.bodySmall)
         }
 
         run {
@@ -703,21 +553,15 @@ fun SettingsScreen() {
                             // Пустое поле секрета = оставить сохранённый (ввод = замена)
                             if (apiSecret.isNotBlank()) { prefs.apiSecret = apiSecret.trim(); hasSavedSecret = true }
                             prefs.environment = env
-                            LivePriceFeed.setEnvironment(env)
-                            // P0-7b: LIVE только после успешной проверки ключа в выбранной среде
-                            // и никогда — при незашифрованном хранилище
-                            prefs.liveTradingEnabled = liveEnabled && keyCheckOk && !insecureStorage &&
-                                (env != BybitEnv.MAINNET || liveConfirm)
+                            // Настройки read-only аккаунта не управляют серверным контуром.
+                            prefs.liveTradingEnabled = false
                             saved = true
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Сохранить") }
                     if (saved) {
                         Text("Сохранено.", color = Green)
-                        if (liveEnabled && !prefs.liveTradingEnabled)
-                            Text("⚠ LIVE НЕ активирован: нет успешной проверки ключа для среды «${env.title}»" +
-                                (if (env == BybitEnv.MAINNET && !liveConfirm) " или подтверждения риска" else "") +
-                                ".", color = Orange, style = MaterialTheme.typography.bodySmall)
+
                     }
                     Spacer(Modifier.height(8.dp))
                     val versionName = remember {
@@ -799,13 +643,7 @@ fun SettingsScreen() {
             }
         }
 
-        // ── R162: энергосбережение и криминалистика перезапусков ──
-        CardBlock("🔋 Энергосбережение и живучесть") {
-            BatteryForensicsBlock()
-        }
-
-        // ── R158: инструкция по сбору и единому экспорту журналов ──
-        CardBlock("📖 Инструкция: сбор и экспорт журналов") {
+        CardBlock("📖 Инструкция: экспорт серверных журналов") {
             JournalExportInstruction()
         }
 
@@ -818,107 +656,63 @@ fun SettingsScreen() {
 }
 
 
-// ---------- R147: раздел «Журналы» в Настройках ----------
-/** Задание журнала: фиксировать КАЖДОЕ событие функций бота (входы, тейки,
- *  усреднения, рецентровки, автонастройку шага, стопы, блоки,
- *  Спасателя, ошибки биржи) с метками времени за сутки — полные данные для
- *  последующего анализа. Журналы с вкладок удалены (R147), всё собрано здесь:
- *  просмотр по каждому боту отдельно + сохранение/отправка в файл. */
+// ---------- Серверные журналы в Настройках ----------
 @Composable
 private fun JournalsSection() {
     val context = LocalContext.current
-    val ihg = remember { com.cryptobot.app.engine.Ihg3Manager.get() }
-    val acta = remember { com.cryptobot.app.engine.ActaBotManager.get() }
-    val scanner = remember { com.cryptobot.app.engine.ScannerOrderEngine.get() }
+    val ihg = remember { Ihg3Manager.get() }
+    val acta = remember { ActaBotManager.get() }
+    val remoteStatus by RemotePanel.status.collectAsState()
     val ihgBots by ihg.bots.collectAsState()
     val botEvents by ihg.botEvents.collectAsState()
     val sharedEvents by ihg.events.collectAsState()
     val actaBots by acta.bots.collectAsState()
-    val actaEvents by acta.events.collectAsState()
-    // R164 (Э4): контурный журнал АЦТА — хронология, след сделок, денежный след
-    val contourEvents by com.cryptobot.app.engine.ActaContourJournal.events.collectAsState()
-    val contourPrefs = remember { com.cryptobot.app.data.PrefsAndroid.from(context) }
-    // R165: контурный журнал AlgoTrading (проходы, сигналы, авто-решения, ордера)
-    val algoContourEvents by com.cryptobot.app.engine.AlgoContourJournal.events.collectAsState()
-    val scanEvents by scanner.events.collectAsState()
     val exportScope = rememberCoroutineScope()
     var allExporting by remember { mutableStateOf(false) }
-    // R158: единый экспорт — ВСЕ журналы одним файлом (снимок для анализа Криптогуру)
+
     Button(onClick = {
         exportScope.launch {
             allExporting = true
             try {
-                shareTextWriterAsFile(context, "Сводный_журнал_CryptoBot") { writer ->
-                    writeAllJournalsExport(writer, context, ihg, acta, scanEvents)
+                shareTextWriterAsFile(context, "Снимок_серверных_журналов_CryptoBot") { writer ->
+                    writeAllJournalsExport(writer, ihg, acta, remoteStatus)
                 }
-            } finally {
-                allExporting = false
-            }
+            } finally { allExporting = false }
         }
-    }, enabled = !allExporting, modifier = Modifier.fillMaxWidth()) {
-        Text(if (allExporting) "ЭКСПОРТ…" else "📤 ЭКСПОРТ ВСЕХ ЖУРНАЛОВ ОДНИМ ФАЙЛОМ")
+    }, enabled = !allExporting && remoteStatus != null, modifier = Modifier.fillMaxWidth()) {
+        Text(if (allExporting) "ЭКСПОРТ…" else "📤 ЭКСПОРТ СЕРВЕРНОГО СНИМКА")
     }
-    Text("Собирает в один файл: журнал каждого IHG-бота, " +
-        "общий журнал IHG, журналы всех АЦТА-ботов, контурный журнал АЦТА (R164), контурный журнал AlgoTrading (R165) и журнал сканера ордеров — с полными " +
-        "метками даты/времени. Это снимок: записи не удаляются, торговля не прерывается. " +
-        "Выгрузка идёт файлом — копия всегда сохраняется в «Загрузки/CryptoBot» (R159).",
+    Text("В файл попадают только данные, уже полученные с VPS: журналы IHG и АЦТА, " +
+        "циклы АЦТА и журналы капсул Б1–Б4. Локальные архивы телефона не подмешиваются. " +
+        "Экспорт не меняет состояние сервера и не прерывает торговлю.",
         color = Muted, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(8.dp))
-    Text("Каждый журнал фиксирует ВСЕ действия функций своего бота с метками времени: " +
-        "входы, тейки, усреднения, рецентровки, автонастройку, стопы, блоки " +
-        "и Спасателя. Суточный режим с перезаписью: записи старше 24 часов удаляются " +
-        "автоматически, журналы переживают перезапуск приложения (R153). " +
-        "«📤 В файл» у строки выгружает один журнал; для полного анализа — единый экспорт одним файлом (кнопка выше, R158). «📗 АЦТА · КОНТУР» — журнал независимого контура АЦТА (R164): хронология запусков/стопов/отказов занятости, полный след сделок (сигнал → вето/вход с R:R → выход с нетто) и денежный след переводов в фонды спасения SG-лидера; суточный цикл, буфер 2000 записей. «📗 АЛГО · КОНТУР» — журнал контура AlgoTrading (R165): каждый проход сканера с воронкой и отвалами фидов, новые сигналы с R:R, отказы гейтов, цепочка авто-исполнения (отказ/готов/вход), зеркало всех событий движка ордеров, ошибки проходов; суточный цикл, буфер 2000 записей.",
-        color = Muted, style = MaterialTheme.typography.bodySmall)
-    Spacer(Modifier.height(6.dp))
-    if (ihgBots.isEmpty() && actaBots.isEmpty() && scanEvents.isEmpty())
-        Text("Записей пока нет — журналы появятся после создания ботов.",
+    if (ihgBots.isEmpty() && actaBots.isEmpty() && remoteStatus == null) {
+        Text("Снимок ещё не получен — проверьте подключение к серверу.",
             color = Muted, style = MaterialTheme.typography.bodySmall)
-    ihgBots.forEach { cfg ->
-        JournalEntryRow("IHG · " + cfg.symbol,
-            botEvents[cfg.id] ?: emptyList()) { ihg.exportBotJournal(cfg.id) }
     }
-    if (sharedEvents.isNotEmpty())
-        JournalEntryRow("IHG · Общий (события без привязки к боту)", sharedEvents.asReversed()) {
-            ihg.exportJournal()
+    ihgBots.forEach { cfg ->
+        JournalEntryRow("IHG · " + cfg.symbol, botEvents[cfg.id] ?: emptyList()) {
+            ihg.exportBotJournal(cfg.id)
         }
+    }
+    if (sharedEvents.isNotEmpty()) {
+        JournalEntryRow("IHG · Общий", sharedEvents.asReversed()) { ihg.exportJournal() }
+    }
     actaBots.forEach { cfg ->
         JournalEntryRow("АЦТА · " + cfg.symbol,
-            actaEvents.filter { it.contains(cfg.symbol + ":") }) { acta.exportBotJournal(cfg.id) }
-    }
-    // R164 (Э4): «📗 АЦТА · КОНТУР» — задачи З1–З3, экспорт З4 (кнопка 📤 у строки)
-    JournalEntryRow("📗 АЦТА · КОНТУР", contourEvents) {
-        com.cryptobot.app.engine.ActaContourJournal.export()
-    }
-    // R164 (Э3): профит-контур — доля плюса в фонд выкупа SG-лидера + счётчики
-    run {
-        var shareSel by remember { mutableStateOf(contourPrefs.actaProfitSharePct) }
-        Text("Профит-контур АЦТА (R164): " + shareSel + "% чистого нетто каждой закрытой " +
-            "в плюс сделки → фонд выкупа текущего SG-лидера. Перечислено всего: " +
-            "%.2f".format(contourPrefs.actaRescueFundTotal) + " USDT · за сегодня: " +
-            "%.2f".format(com.cryptobot.app.engine.ActaContourJournal.dayTransferredNow()) + " USDT.",
-            color = Muted, style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(25, 50, 75).forEach { pct ->
-                val sel = shareSel == pct
-                TextButton(onClick = { shareSel = pct; contourPrefs.actaProfitSharePct = pct }) {
-                    Text((if (sel) "● " else "○ ") + pct + "%",
-                        color = if (sel) Blue else Muted, style = MaterialTheme.typography.bodySmall)
-                }
-            }
+            acta.events.value.filter { it.contains(cfg.symbol + ":") }) {
+            acta.exportBotJournal(cfg.id)
         }
     }
-    // R165: «📗 АЛГО · КОНТУР» — проходы, сигналы, отказы гейтов, авто-решения,
-    // зеркало событий движка ордеров; экспорт кнопкой 📤 у строки
-    JournalEntryRow("📗 АЛГО · КОНТУР", algoContourEvents) {
-        com.cryptobot.app.engine.AlgoContourJournal.export()
-    }
-    if (scanEvents.isNotEmpty())
-        JournalEntryRow("Сканер ордеров · общий", scanEvents) {
-            "Журнал сканера ордеров · экспорт " +
-                java.text.SimpleDateFormat("dd.MM.yyyy HH:mm:ss", java.util.Locale.getDefault())
-                    .format(java.util.Date()) + "\n" + scanEvents.asReversed().joinToString("\n")
+    listOf("b1" to "Б1", "b2" to "Б2", "b3" to "Б3", "b4" to "Б4").forEach { (id, label) ->
+        val lines = remoteStatus?.contours?.get(id)?.optJSONArray("journal")?.let { a ->
+            (0 until a.length()).map { a.optString(it) }
+        } ?: emptyList()
+        JournalEntryRow("AlgoTrading · $label", lines.asReversed()) {
+            lines.joinToString("\n")
         }
+    }
 }
 
 /** Одна строка журнала: название, счётчик, просмотр (раскрытие), выгрузка в файл. */
@@ -971,171 +765,61 @@ private fun JournalEntryRow(
 }
 
 
-/** R162: статус оптимизации батареи + последний вердикт криминалистики перезапусков.
- *  Почасовые перезапуски 13.09 шли БЕЗ краш-диалога → признак снятия процесса
- *  системой (OOM-killer/энергосбережение), а не падения кода; исключение из
- *  оптимизации батареи — основная мера против таких снятий. */
-@Composable
-private fun BatteryForensicsBlock() {
-    val st = MaterialTheme.typography.bodySmall
-    val context = LocalContext.current
-    val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
-    val battFree = remember { pm.isIgnoringBatteryOptimizations(context.packageName) }
-    val verdict = remember { PrefsAndroid.from(context).lastRestartVerdict }
-    if (verdict.isNotBlank()) {
-        Text("Последний старт: " + verdict, color = Orange, style = st)
-        Spacer(Modifier.height(6.dp))
-    }
-    Text(
-        if (battFree)
-            "✅ Оптимизация батареи для приложения ВЫКЛЮЧЕНА — система не должна снимать процесс в фоне."
-        else
-            "⚠ Оптимизация батареи ВКЛЮЧЕНА — система может убивать процесс в фоне: тики пропускаются, " +
-                "позиции остаются без управления. Это главная мера против почасовых перезапусков.",
-        color = if (battFree) Green else Red, style = st)
-    if (!battFree) {
-        Spacer(Modifier.height(6.dp))
-        Button(onClick = {
-            runCatching {
-                context.startActivity(android.content.Intent(
-                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                    .setData(android.net.Uri.parse("package:" + context.packageName)))
-            }.onFailure {
-                runCatching {
-                    context.startActivity(android.content.Intent(
-                        android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                }
-            }
-        }, modifier = Modifier.fillMaxWidth()) {
-            Text("ОТКЛЮЧИТЬ ОПТИМИЗАЦИЮ БАТАРЕИ")
-        }
-    }
-    Spacer(Modifier.height(6.dp))
-    Text("Криминалистика: каждый старт процесса фиксируется (пульс, краш-отчёт, батарея) и попадает " +
-        "в сводный экспорт — раздел «🧭 ДИАГНОСТИКА ПЕРЕЗАПУСКОВ» (R162).",
-        color = Muted, style = st)
-}
-
-/** R158: инструкция по сбору и экспорту всех журналов одним файлом —
- *  закреплена в Настройках над разделом журналов (приказ пользователя). */
+/** Инструкция по выгрузке серверных журналов, уже доступных во viewer. */
 @Composable
 private fun JournalExportInstruction() {
     val st = MaterialTheme.typography.bodySmall
-    Text("ЗАЧЕМ: сводный файл — полная картина работы всех ботов за последние 24 часа. " +
-        "По нему Криптогуру считает каждого бота отдельно: круги, комиссии, замки.",
+    Text("ЗАЧЕМ: снимок журналов VPS нужен для разбора решений, сделок, комиссий и отказов " +
+        "без доступа к торговым ключам и без остановки движка.", color = Muted, style = st)
+    Spacer(Modifier.height(6.dp))
+    Text("КАК ВЫГРУЗИТЬ:", fontWeight = FontWeight.Bold, style = st)
+    Text("1. Убедитесь, что карточка «Серверный движок · пульт A65» показывает связь.",
+        color = Muted, style = st)
+    Text("2. Нажмите «Обновить» на Главной или дождитесь очередного опроса VPS.",
+        color = Muted, style = st)
+    Text("3. В разделе «Журналы ботов» нажмите «ЭКСПОРТ СЕРВЕРНОГО СНИМКА».",
+        color = Muted, style = st)
+    Text("4. Отправьте полученный файл КриптоГуру. Копия сохраняется в «Загрузки/CryptoBot».",
         color = Muted, style = st)
     Spacer(Modifier.height(6.dp))
-    Text("КАК СОБРАТЬ И ОТПРАВИТЬ — 5 шагов:", fontWeight = FontWeight.Bold, style = st)
-    Text("1. Дайте ботам поработать: журналы пишутся непрерывно и хранят последние 24 часа " +
-        "(суточный цикл с перезаписью). Лучшие моменты для снимка — утро и вечер.",
+    Text("Объём соответствует снимку API: это не непрерывный архив телефона и не выгрузка " +
+        "файлов VPS. Для более свежего анализа обновите снимок непосредственно перед экспортом.",
         color = Muted, style = st)
-    Text("2. Откройте раздел «📒 Журналы ботов» — он ниже на этом же экране.",
-        color = Muted, style = st)
-    Text("3. Нажмите «📤 ЭКСПОРТ ВСЕХ ЖУРНАЛОВ ОДНИМ ФАЙЛОМ» — кнопка в начале раздела.",
-        color = Muted, style = st)
-    Text("4. В системном диалоге выберите, куда отправить файл: «Сохранить на Диск», «Файлы», " +
-        "мессенджер или почта. Копия файла всегда сохраняется в «Загрузки/CryptoBot» — " +
-        "оттуда его можно переслать как документ.",
-        color = Muted, style = st)
-    Text("5. Пришлите файл Криптогуру. Отдельные «📤 В файл» у каждого журнала для этого " +
-        "больше не нужны.", color = Muted, style = st)
-    Spacer(Modifier.height(6.dp))
-    Text("ЧТО ОКАЖЕТСЯ В ФАЙЛЕ:", fontWeight = FontWeight.Bold, style = st)
-    Text("• журнал каждого IHG-бота: входы, тейки, усреднения, рецентровки, автонастройка шага, " +
-        "стопы и блоки — все действия с метками времени;", color = Muted, style = st)
-    Text("• общий журнал IHG, журналы всех АЦТА-ботов и журнал сканера ордеров.",
-        color = Muted, style = st)
-    Text("• диагностика перезапусков (R162): вердикт каждого старта процесса — падение / " +
-        "снятие системой / штатный запуск, статус оптимизации батареи и последний краш-отчёт, если был.",
-        color = Muted, style = st)
-    Spacer(Modifier.height(6.dp))
-    Text("ВАЖНО:", fontWeight = FontWeight.Bold, style = st)
-    Text("• Экспорт — это снимок: записи не удаляются и не меняются, торговлю не прерывает.",
-        color = Muted, style = st)
-    Text("• Раздел без записей попадёт в файл с пометкой «записей пока нет» — это нормально.",
-        color = Muted, style = st)
-    Text("• Если диалог отправки не открылся — файл уже лежит в «Загрузки/CryptoBot»: " +
-        "отправьте его оттуда как документ (R159).", color = Muted, style = st)
 }
 
-/** R158: потоковая сборка сводного файла. Большие IHG-журналы пишутся
- *  напрямую в назначение и не объединяются в одну строку. */
+/** Потоковая сборка только из server-viewer состояния, без локальных execution-журналов. */
 private fun writeAllJournalsExport(
     out: java.io.Writer,
-    context: android.content.Context,
-    ihg: com.cryptobot.app.engine.Ihg3Manager,
-    acta: com.cryptobot.app.engine.ActaBotManager,
-    scanEvents: List<String>,
+    ihg: Ihg3Manager,
+    acta: ActaBotManager,
+    status: RemotePanel.ServerStatus?,
 ) {
-    val dfFull = java.text.SimpleDateFormat("dd.MM.yyyy HH:mm:ss", java.util.Locale.getDefault())
+    val dfFull = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault())
     out.appendLine("══════════════════════════════════════════════════")
-    out.appendLine("СВОДНЫЙ ЖУРНАЛ CRYPTOBOT · ВСЕ БОТЫ ОДНИМ ФАЙЛОМ")
-    out.appendLine("Версия приложения: " + com.cryptobot.app.BuildConfig.VERSION_NAME)
-    out.appendLine("Экспорт: " + dfFull.format(java.util.Date()))
-    out.appendLine("Режим хранения: суточный цикл с перезаписью — последние 24 часа (R153).")
-    out.appendLine("Состав: журналы всех IHG-ботов ·")
-    out.appendLine("общий журнал IHG · журналы всех АЦТА-ботов · 📗 контур АЦТА (R164) · 📗 алго-контур (R165) · журнал сканера ордеров ·")
-    out.appendLine("диагностика перезапусков (R162).")
+    out.appendLine("CRYPTOBOT · СНИМОК СЕРВЕРНЫХ ЖУРНАЛОВ")
+    out.appendLine("Версия viewer: " + com.cryptobot.app.BuildConfig.VERSION_NAME)
+    out.appendLine("Экспорт: " + dfFull.format(Date()))
+    out.appendLine("Время снимка VPS: " + (status?.nowMs?.let { dfFull.format(Date(it)) } ?: "нет снимка"))
+    out.appendLine("Источник: https://a65.aniigb.ru · локальные архивы не включены")
     out.appendLine("══════════════════════════════════════════════════")
-    val ihgBots = ihg.bots.value
-    if (ihgBots.isEmpty()) {
-        out.appendLine()
-        out.appendLine("── IHG-БОТЫ: не созданы — раздел пуст ──")
-    }
-    ihgBots.forEach { cfg ->
-        out.appendLine()
-        out.appendLine("╔══ IHG · " + cfg.symbol + " · ОБЩИЙ ЖУРНАЛ ══")
+
+    out.appendLine("\n╔══ IHG · ОБЩИЙ ЖУРНАЛ ══")
+    if (ihg.events.value.isEmpty()) out.appendLine("— записей пока нет —") else ihg.writeJournal(out)
+    ihg.bots.value.forEach { cfg ->
+        out.appendLine("\n╔══ IHG · ${cfg.symbol} ══")
         ihg.writeBotJournal(cfg.id, out)
     }
-    out.appendLine()
-    out.appendLine("╔══ IHG · ОБЩИЙ ЖУРНАЛ (события без привязки к боту) ══")
-    if (ihg.events.value.isEmpty()) out.appendLine("— записей пока нет —")
-    else ihg.writeJournal(out)
-    val actaBots = acta.bots.value
-    out.appendLine()
-    if (actaBots.isEmpty()) out.appendLine("── АЦТА-БОТЫ: не созданы — раздел пуст ──")
-    actaBots.forEach { cfg ->
-        out.appendLine("╔══ АЦТА · " + cfg.symbol + " ══")
+    acta.bots.value.forEach { cfg ->
+        out.appendLine("\n╔══ АЦТА · ${cfg.symbol} ══")
         out.appendLine(acta.exportBotJournal(cfg.id).trimEnd())
-        out.appendLine()
     }
-    out.appendLine("╔══ 📗 АЦТА · КОНТУР (R164) ══")
-    out.appendLine(com.cryptobot.app.engine.ActaContourJournal.export().trimEnd())
-    out.appendLine()
-    out.appendLine("╔══ 📗 АЛГО · КОНТУР (R165) ══")
-    out.appendLine(com.cryptobot.app.engine.AlgoContourJournal.export().trimEnd())
-    out.appendLine()
-    out.appendLine("╔══ СКАНЕР ОРДЕРОВ · ОБЩИЙ ЖУРНАЛ ══")
-    out.appendLine("Журнал сканера ордеров · экспорт " + dfFull.format(java.util.Date()))
-    if (scanEvents.isEmpty()) out.appendLine("— записей пока нет —")
-    scanEvents.asReversed().forEach { out.appendLine(it) }
-    out.appendLine()
-    out.appendLine("╔══ 🧭 ДИАГНОСТИКА ПЕРЕЗАПУСКОВ (R162) ══")
-    runCatching {
-        val dir = context.getExternalFilesDir(null) ?: context.filesDir
-        val ff = java.io.File(dir, "restart_forensics.txt")
-        if (ff.exists() && ff.length() > 0L) {
-            ff.bufferedReader().use { reader -> reader.forEachLine { out.appendLine(it) } }
-        } else out.appendLine("— записей пока нет —")
-        val cf = java.io.File(dir, "last_crash.txt")
-        if (cf.exists()) {
-            out.appendLine()
-            out.appendLine("── НЕЗАКРЫТЫЙ КРАШ-ОТЧЁТ (last_crash.txt) ──")
-            val prefix = cf.bufferedReader().use { reader ->
-                val buf = CharArray(4000)
-                val n = reader.read(buf)
-                if (n > 0) String(buf, 0, n) else ""
-            }
-            out.appendLine(prefix.trimEnd())
-        }
-        val pm = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
-        out.appendLine()
-        out.appendLine("Оптимизация батареи сейчас: " +
-            if (pm.isIgnoringBatteryOptimizations(context.packageName)) "ВЫКЛЮЧЕНА ✅"
-            else "ВКЛЮЧЕНА ⚠ — система может снимать процесс в фоне")
-    }.onFailure { out.appendLine("⚠ диагностика недоступна: " + (it.message ?: "?")) }
-    out.appendLine()
-    out.appendLine("═════════════════ КОНЕЦ СВОДНОГО ЖУРНАЛА ═════════════════")
+    listOf("b1" to "Б1", "b2" to "Б2", "b3" to "Б3", "b4" to "Б4").forEach { (id, label) ->
+        out.appendLine("\n╔══ ALGOTRADING · $label ══")
+        val a = status?.contours?.get(id)?.optJSONArray("journal")
+        if (a == null || a.length() == 0) out.appendLine("— записей пока нет —")
+        else for (i in 0 until a.length()) out.appendLine(a.optString(i))
+    }
+    out.appendLine("\n═════════════════ КОНЕЦ СНИМКА ═════════════════")
 }
 
 

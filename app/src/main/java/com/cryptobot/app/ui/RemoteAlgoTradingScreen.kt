@@ -123,7 +123,7 @@ fun RemoteAlgoTradingScreen() {
             }
         }
 
-        AccordionCardBlock("🧩 Блоки стратегий — капсулы (R401)", expandedInit = true) {
+        AccordionCardBlock("🧩 Блоки стратегий · серверные капсулы", expandedInit = true) {
             Text("Каждый блок — автономная серверная капсула. Кнопка открывает её состояние, " +
                 "рубильник и журнал; телефон не создаёт параллельный контур.",
                 color = RcMuted, style = MaterialTheme.typography.bodySmall)
@@ -145,7 +145,7 @@ fun RemoteAlgoTradingScreen() {
 
         Text("Все блоки в симуляции: серверный LIVE-рубильник закрыт до положительной SIM-эпохи",
             color = RcBlue, style = MaterialTheme.typography.bodySmall)
-        AccordionCardBlock("🧭 Аудит контура — эффективность и исполнение (R388)") {
+        AccordionCardBlock("🧭 Аудит серверного контура") {
             Text("Источник анализа — серверные журналы и накопители. Никакие телефонные " +
                 "архивные ордера не подмешиваются в этот экран.", color = RcMuted,
                 style = MaterialTheme.typography.bodySmall)

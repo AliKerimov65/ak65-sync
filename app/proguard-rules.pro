@@ -1,7 +1,8 @@
--keep class com.cryptobot.app.** { *; }
-# JNI ONNX Runtime обращается к Java-классам, конструкторам и полям по исходным именам.
-# AAR 1.20.0 не содержит consumer ProGuard rules: R8 обязан сохранить весь API без переименования.
--keep,includedescriptorclasses class ai.onnxruntime.** { *; }
+# Android — только viewer/пульт. R8 удаляет недостижимые server-only классы
+# из общего engine-core; серверный shadowJar эти правила не использует.
+# Имена и строки сохраняем для читаемых краш-отчётов и проверки состава APK.
+-dontobfuscate
+-keepattributes SourceFile,LineNumberTable
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn com.google.errorprone.annotations.**

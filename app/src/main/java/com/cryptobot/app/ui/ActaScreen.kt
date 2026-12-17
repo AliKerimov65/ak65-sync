@@ -43,7 +43,6 @@ import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.data.Side
 import com.cryptobot.app.engine.ActaBotManager
 import com.cryptobot.app.engine.BotsPerfSummary
-import com.cryptobot.app.service.TradingService
 import com.cryptobot.app.remote.RemotePanel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -94,9 +93,10 @@ fun ActaScreen() {
     ) {
         item {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-                Text("🔄 АЦТА — адаптивный циклический алгоритм",
+                Text("🔄 АЦТА · серверный адаптивный циклический алгоритм",
                     fontWeight = FontWeight.Bold, color = ActaTeal)
-                Text("Циклы SCAN → REGIME GATE → SIGNAL → RISK → EXECUTE → MANAGE → CLOSE → " +
+                Text("Движок работает на VPS; телефон показывает снимки и отправляет команды. " +
+                    "Циклы SCAN → REGIME GATE → SIGNAL → RISK → EXECUTE → MANAGE → CLOSE → " +
                     "LEARN → COOLDOWN. Одна пара — одна позиция (прямой хедж запрещён). " +
                     "Рабочий ТФ 5m, решения на закрытых барах; режимы: TREND / SQUEEZE→пробой / " +
                     "RANGE / CHOP / HIGH_RISK. Риск 0.5–1% депозита на цикл, maker-first, " +
@@ -109,7 +109,7 @@ fun ActaScreen() {
             }
         }
         // R226 «АЦТА-ДИРИЖЁР»: мета-контур — шапка с Запуск и Симуляция/Live
-        item { ActaBrainCard(prefs) }
+        item { ActaBrainCard() }
         // R132: живое окно результативности АЦТА — в шапке вкладки
         item { ActaLivePerfCard(manager) }
         // R225 «ЖИВОЙ ПУЛЬТ»: раздел «Активность» — живой контур АЦТА-ботов
@@ -382,8 +382,6 @@ private fun ActaCreateForm(prefs: Prefs, manager: ActaBotManager,
         } ?: 1)
     }          // 0=0.5% 1=0.75% 2=1%
     var rangeOn by remember { mutableStateOf(false) }
-    var liveMode by remember { mutableStateOf(false) }
-    var liveConfirm by remember { mutableStateOf(false) }
     var targetPnl by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var allSymbols by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -461,23 +459,11 @@ private fun ActaCreateForm(prefs: Prefs, manager: ActaBotManager,
             )
             Spacer(Modifier.height(8.dp))
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(if (liveMode) "РЕАЛЬНАЯ торговля (Bybit)" else "Симуляция (paper)",
-                        color = if (liveMode) ActaRed else ActaBlue, fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodySmall)
-                    Text(if (liveMode) "Maker-first лимиты; стоп на бирже reduce-only"
-                         else "Полная логика без реальных ордеров; maker-вход моделируется проходом цены сквозь лимит",
-                        color = ActaMuted, style = MaterialTheme.typography.bodySmall)
-                }
-                Switch(liveMode, { liveMode = it }, enabled = false)
-            }
-            if (liveMode) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(liveConfirm, { liveConfirm = it })
-                    Text("Подтверждаю риск реальной торговли", style = MaterialTheme.typography.bodySmall)
-                }
-            }
+            Text("Режим: СИМУЛЯЦИЯ (paper) на VPS", color = ActaBlue,
+                fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+            Text("Бот будет создан и запущен сервером. Реальные ордера не используются; " +
+                "maker-вход моделируется проходом цены сквозь лимит. LIVE закрыт.",
+                color = ActaMuted, style = MaterialTheme.typography.bodySmall)
 
             error?.let { Text(it, color = ActaRed) }
             Spacer(Modifier.height(8.dp))
@@ -487,8 +473,6 @@ private fun ActaCreateForm(prefs: Prefs, manager: ActaBotManager,
                         symbol.isBlank() -> "Укажите символ"
                         allSymbols.isNotEmpty() && symbol !in allSymbols ->
                             "Символ $symbol не найден среди фьючерсных пар Bybit"
-                        liveMode && !liveConfirm -> "Подтвердите риск реальной торговли"
-                        liveMode && prefs.apiKey.isBlank() -> "Для реальной торговли задайте API-ключи в Настройках"
                         else -> null
                     }
                     if (error != null) return@Button
@@ -516,7 +500,7 @@ private fun ActaCreateForm(prefs: Prefs, manager: ActaBotManager,
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Создать и запустить") }
+            ) { Text("Создать и запустить на VPS") }
         }
     }
 }
@@ -564,8 +548,8 @@ private fun ActaBotCard(config: ActaConfig, flow: StateFlow<ActaState>?, manager
                 Text(
                     when {
                         blockReason != null -> "⏸ ВХОДЫ ЗАБЛОКИРОВАНЫ: $blockReason"
-                        state.status == "RUNNING" -> "● РАБОТАЕТ"
-                        state.status == "STOPPED" -> "○ ОСТАНОВЛЕН"
+                        state.status == "RUNNING" -> "● РАБОТАЕТ НА VPS"
+                        state.status == "STOPPED" -> "○ ОСТАНОВЛЕН НА VPS"
                         else -> "○"
                     },
                     color = when {

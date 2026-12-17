@@ -24,7 +24,6 @@ import com.cryptobot.app.bybit.BybitPortfolio
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.data.PrefsAndroid
 import com.cryptobot.app.engine.*
-import com.cryptobot.app.service.TradingService
 import com.cryptobot.app.remote.RemotePanel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
@@ -133,7 +132,7 @@ private fun Ihg3CommandHeader(states: List<Ihg3State>) {
                 Column(Modifier.weight(1f)) {
                     Text("IHG-3 · ЦЕНТР УПРАВЛЕНИЯ", color = BotBlue, fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.titleSmall, letterSpacing = 0.8.sp)
-                    Text("Хедж-грид Bybit · единый контур наблюдения", color = BotMuted,
+                    Text("Хедж-грид Bybit · движок на VPS · команды с телефона", color = BotMuted,
                         style = MaterialTheme.typography.bodySmall)
                 }
                 Surface(color = BotGreen.copy(alpha = 0.12f), shape = MaterialTheme.shapes.small) {
@@ -142,7 +141,7 @@ private fun Ihg3CommandHeader(states: List<Ihg3State>) {
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Text("Запущено ${states.count { it.running }} из ${states.size} · " +
+            Text("Запущено на VPS ${states.count { it.running }} из ${states.size} · " +
                 "открыто ног ${states.sumOf { s -> s.legs.count { it.openPosition } }} · " +
                 "сбои ${states.count { it.tickError.isNotBlank() }}",
                 color = if (states.any { it.tickError.isNotBlank() }) BotRed else BotMuted,
@@ -297,7 +296,6 @@ private fun Ihg3KernelCard(states: List<Ihg3State>, manager: Ihg3Manager) {
 
 @Composable
 private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<String>) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var commandError by remember(config.id) { mutableStateOf("") }
     val flow = remember(config.id, config) { manager.statesOf(config.id) } ?: return
@@ -361,13 +359,13 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                         commandError = RemotePanel.post("/api/ihg", mapOf("action" to action, "id" to config.id))
                             .exceptionOrNull()?.message ?: ""
                     }
-                }) { Text("СТАРТ") }
+                }) { Text("СТАРТ НА VPS") }
                 else OutlinedButton(onClick = {
                     scope.launch {
                         commandError = RemotePanel.post("/api/ihg", mapOf("action" to action, "id" to config.id))
                             .exceptionOrNull()?.message ?: ""
                     }
-                }) { Text("СТОП") }
+                }) { Text("СТОП НА VPS") }
                 OutlinedButton(enabled = state.legs.none { it.openPosition }, onClick = {
                     scope.launch {
                         commandError = RemotePanel.post("/api/ihg", mapOf("action" to "remove", "id" to config.id))
@@ -431,7 +429,7 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                     }
                 }
                 "Параметры" -> {
-                    Text("Можно менять без остановки: доборы, общий TP и история корзин сохраняются",
+                    Text("Параметры сохраняются на VPS без остановки: доборы, общий TP и история корзин сохраняются",
                         color = BotMuted, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(6.dp))
                     Ihg3ConfigEditor(config, manager)
@@ -558,7 +556,7 @@ private fun CreateIhg3Card(manager: Ihg3Manager, onDone: () -> Unit) {
         }.getOrDefault(emptyList())
     }
     Ihg3Fields(draft, includeSymbol = true, availableSymbols = availableSymbols)
-    Text("Начните вводить монету — появятся подсказки инструментов Bybit. До ручного СТАРТА бот не создаёт задание сканера.",
+    Text("Начните вводить монету — появятся подсказки инструментов Bybit. Бот создаётся на сервере; до ручного СТАРТА на VPS задание сканера не создаётся.",
         color = BotMuted, style = MaterialTheme.typography.bodySmall)
     Text("LIVE заблокирован до положительной SIM-эпохи.",
         color = BotMuted, style = MaterialTheme.typography.bodySmall)
@@ -574,7 +572,7 @@ private fun CreateIhg3Card(manager: Ihg3Manager, onDone: () -> Unit) {
             error = result.exceptionOrNull()?.message ?: ""
         }
     }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-        Text(if (busy) "СОЗДАНИЕ НА СЕРВЕРЕ…" else "СОЗДАТЬ SIM-БОТА")
+        Text(if (busy) "СОЗДАНИЕ НА СЕРВЕРЕ…" else "СОЗДАТЬ SIM-БОТА НА VPS")
     }
 }
 
@@ -591,7 +589,7 @@ private fun Ihg3ConfigEditor(config: Ihg3Config, manager: Ihg3Manager) {
                 com.cryptobot.app.engine.ihg3ConfigToJson(updated))
                 .fold({ "Сохранено на сервере · состояние бота не сброшено" }, { it.message ?: "Ошибка сохранения" })
         }
-    }, modifier = Modifier.fillMaxWidth()) { Text("Сохранить параметры") }
+    }, modifier = Modifier.fillMaxWidth()) { Text("Сохранить параметры на VPS") }
     if (message.isNotBlank()) Text(message, color = BotMuted)
 }
 

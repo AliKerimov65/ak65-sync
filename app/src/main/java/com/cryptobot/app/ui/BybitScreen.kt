@@ -39,7 +39,6 @@ import com.cryptobot.app.engine.Ihg3Manager
 import com.cryptobot.app.engine.ihg3ManagedMark
 import com.cryptobot.app.rescue.RescueBlock
 import com.cryptobot.app.scout.ScoutBlock
-import com.cryptobot.app.scout.ScoutWatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.text.SimpleDateFormat
@@ -67,11 +66,7 @@ fun BybitScreen() {
     val context = LocalContext.current
     val prefs = remember { PrefsAndroid.from(context) }
     val hasKeys = remember { prefs.apiKey.isNotBlank() }
-    // R96: фоновое независимое наблюдение «Оценки монеты» (идемпотентно)
-    remember {
-        if (!com.cryptobot.app.Platform.serverViewerMode) ScoutWatcher.ensureLoop()
-        true
-    }
+    // Фонового телефонного скаута нет: ручной read-only анализ остаётся доступен ниже.
     val envName = remember {
         if (prefs.environment == BybitEnv.TESTNET) "TESTNET" else "MAINNET"
     }

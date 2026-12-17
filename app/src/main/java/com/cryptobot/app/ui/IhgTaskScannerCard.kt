@@ -36,7 +36,7 @@ fun IhgTaskScannerCard(openKey: String?, onToggle: (String?) -> Unit) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().clickable { onToggle(if (expanded) null else "ihg-task-scanner") }) {
-                Text("Сканер IHG-3 · задания по заказу", color = ScanBlue, fontWeight = FontWeight.Bold)
+                Text("Сканер IHG-3 · серверные задания", color = ScanBlue, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f)); Text(if (expanded) "▾" else "▸", color = ScanBlue)
             }
             Text(if (status.trafficZero) "T4 · заданий нет · сетевой трафик 0"
@@ -45,9 +45,9 @@ fun IhgTaskScannerCard(openKey: String?, onToggle: (String?) -> Unit) {
                 color = if (errors > 0) ScanRed else ScanMuted, style = MaterialTheme.typography.bodySmall)
             if (!expanded) return@Column
             Spacer(Modifier.height(8.dp))
-            Text("Задание рождается только ручным стартом. CVD/OI/12ч не собираются. " +
-                "При остановке оно удаляется; после перезапуска восстанавливается только живой риск. " +
-                "Цена, состав задания и ручное обновление находятся в окне соответствующей монеты.",
+            Text("Задание рождается только ручным стартом на VPS. CVD/OI/12ч не собираются. " +
+                "При остановке сервер удаляет задание; после перезапуска сервиса восстанавливается только живой риск. " +
+                "Цена, состав задания и кнопка серверного обновления находятся в окне соответствующей монеты.",
                 color = ScanMuted, style = MaterialTheme.typography.bodySmall)
         }
     }

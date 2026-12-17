@@ -80,6 +80,9 @@ jobs:
           CRYPTOBOT_KEY_PASSWORD: ${{ secrets.CRYPTOBOT_KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
+      - name: Контроль viewer-состава APK
+        run: python3 scripts/verify_viewer_apk.py app/build/outputs/apk/debug/app-debug.apk
+
       - name: Контроль подписи (канон c36825fa…abe14)
         run: |
           APK=app/build/outputs/apk/debug/app-debug.apk

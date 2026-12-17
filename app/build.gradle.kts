@@ -12,12 +12,10 @@ android {
         applicationId = "com.cryptobot.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 427
-        versionName = "7.18.18"
-        // R392 «ДИЕТА APK»: onnxruntime-android тащит .so под 4 ABI (~73.5 МБ
-        // из 80 МБ релиза!). Боевое устройство — arm64; x86/x86_64 — эмуляторы,
-        // armeabi-v7a — 32-битный архив. Оставляем только arm64-v8a:
-        // APK 76.9 МБ → ~21 МБ. Возврат ABI = одна строка сюда.
+        versionCode = 428
+        versionName = "7.18.19"
+        // Единственное боевое ABI устройства Ali. Server-only код и неиспользуемые
+        // зависимости исключаются из APK на этапе R8, а не из общего engine-core.
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -43,12 +41,12 @@ android {
             }
         }
         debug {
-            isMinifyEnabled = false
-            // R397 «БЫСТРАЯ ИТЕРАЦИЯ»: debug подписан релизным ключом — SIM-APK
-            // ставится поверх установленного как обычное обновление (сертификат
-            // канонический), а сборка идёт без R8/shrinkResources (экономия
-            // ~50–60% времени против release). BuildConfig.DEBUG в коде не
-            // используется — поведение идентично релизу.
+            // CI публикует именно debug, подписанный релизным ключом. Поэтому
+            // shrinking обязателен именно здесь: иначе в APK остаются VPS-only
+            // execution-классы, старые экраны и весь каталог extended-иконок.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (rootProject.file("release.keystore").exists()) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -86,14 +84,9 @@ dependencies {
     // R354: WebViewAssetLoader для Case HQ — origin appassets даёт полноценный
     // Web Storage/IndexedDB «Ответов» дела внутри WebView
     implementation("androidx.webkit:webkit:1.8.0")
-    implementation("androidx.work:work-runtime-ktx:2.9.1")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
-
-    debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
     // R46: чистые JVM-тесты накопителя результативности (ScannerPerfStats.CumPerf
     // сериализуется через org.json — на JVM нужна реальная реализация, не android-заглушка)
     testImplementation("org.json:json:20240303")
-    testImplementation("com.microsoft.onnxruntime:onnxruntime:1.20.0")
 }
