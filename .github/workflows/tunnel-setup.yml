@@ -62,12 +62,12 @@ jobs:
 
           [Install]
           WantedBy=default.target
-UNIT
+          UNIT
           loginctl enable-linger 2>/dev/null || sudo -n loginctl enable-linger "$USER" 2>/dev/null || true
           systemctl --user daemon-reload
           systemctl --user enable --now cryptobot-tunnel
           sleep 4
           systemctl --user --no-pager status cryptobot-tunnel | head -8
           echo TUNNEL_OK
-REMOTE
+          REMOTE
           rm -f ~/.ssh/id_ed25519
