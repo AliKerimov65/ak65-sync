@@ -56,9 +56,11 @@ fun TransferToServerCard() {
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
-                    val json = buildExportJson(context)
-                    clipboard.setText(AnnotatedString(json))
-                    exportInfo = ExportInfo.of(json)
+                    val res = buildExportJson(context)
+                    val bytes = res.json.toByteArray(Charsets.UTF_8).size
+                    val copied = bytes <= EXPORT_TOTAL_LIMIT &&
+                        runCatching { clipboard.setText(AnnotatedString(res.json)) }.isSuccess
+                    exportInfo = ExportInfo.of(res, copied)
                 }) { Text("Экспорт конфигов") }
                 OutlinedButton(
                     onClick = { confirmOff = true },
@@ -73,32 +75,56 @@ fun TransferToServerCard() {
             onDismissRequest = { exportInfo = null },
             confirmButton = {
                 TextButton(onClick = {
-                    clipboard.setText(AnnotatedString(info.json))
+                    runCatching { clipboard.setText(AnnotatedString(info.json)) }
                 }) { Text("Скопировать снова") }
             },
             dismissButton = { TextButton(onClick = { exportInfo = null }) { Text("Готово") } },
-            title = { Text("JSON скопирован в буфер") },
+            title = { Text(if (info.copied) "JSON скопирован в буфер" else "Буфер не принял JSON") },
             text = {
-                Column {
+                Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                     Text(
                         "Ключей: ${info.keys} · размер: ${info.kilobytes} КБ · " +
                             "контрольный хвост: ${info.tail}",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Вставь в пульт (a65.aniigb.ru → Перенос → Импорт). " +
-                            "В ответе пульта число imported должно совпасть с числом ключей — " +
-                            "если меньше, буфер обрезал текст: повтори копирование.",
-                        color = BotMuted, style = MaterialTheme.typography.bodySmall,
-                    )
+                    if (info.copied) {
+                        Text(
+                            "Вставь в пульт (a65.aniigb.ru → Перенос → Импорт). " +
+                                "Число imported в ответе пульта должно совпасть с числом ключей — " +
+                                "если меньше, буфер обрезал текст: нажми «Скопировать снова».",
+                            color = BotMuted, style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        Text(
+                            "Даже после фильтра журналов JSON слишком велик для буфера. " +
+                                "Не вставляй обрезанный текст в пульт — репортуй КриптоГуру.",
+                            color = BotRed, style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (info.skipped.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Не перенесено (журналы/история/состояния):",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            info.skipped.joinToString("\n"),
+                            fontFamily = FontFamily.Monospace, fontSize = 10.sp,
+                            color = BotMuted,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Это правильно: сервер стартует с чистого листа — без истории, " +
+                                "дневного нетто и позиций телефона. Настройки и состав ботов перенесены.",
+                            color = BotMuted, style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         info.preview,
                         fontFamily = FontFamily.Monospace, fontSize = 10.sp,
                         color = BotMuted,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 120.dp)
-                            .verticalScroll(rememberScrollState()),
                     )
                 }
             },
@@ -124,25 +150,62 @@ fun TransferToServerCard() {
 }
 
 /** Лёгкая сводка экспорта: полный текст живёт только в буфере, в UI — статистика. */
-private class ExportInfo(val json: String, val keys: Int, val kilobytes: Int, val tail: String, val preview: String) {
+private class ExportInfo(
+    val json: String, val keys: Int, val kilobytes: Int, val tail: String,
+    val preview: String, val copied: Boolean, val skipped: List<String>,
+) {
     companion object {
-        fun of(json: String): ExportInfo {
+        fun of(res: ExportResult, copied: Boolean): ExportInfo {
+            val json = res.json
             val keys = runCatching { JSONObject(json).getJSONObject("plain").length() }.getOrDefault(0)
             val tail = runCatching {
                 val md = java.security.MessageDigest.getInstance("MD5").digest(json.toByteArray(Charsets.UTF_8))
                 md.takeLast(4).joinToString("") { "%02x".format(it) }
             }.getOrDefault("—")
             val preview = if (json.length <= 400) json else json.take(400) + "…"
-            return ExportInfo(json, keys, json.toByteArray(Charsets.UTF_8).size / 1024, tail, preview)
+            val skippedLines = res.skipped.take(6).map { "\u2022 " + it.key + " — " + it.kilobytes + " КБ" }
+            return ExportInfo(json, keys, json.toByteArray(Charsets.UTF_8).size / 1024, tail, preview, copied, skippedLines)
         }
     }
 }
 
-/** Экспорт plain-хранилища (engine_prefs). Секреты (secure_prefs) НЕ выгружаются никогда. */
-private fun buildExportJson(context: Context): String {
+/** Пропускаемое при экспорте: журналы/история/состояния — серверу нужны настройки, не прошлое телефона. */
+private val EXPORT_DENY = listOf(
+    "journal", "events", "history", "manual_trade_log",
+    "scanner_orders", "scanner_perf", "scanner_phases",
+    "fill_stats", "ihg3_state_", "grid_state_", "acta_snap", "s7_plan",
+    "scout_watch", "knife", "cooldown", "daynet", "impulse_radar",
+    "snap", "wallet", "effect_", "stats",
+)
+
+/** Лимит одного значения: настройки больше 64 КБ не бывают — это журнал. */
+private const val EXPORT_VALUE_LIMIT = 64_000
+
+/** Лимит итогового JSON для буфера Android (Binder ~1 МБ). */
+private const val EXPORT_TOTAL_LIMIT = 900_000
+
+private data class Skipped(val key: String, val kilobytes: Int)
+
+private data class ExportResult(val json: String, val skipped: List<Skipped>)
+
+/** Экспорт plain-хранилища (engine_prefs). Секреты (secure_prefs) НЕ выгружаются никогда.
+ *  Журналы/история/состояния НЕ переносятся: сервер начинает с чистого листа,
+ *  дневное нетто и кулдауны телефона наследовать нельзя. */
+private fun buildExportJson(context: Context): ExportResult {
     val sp = context.getSharedPreferences("engine_prefs", Context.MODE_PRIVATE)
     val plain = JSONObject()
+    val skipped = ArrayList<Skipped>()
     sp.all.toSortedMap().forEach { (k, v) ->
+        val low = k.lowercase()
+        val sizeKb = when (v) {
+            is String -> v.length / 1024
+            is Set<*> -> v.sumOf { it.toString().length } / 1024
+            else -> 0
+        }
+        if (EXPORT_DENY.any { low.contains(it) } || sizeKb * 1024 > EXPORT_VALUE_LIMIT) {
+            if (sizeKb > 0) skipped.add(Skipped(k, sizeKb))
+            return@forEach
+        }
         when (v) {
             is String -> plain.put(k, v)
             is Boolean -> plain.put(k, v)
@@ -153,11 +216,12 @@ private fun buildExportJson(context: Context): String {
             else -> { /* пропускаем неизвестное */ }
         }
     }
-    return JSONObject()
+    val json = JSONObject()
         .put("v", 1)
         .put("exportedAtMs", System.currentTimeMillis())
         .put("plain", plain)
         .toString()
+    return ExportResult(json, skipped.sortedByDescending { it.kilobytes })
 }
 
 /** Гашение телефона: контуры OFF, IHG/АЦТА стоп, торговый сервис стоп. */
