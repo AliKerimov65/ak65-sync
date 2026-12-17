@@ -44,6 +44,9 @@ android {
             // CI публикует именно debug, подписанный релизным ключом. Поэтому
             // shrinking обязателен именно здесь: иначе в APK остаются VPS-only
             // execution-классы, старые экраны и весь каталог extended-иконок.
+            // AGP отключает оптимизации R8 у debuggable-сборок; production-вариант
+            // должен быть неdebuggable, иначе assume-правила viewer не работают.
+            isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
