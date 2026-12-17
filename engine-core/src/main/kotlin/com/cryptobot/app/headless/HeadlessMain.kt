@@ -44,9 +44,14 @@ fun main(args: Array<String>) {
 
     val prefs = Platform.prefs()
     TrafficMeter.init()
-    com.cryptobot.app.bybit.LivePriceFeed.setEnvironment(prefs.environment)
+    // Рынок всегда MAINNET (R416): setEnvironment внутри пингует MAINNET жёстко.
+    // prefs.environment (торговая среда) на headless не используется: контуры
+    // SIM-only, приватных вызовов нет, вся публичная лента и так MAINNET.
+    // Явный MAINNET здесь — чтобы лог не печатал дефолтный TESTNET из свежего
+    // plain.json и не вводил в заблуждение при разборе инцидентов.
+    com.cryptobot.app.bybit.LivePriceFeed.setEnvironment(com.cryptobot.app.bybit.BybitEnv.MAINNET)
 
-    logLine(logDir, "HEADLESS-СТАРТ workDir=${workDir.absolutePath} контуры Б2=${prefs.b2cEnabled} Б3=${prefs.b3cEnabled} Б4=${prefs.b4cEnabled} env=${prefs.environment}")
+    logLine(logDir, "HEADLESS-СТАРТ workDir=${workDir.absolutePath} контуры Б2=${prefs.b2cEnabled} Б3=${prefs.b3cEnabled} Б4=${prefs.b4cEnabled} рынок=MAINNET (SIM-only)")
 
     B2Capsule.ensureLoop()
     B3Capsule.ensureLoop()
