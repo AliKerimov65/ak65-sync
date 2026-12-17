@@ -141,7 +141,9 @@ class Ihg3Scanner private constructor() {
                 if (force || now >= (nextTf[task.botId] ?: 0L)) {
                     snapshot = snapshot.copy(
                         candles15m = api.klines(task.symbol, "15", 80),
-                        candles1h = api.klines(task.symbol, "60", 60),
+                        // Advisor Pro рассчитан на 200 баров; один незакрытый бар
+                        // больше не превращает 60/59 в постоянный TRANSITION.
+                        candles1h = api.klines(task.symbol, "60", 200),
                         candles4h = api.klines(task.symbol, "240", 60),
                     ); requests += 3
                     val latestClose = (snapshot.candles15m.lastOrNull()?.startTime ?: 0L) + 900_000L
