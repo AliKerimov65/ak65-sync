@@ -7,9 +7,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
 
-/** BASKET-HEDGE: конфиг v1 сохраняется, торговое состояние имеет новую схему v2. */
+/** BOUNDED GRID 3+1: транспорт v2 сохранён для Android-viewer, алгоритм помечен явно. */
 const val IHG3_CONFIG_SCHEMA = 1
 const val IHG3_SCHEMA = 2
+const val IHG3_ALGORITHM = "BOUNDED_GRID_3_1_ADVISOR"
 const val IHG3_MAKER = 0.0002
 const val IHG3_TAKER = 0.00055
 
@@ -18,6 +19,7 @@ enum class Ihg3Direction { LONG, SHORT, MIXED }
 enum class Ihg3Governor { TREND_LONG, TREND_SHORT, RANGE_CONFIRMED, TRANSITION }
 enum class Ihg3Phase { T0, T1, T2, T3, T4 }
 enum class Ihg3LegStatus { PLANNED, PLACED, FILLED, TP_PLACED, CLOSED, CANCELLED }
+enum class Ihg3RunnerStatus { WAIT_CLOSE, WAIT_RETEST, OPEN }
 enum class Ihg3TradeEventType { ENTRY, ADD, BASKET_TP, INVALIDATION, DISASTER, TIMEOUT }
 enum class Ihg3ScenarioCode {
     TREND_LONG, TREND_SHORT, RANGE_CONFIRMED, TRANSITION,
@@ -32,28 +34,34 @@ data class Ihg3Config(
     val paperMode: Boolean = true,
     val paperEquityUsdt: Double = 1000.0,
     val leverage: Int = 5,
-    val levels: Int = 4,
-    val legEquityPct: Double = 1.5,
-    val stepAtrMult: Double = 1.0,
+    val levels: Int = 3,
+    // Транспортное legacy-поле для старого UI; торговый риск задан campaignRiskPct.
+    val legEquityPct: Double = 0.25,
+    val stepAtrMult: Double = 0.5,
     val stopAtrMult: Double = 1.5,
-    val tpAtrMult: Double = 0.5,
+    val tpAtrMult: Double = 1.0,
     val maxCycleHours: Int = 24,
-    val dailyLossPct: Double = 10.0,
+    val dailyLossPct: Double = 1.0,
     val grossMarginPct: Double = 35.0,
     val symbolMarginPct: Double = 20.0,
+    val campaignRiskPct: Double = 0.25,
+    val runnerRiskShare: Double = 0.30,
+    val algorithm: String = IHG3_ALGORITHM,
 ) {
     fun normalized(): Ihg3Config = copy(
         symbol = symbol.trim().uppercase(),
         paperEquityUsdt = paperEquityUsdt.coerceIn(100.0, 10_000_000.0),
-        leverage = leverage.coerceIn(1, 25), levels = levels.coerceIn(2, 8),
+        leverage = leverage.coerceIn(1, 25), levels = Ihg3Grid.GRID_LEVELS,
         legEquityPct = legEquityPct.coerceIn(0.1, 10.0),
         stepAtrMult = stepAtrMult.coerceIn(0.2, 5.0),
         stopAtrMult = stopAtrMult.coerceIn(0.5, 10.0),
         tpAtrMult = tpAtrMult.coerceIn(0.2, 3.0),
         maxCycleHours = maxCycleHours.coerceIn(1, 168),
-        dailyLossPct = dailyLossPct.coerceIn(1.0, 50.0),
+        dailyLossPct = dailyLossPct.coerceIn(0.1, 50.0),
         grossMarginPct = grossMarginPct.coerceIn(5.0, 90.0),
         symbolMarginPct = symbolMarginPct.coerceIn(5.0, grossMarginPct),
+        campaignRiskPct = campaignRiskPct.coerceIn(0.05, 2.0),
+        runnerRiskShare = runnerRiskShare.coerceIn(0.1, 0.5),
     )
 }
 
@@ -218,6 +226,20 @@ data class Ihg3Counterfactual(
     val outcome: String = "",
 )
 
+data class Ihg3Runner(
+    val side: Ihg3Side,
+    val cycleId: String,
+    val status: Ihg3RunnerStatus,
+    val boundary: Double,
+    val step: Double,
+    val qty: Double = 0.0,
+    val entryPrice: Double = 0.0,
+    val stopPrice: Double = 0.0,
+    val extremePrice: Double = 0.0,
+    val createdMs: Long,
+    val openedMs: Long = 0L,
+)
+
 data class Ihg3State(
     val schema: Int = IHG3_SCHEMA,
     val botId: String,
@@ -278,6 +300,12 @@ data class Ihg3State(
     val generation: Long = 0L,
     val migrationNote: String = "",
     val persistError: String = "",
+    val algorithm: String = IHG3_ALGORITHM,
+    val advisorScore: Int = 0,
+    val advisorAdx: Double = 0.0,
+    val advisorBull: Int = 0,
+    val advisorBear: Int = 0,
+    val runner: Ihg3Runner? = null,
 ) {
     fun legsOf(side: Ihg3Side) = legs.filter { it.side == side }
     fun activeLegs(side: Ihg3Side) = legsOf(side).filter { it.activeEntry || it.openPosition }
@@ -327,6 +355,8 @@ fun ihg3ConfigToJson(c: Ihg3Config): JSONObject = JSONObject().apply {
     put("tpAtrMult", c.tpAtrMult)
     put("maxCycleHours", c.maxCycleHours); put("dailyLossPct", c.dailyLossPct)
     put("grossMarginPct", c.grossMarginPct); put("symbolMarginPct", c.symbolMarginPct)
+    put("campaignRiskPct", c.campaignRiskPct); put("runnerRiskShare", c.runnerRiskShare)
+    put("algorithm", c.algorithm)
 }
 
 fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
@@ -334,12 +364,15 @@ fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
     return Ihg3Config(
         id = o.getString("id"), symbol = o.getString("symbol"),
         paperMode = o.optBoolean("paperMode", true), paperEquityUsdt = o.finiteDouble("paperEquityUsdt", 1000.0),
-        leverage = o.optInt("leverage", 5), levels = o.optInt("levels", 4),
-        legEquityPct = o.finiteDouble("legEquityPct", 1.5), stepAtrMult = o.finiteDouble("stepAtrMult", 1.0),
-        stopAtrMult = o.finiteDouble("stopAtrMult", 1.5), tpAtrMult = o.finiteDouble("tpAtrMult", 0.5),
+        leverage = o.optInt("leverage", 5), levels = o.optInt("levels", 3),
+        legEquityPct = o.finiteDouble("legEquityPct", 0.25), stepAtrMult = o.finiteDouble("stepAtrMult", 0.5),
+        stopAtrMult = o.finiteDouble("stopAtrMult", 1.5), tpAtrMult = o.finiteDouble("tpAtrMult", 1.0),
         maxCycleHours = o.optInt("maxCycleHours", 24),
-        dailyLossPct = o.finiteDouble("dailyLossPct", 10.0), grossMarginPct = o.finiteDouble("grossMarginPct", 35.0),
+        dailyLossPct = o.finiteDouble("dailyLossPct", 1.0), grossMarginPct = o.finiteDouble("grossMarginPct", 35.0),
         symbolMarginPct = o.finiteDouble("symbolMarginPct", 20.0),
+        campaignRiskPct = o.finiteDouble("campaignRiskPct", 0.25),
+        runnerRiskShare = o.finiteDouble("runnerRiskShare", 0.30),
+        algorithm = o.optString("algorithm", ""),
     ).normalized()
 }
 
@@ -377,6 +410,27 @@ private fun Ihg3Counterfactual.toJson(): JSONObject = JSONObject().apply {
     put("reason", reason); put("resolvedMs", resolvedMs); put("outcome", outcome)
 }
 
+private fun Ihg3Runner.toJson(): JSONObject = JSONObject().apply {
+    put("side", side.name); put("cycleId", cycleId); put("status", status.name)
+    put("boundary", boundary); put("step", step); put("qty", qty); put("entryPrice", entryPrice)
+    put("stopPrice", stopPrice); put("extremePrice", extremePrice)
+    put("createdMs", createdMs); put("openedMs", openedMs)
+}
+
+private fun ihg3RunnerFromJson(o: JSONObject?): Ihg3Runner? {
+    if (o == null) return null
+    return runCatching {
+        Ihg3Runner(
+            side = Ihg3Side.valueOf(o.getString("side")), cycleId = o.getString("cycleId"),
+            status = Ihg3RunnerStatus.valueOf(o.getString("status")),
+            boundary = o.finiteDouble("boundary"), step = o.finiteDouble("step"), qty = o.finiteDouble("qty"),
+            entryPrice = o.finiteDouble("entryPrice"), stopPrice = o.finiteDouble("stopPrice"),
+            extremePrice = o.finiteDouble("extremePrice"), createdMs = o.getLong("createdMs"),
+            openedMs = o.optLong("openedMs"),
+        )
+    }.getOrNull()
+}
+
 fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("schema", IHG3_SCHEMA); put("botId", s.botId); put("symbol", s.symbol); put("running", s.running)
     put("phase", s.phase.name); put("lastPrice", s.lastPrice); put("lastPriceMs", s.lastPriceMs)
@@ -406,13 +460,15 @@ fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("farTicksL", s.farTicksL); put("farTicksS", s.farTicksS)
     put("lastReanchorL", s.lastReanchorL); put("lastReanchorS", s.lastReanchorS)
     put("persistError", s.persistError)
+    put("algorithm", s.algorithm); put("advisorScore", s.advisorScore); put("advisorAdx", s.advisorAdx)
+    put("advisorBull", s.advisorBull); put("advisorBear", s.advisorBear)
+    put("runner", s.runner?.toJson() ?: JSONObject.NULL)
 }.toString()
 
 fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
     val o = JSONObject(raw)
     val schema = o.optInt("schema", 0)
-    require(schema == 1 || schema == IHG3_SCHEMA) { "legacy IHG snapshot rejected" }
-    val legacy = schema == 1
+    require(schema == IHG3_SCHEMA) { "legacy IHG snapshot rejected" }
     val la = o.optJSONArray("legs") ?: JSONArray()
     val ra = o.optJSONArray("rounds") ?: JSONArray()
     val ea = o.optJSONArray("events") ?: JSONArray()
@@ -434,11 +490,11 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
         dayKeyUtc = o.optLong("dayKeyUtc"), dayStartEquity = o.finiteDouble("dayStartEquity", fallbackEquity),
         dayDeals = o.optInt("dayDeals"), dayWins = o.optInt("dayWins"), dayNetPnl = o.finiteDouble("dayNetPnl"),
         legs = (0 until la.length()).map { ihg3LegFromJson(la.getJSONObject(it)) },
-        recentRounds = if (legacy) emptyList() else (0 until ra.length()).map { i -> ra.getJSONObject(i).let { r ->
+        recentRounds = (0 until ra.length()).map { i -> ra.getJSONObject(i).let { r ->
             Ihg3Round(r.getString("legId"), Ihg3Side.valueOf(r.getString("side")), r.finiteDouble("closePrice"),
                 r.getLong("closedMs"), r.finiteDouble("netPnl"), r.finiteDouble("qty"), r.finiteDouble("entryFees"),
                 r.finiteDouble("fundingPnl"), r.finiteDouble("exitFee"), r.optString("reason")) } },
-        tradeEvents = if (legacy) emptyList() else (0 until ea.length()).map { i -> ea.getJSONObject(i).let { e ->
+        tradeEvents = (0 until ea.length()).map { i -> ea.getJSONObject(i).let { e ->
             Ihg3TradeEvent(e.getString("id"), Ihg3Side.valueOf(e.getString("side")),
                 Ihg3TradeEventType.valueOf(e.getString("type")), e.finiteDouble("price"), e.finiteDouble("qty"),
                 e.getLong("atMs"), e.optInt("level", -1), e.finiteDouble("netPnl")) } },
@@ -463,11 +519,10 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
         farTicksL = o.optInt("farTicksL"), farTicksS = o.optInt("farTicksS"),
         lastReanchorL = o.optLong("lastReanchorL"), lastReanchorS = o.optLong("lastReanchorS"),
         persistError = o.optString("persistError"),
+        algorithm = o.optString("algorithm", ""),
+        advisorScore = o.optInt("advisorScore"), advisorAdx = o.finiteDouble("advisorAdx"),
+        advisorBull = o.optInt("advisorBull"), advisorBear = o.optInt("advisorBear"),
+        runner = ihg3RunnerFromJson(o.optJSONObject("runner")),
     )
-    if (!legacy) return parsed
-    return parsed.copy(
-        legs = parsed.legs.map { if (it.openPosition) it.copy(status = Ihg3LegStatus.FILLED, tpPrice = 0.0) else it },
-        dayDeals = 0, dayWins = 0, governor = Ihg3Governor.TRANSITION,
-        migrationNote = "BASKET v2: fills/qty/fees сохранены; per-leg TP снят; старая per-leg статистика не входит в новую SIM-эпоху; funding атрибутируется с момента миграции",
-    )
+    return parsed
 }

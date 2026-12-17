@@ -31,6 +31,14 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Android SDK для общего тестового барьера
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          [ -d "$ANDROID_HOME/platforms/android-34" ] || yes | sdkmanager "platforms;android-34"
+
+      - name: JVM unit-тесты — запрет deploy при провале
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build headless shadow jar
         run: gradle :engine-core:shadowJar --no-daemon
 

@@ -25,6 +25,7 @@ object Ihg3Risk {
         portfolioEquity: Double = 0.0,
         portfolioMargin: Double = 0.0,
         recovering: Boolean = false,
+        forRunner: Boolean = false,
     ): Verdict {
         val blocks = mutableListOf<String>()
         val age = nowMs - snapshot.priceAtMs
@@ -36,7 +37,7 @@ object Ihg3Risk {
         if (snapshot.bookAtMs > 0 && spreadPct > spreadLimit) blocks += "C2: спред ${"%.3f".format(spreadPct)}%"
         if (snapshot.bookAtMs > 0 && nowMs - snapshot.bookAtMs > 90_000L) blocks += "C12: стакан протух"
         val candidateNotional = if (candidateQty > 0 && candidatePrice > 0) candidateQty * candidatePrice
-            else state.equity * config.legEquityPct / 100.0 * config.leverage
+            else state.equity * config.campaignRiskPct / 100.0 * config.leverage
         if (snapshot.bookDepthUsdt > 0 && snapshot.bookDepthUsdt < candidateNotional * 10.0)
             blocks += "C2: тонкий стакан"
         if (snapshot.turnover24h > 0 && snapshot.turnover24h < 1_000_000.0) blocks += "C2: тонкая лента"
@@ -50,7 +51,7 @@ object Ihg3Risk {
         } ?: false
         val storm = climax || atrPct > 0.08 || nowMs < state.stormUntilMs
         if (storm) blocks += "C4/C7: шторм или климакс"
-        if (nowMs < state.quarantineUntilMs) blocks += "C9: карантин после дизастера"
+        if (!forRunner && nowMs < state.quarantineUntilMs) blocks += "C9: карантин после дизастера"
         val paysFunding = (side == Ihg3Side.LONG && snapshot.fundingRate8h > 0.001) ||
             (side == Ihg3Side.SHORT && snapshot.fundingRate8h < -0.001)
         val fundingWindow = snapshot.nextFundingMs > 0 && abs(snapshot.nextFundingMs - nowMs) <= 900_000L

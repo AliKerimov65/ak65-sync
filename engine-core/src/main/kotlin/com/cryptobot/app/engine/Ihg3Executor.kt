@@ -3,7 +3,7 @@ package com.cryptobot.app.engine
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.data.Side
 
-/** LIVE-адаптер Bybit hedge. Менеджер не включает его до положительной SIM-приёмки. */
+/** LIVE-адаптер остаётся отключённым менеджером; здесь нет общего legacy basket-TP. */
 class Ihg3Executor(
     private val api: BybitApi,
     private val rules: Ihg3Rules,
@@ -20,12 +20,11 @@ class Ihg3Executor(
         orderLinkId = leg.clientOrderId,
     )
 
-    /** Один reduceOnly TP на весь Q стороны. Вызов остаётся отключённым менеджером. */
-    suspend fun placeBasketTakeProfit(config: Ihg3Config, state: Ihg3State, side: Ihg3Side): String = api.placeLimitPostOnly(
-        symbol = config.symbol, side = if (side == Ihg3Side.LONG) Side.SELL else Side.BUY,
-        qtyText = state.qty(side).toPlainStringFixed(8), price = state.takeProfit(side), tickSize = rules.tickSize,
-        positionIdx = if (side == Ihg3Side.LONG) 1 else 2, reduceOnly = true,
-        orderLinkId = "${config.id}-${side.name}-TP-v${state.tpVersion(side)}".take(36),
+    suspend fun placeLegTakeProfit(config: Ihg3Config, leg: Ihg3Leg): String = api.placeLimitPostOnly(
+        symbol = config.symbol, side = if (leg.side == Ihg3Side.LONG) Side.SELL else Side.BUY,
+        qtyText = leg.qty.toPlainStringFixed(8), price = leg.tpPrice, tickSize = rules.tickSize,
+        positionIdx = if (leg.side == Ihg3Side.LONG) 1 else 2, reduceOnly = true,
+        orderLinkId = "${leg.clientOrderId}-TP".take(36),
     )
 
     suspend fun closeBasketTaker(config: Ihg3Config, state: Ihg3State, side: Ihg3Side): String = api.placeMarketOrder(

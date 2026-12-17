@@ -11,17 +11,17 @@ object Ihg3ScenarioLibrary {
     )
 
     val templates = listOf(
-        Template(Ihg3ScenarioCode.TREND_LONG, "TREND_LONG", listOf("1h/4h согласованы LONG", "только LONG-доборы", "SHORT инвалидируется без lock")),
-        Template(Ihg3ScenarioCode.TREND_SHORT, "TREND_SHORT", listOf("1h/4h согласованы SHORT", "только SHORT-доборы", "LONG инвалидируется без lock")),
-        Template(Ihg3ScenarioCode.RANGE_CONFIRMED, "RANGE_CONFIRMED", listOf("диапазон измерен на закрытых 15м", "две стороны только у границ", "gross/net cap перед каждым добором")),
-        Template(Ihg3ScenarioCode.TRANSITION, "MIXED / TRANSITION", listOf("согласия или структуры нет", "новые кампании запрещены", "открытый риск защищается")),
-        Template(Ihg3ScenarioCode.LONG_TO_SHORT, "LONG→SHORT FLIP", listOf("снять LONG pending", "закрыть LONG taker adverse", "SHORT только по подтверждённому режиму")),
-        Template(Ihg3ScenarioCode.SHORT_TO_LONG, "SHORT→LONG FLIP", listOf("снять SHORT pending", "закрыть SHORT taker adverse", "LONG только по подтверждённому режиму")),
+        Template(Ihg3ScenarioCode.TREND_LONG, "ADVISOR LONG", listOf("D≥+4 и ADX≥25 на закрытом 1h", "SHORT pending запрещён", "LONG runner только после retest")),
+        Template(Ihg3ScenarioCode.TREND_SHORT, "ADVISOR SHORT", listOf("D≤−4 и ADX≥25 на закрытом 1h", "LONG pending запрещён", "SHORT runner только после retest")),
+        Template(Ihg3ScenarioCode.RANGE_CONFIRMED, "BOUNDED GRID BOTH", listOf("три ноги в каждую сторону", "TP одной ноги на один шаг", "граница anchor±3.5 шага")),
+        Template(Ihg3ScenarioCode.TRANSITION, "ADVISOR DATA WAIT", listOf("нужно 60 закрытых 1h баров", "новые кампании запрещены", "открытый риск защищается")),
+        Template(Ihg3ScenarioCode.LONG_TO_SHORT, "GRID DOWN BOUNDARY", listOf("pending сняты до fills", "grid риск закрыт taker", "SHORT runner только при Advisor SHORT")),
+        Template(Ihg3ScenarioCode.SHORT_TO_LONG, "GRID UP BOUNDARY", listOf("pending сняты до fills", "grid риск закрыт taker", "LONG runner только при Advisor LONG")),
         Template(Ihg3ScenarioCode.STORM_CLIMAX, "STORM / CLIMAX", listOf("ATR или климакс вне коридора", "отменить новые доборы", "карантин важнее активности")),
         Template(Ihg3ScenarioCode.THIN_LIQUIDITY, "THIN_LIQUIDITY", listOf("спред/глубина/оборот проверены", "тонкий рынок запрещает вход", "не догонять цену")),
         Template(Ihg3ScenarioCode.FUNDING_EXTREME, "FUNDING_EXTREME", listOf("платящая сторона определена", "окно funding 15 минут", "funding входит в all-in BE")),
         Template(Ihg3ScenarioCode.GAP_DISASTER, "GAP / DISASTER", listOf("защита исполняется до fills", "сначала отмена pending", "taker close противоположной стороной")),
-        Template(Ihg3ScenarioCode.RESTORE_RECOVERY, "RESTORE / RECOVERY", listOf("не достраивать сделки по одному ticker", "пересчитать basket TP версией", "сохранить fills/qty/fees")),
+        Template(Ihg3ScenarioCode.RESTORE_RECOVERY, "RESTORE / RECOVERY", listOf("не достраивать сделки по одному ticker", "восстановить grid TP и runner stop", "принимать только состояние BOUNDED_GRID_3_1_ADVISOR")),
         Template(Ihg3ScenarioCode.STAGNATION_TIMEOUT, "STAGNATION / TIMEOUT", listOf("возраст корзины проверен", "timeout закрывает всю сторону", "новый цикл только после пересчёта риска")),
         Template(Ihg3ScenarioCode.EXPOSURE_HEDGE_LIMIT, "EXPOSURE / HEDGE_LIMIT", listOf("gross и net рассчитаны", "маржа проверена перед добором", "равный убыточный lock запрещён")),
         Template(Ihg3ScenarioCode.ORDER_REJECTION, "POSTONLY / ORDER_REJECTION", listOf("ошибка ордера видна оператору", "не считать rejection исполнением", "версионный cancel/replace TP")),
@@ -49,7 +49,7 @@ object Ihg3ScenarioLibrary {
             val vma = if (volumes.isEmpty()) 0.0 else volumes.average()
             abs(c.close - c.open) >= 2.5 * atr && vma > 0 && c.volume >= 4.0 * vma
         } ?: false
-        val legNotional = state.equity * config.legEquityPct / 100.0 * config.leverage
+        val legNotional = state.equity * config.campaignRiskPct / 100.0 * config.leverage
         val thin = (snapshot.bookDepthUsdt > 0 && snapshot.bookDepthUsdt < legNotional * 10.0) ||
             (snapshot.turnover24h > 0 && snapshot.turnover24h < 1_000_000.0)
         val paysFunding = (openLong && snapshot.fundingRate8h > 0.001) ||
@@ -63,8 +63,6 @@ object Ihg3ScenarioLibrary {
             recovering -> Ihg3ScenarioCode.RESTORE_RECOVERY
             state.tickError.contains("reject", true) || state.tickError.contains("postonly", true) -> Ihg3ScenarioCode.ORDER_REJECTION
             disasterLong || disasterShort -> Ihg3ScenarioCode.GAP_DISASTER
-            state.governor == Ihg3Governor.TREND_SHORT && openLong -> Ihg3ScenarioCode.LONG_TO_SHORT
-            state.governor == Ihg3Governor.TREND_LONG && openShort -> Ihg3ScenarioCode.SHORT_TO_LONG
             climax || atrPct > 0.08 || nowMs < state.stormUntilMs -> Ihg3ScenarioCode.STORM_CLIMAX
             thin -> Ihg3ScenarioCode.THIN_LIQUIDITY
             paysFunding && fundingWindow -> Ihg3ScenarioCode.FUNDING_EXTREME

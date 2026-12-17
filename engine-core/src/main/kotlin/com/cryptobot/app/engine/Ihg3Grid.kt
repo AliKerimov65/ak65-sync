@@ -3,63 +3,65 @@ package com.cryptobot.app.engine
 import kotlin.math.floor
 import kotlin.math.max
 
-/** Чистая геометрия грида. Нога не получает и никогда не владеет TP. */
+/** BOUNDED GRID 3+1: три mean-reversion ноги и жёсткая внешняя граница. */
 object Ihg3Grid {
-    fun step(anchor: Double, atr: Double, config: Ihg3Config): Double = max(
+    const val GRID_LEVELS = 3
+    const val BREAKOUT_BUFFER_STEPS = 0.5
+    const val WORST_LOSS_STEPS = 4.5
+
+    fun cycleCostRate(): Double =
+        IHG3_MAKER + IHG3_TAKER + SimFillModel.TAKER_SLIPPAGE_PCT / 100.0
+
+    fun step(anchor: Double, atr: Double, config: Ihg3Config, spread: Double = 0.0): Double = max(
         atr * config.stepAtrMult,
-        anchor * 4.0 * (IHG3_MAKER + IHG3_TAKER + SimFillModel.TAKER_SLIPPAGE_PCT / 100.0),
+        max(anchor * 4.0 * cycleCostRate(), spread * 4.0),
     )
 
     fun roundDown(value: Double, quantum: Double): Double =
         if (quantum <= 0) value else floor(value / quantum + 1e-9) * quantum
+
+    /** Размер одинаковой grid-ноги: 70% общего R остаётся сетке, 30% резервируется runner. */
+    fun qty(anchor: Double, step: Double, equity: Double, config: Ihg3Config, rules: Ihg3Rules): Double {
+        if (anchor <= 0 || step <= 0 || equity <= 0) return 0.0
+        val gridRisk = equity * config.campaignRiskPct / 100.0 * (1.0 - config.runnerRiskShare)
+        val lossPerUnit = WORST_LOSS_STEPS * step + GRID_LEVELS * anchor * cycleCostRate()
+        return roundDown(gridRisk / lossPerUnit, rules.qtyStep)
+    }
+
+    fun maxPlannedLoss(anchor: Double, step: Double, qty: Double): Double =
+        qty * (WORST_LOSS_STEPS * step + GRID_LEVELS * anchor * cycleCostRate())
+
+    fun disaster(side: Ihg3Side, anchor: Double, step: Double): Double {
+        val distance = (GRID_LEVELS + BREAKOUT_BUFFER_STEPS) * step
+        return if (side == Ihg3Side.LONG) anchor - distance else anchor + distance
+    }
 
     fun plan(
         botId: String,
         cycleId: String,
         side: Ihg3Side,
         anchor: Double,
-        atr: Double,
-        equity: Double,
+        step: Double,
+        qty: Double,
         generation: Long,
         nowMs: Long,
-        config: Ihg3Config,
         rules: Ihg3Rules,
     ): List<Ihg3Leg> {
-        if (anchor <= 0 || atr <= 0 || equity <= 0) return emptyList()
-        val step = step(anchor, atr, config)
-        return (0 until config.levels).mapNotNull { level ->
-            val rawPrice = if (side == Ihg3Side.LONG) anchor - step * (level + 1)
+        if (anchor <= 0 || step <= 0 || qty <= 0) return emptyList()
+        return (0 until GRID_LEVELS).mapNotNull { level ->
+            val rawEntry = if (side == Ihg3Side.LONG) anchor - step * (level + 1)
                 else anchor + step * (level + 1)
-            val price = roundDown(rawPrice, rules.tickSize)
-            if (price <= 0) return@mapNotNull null
-            val rawQty = equity * config.legEquityPct / 100.0 * config.leverage / price
-            val qty = roundDown(rawQty, rules.qtyStep)
-            if (qty < rules.minQty || qty * price < rules.minNotional) return@mapNotNull null
-            val id = "$botId-$cycleId-${side.name}-$level-$generation"
+            val rawTp = if (side == Ihg3Side.LONG) anchor - step * level else anchor + step * level
+            val entry = roundDown(rawEntry, rules.tickSize)
+            val tp = roundDown(rawTp, rules.tickSize)
+            if (entry <= 0 || tp <= 0 || qty * entry < rules.minNotional) return@mapNotNull null
+            val id = "$botId-$cycleId-${side.name}-GRID-$level-$generation"
             Ihg3Leg(
                 id = id, cycleId = cycleId, side = side, level = level, generation = generation.toInt(),
-                qty = qty, limitPrice = price, status = Ihg3LegStatus.PLACED,
+                qty = qty, limitPrice = entry, tpPrice = tp, status = Ihg3LegStatus.PLACED,
                 createdMs = nowMs, clientOrderId = id.take(36),
             )
         }
-    }
-
-    fun disaster(side: Ihg3Side, legs: List<Ihg3Leg>, atr: Double, config: Ihg3Config): Double {
-        val last = legs.maxByOrNull { it.level }?.limitPrice ?: return 0.0
-        return if (side == Ihg3Side.LONG) last - atr * config.stopAtrMult
-            else last + atr * config.stopAtrMult
-    }
-
-    fun nearestDistanceAtr(side: Ihg3Side, legs: List<Ihg3Leg>, price: Double, atr: Double): Double? {
-        if (atr <= 0) return null
-        return legs.filter { it.side == side && it.activeEntry }
-            .minOfOrNull { kotlin.math.abs(it.limitPrice - price) / atr }
-    }
-
-    fun mustReanchor(legs: List<Ihg3Leg>, price: Double, atr: Double): Boolean {
-        if (legs.any { it.openPosition }) return false
-        val d = nearestDistanceAtr(legs.firstOrNull()?.side ?: return false, legs, price, atr) ?: return false
-        return d > 2.0
     }
 
     fun economicRoundNet(side: Ihg3Side, entry: Double, tp: Double, qty: Double): Double {

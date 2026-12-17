@@ -45,16 +45,24 @@ class Ihg3Manager private constructor() {
     init {
         if (!Platform.serverViewerMode) {
             prefs.purgeLegacyIhgKeys()
-            val loaded = prefs.loadIhgBots()
-            _bots.value = loaded
-            loaded.forEach { config ->
-                val restored = persister.load(config)
-                val hasRisk = restored?.legs?.any { it.activeEntry || it.openPosition } == true
-                val resume = restored?.running == true && hasRisk
-                val initial = restored?.copy(running = false, phase = Ihg3Phase.T4)
-                engines[config.id] = Ihg3Engine(config, restored = initial)
-                if (resume) scope.launch { startBot(config.id, restoring = true) }
+            val loaded = prefs.loadIhgBots().map { old ->
+                val previous = persister.load(old)
+                val wasRunning = previous?.running == true
+                val replace = old.algorithm != IHG3_ALGORITHM || previous?.algorithm != IHG3_ALGORITHM
+                val config = boundedConfig(old)
+                if (replace) {
+                    // Одноразовая жёсткая смена алгоритма: старый риск и статистика не мигрируют.
+                    persister.delete(old.id)
+                    engines[config.id] = Ihg3Engine(config)
+                } else {
+                    val initial = previous?.copy(running = false, phase = Ihg3Phase.T4)
+                    engines[config.id] = Ihg3Engine(config, restored = initial)
+                }
+                if (wasRunning) scope.launch { startBot(config.id, restoring = true) }
+                config
             }
+            _bots.value = loaded
+            prefs.saveIhgBots(loaded)
             updatePortfolio()
         }
     }
@@ -62,26 +70,33 @@ class Ihg3Manager private constructor() {
     fun statesOf(id: String): StateFlow<Ihg3State>? = engines[id]?.state
     fun scanner(): Ihg3Scanner = scanner
 
+    private fun boundedConfig(source: Ihg3Config): Ihg3Config = source.copy(
+        paperMode = true, leverage = 5, levels = Ihg3Grid.GRID_LEVELS,
+        legEquityPct = 0.25, stepAtrMult = 0.5, stopAtrMult = 1.5, tpAtrMult = 1.0,
+        maxCycleHours = 24, dailyLossPct = 1.0, grossMarginPct = 35.0, symbolMarginPct = 20.0,
+        campaignRiskPct = 0.25, runnerRiskShare = 0.30, algorithm = IHG3_ALGORITHM,
+    ).normalized()
+
     fun addBot(config: Ihg3Config): Boolean {
         if (Platform.serverViewerMode) return false
-        val c = config.normalized()
+        val c = boundedConfig(config)
         if (c.symbol.isBlank() || !c.symbol.endsWith("USDT") || _bots.value.any { it.symbol == c.symbol }) return false
         _bots.value = _bots.value + c
         engines[c.id] = Ihg3Engine(c)
         prefs.saveIhgBots(_bots.value)
-        pushEvent(c.id, "IHG-3 создан · SIM · задание появится после ручного старта")
+        pushEvent(c.id, "BOUNDED GRID 3+1 создан · SIM · задание появится после ручного старта")
         return true
     }
 
     fun updateBot(config: Ihg3Config): Boolean {
         if (Platform.serverViewerMode) return false
-        val c = config.normalized()
+        val c = boundedConfig(config)
         val engine = engines[c.id] ?: return false
         if (_bots.value.none { it.id == c.id }) return false
         _bots.value = _bots.value.map { if (it.id == c.id) c else it }
         engine.updateConfig(c)
         prefs.saveIhgBots(_bots.value)
-        pushEvent(c.id, "Параметры IHG-3 сохранены · открытые ноги и история сохранены")
+        pushEvent(c.id, "Доктрина BOUNDED GRID 3+1 подтверждена · новое состояние и история сохранены")
         return true
     }
 
@@ -177,12 +192,12 @@ class Ihg3Manager private constructor() {
         updatePortfolio()
     }
 
-    /** После перезапуска сервис вызывает только восстановление живого риска. */
+    /** Работающий бот возобновляется и с риском, и в наблюдении/ожидании retest. */
     fun resumeIfNeeded() {
         if (Platform.serverViewerMode) return
         _bots.value.forEach { c ->
             val s = engines[c.id]?.state?.value
-            if (s?.running == true && s.legs.any { it.activeEntry || it.openPosition }) startBot(c.id, restoring = true)
+            if (s?.running == true) startBot(c.id, restoring = true)
         }
     }
 
@@ -190,19 +205,21 @@ class Ihg3Manager private constructor() {
         // Ledger уже персистнут: после restore старые события не журналируются повторно.
         after.tradeEvents.drop(before.tradeEvents.size).forEach { event ->
             val text = when (event.type) {
-                Ihg3TradeEventType.ENTRY -> "${event.side} вход ${fmt(event.price)} · qty ${event.qty} · общий TP v${after.tpVersion(event.side)} ${fmt(after.takeProfit(event.side))}"
-                Ihg3TradeEventType.ADD -> "${event.side} добор L${event.level + 1} ${fmt(event.price)} · qty ${event.qty} · TP v${after.tpVersion(event.side)} ${fmt(after.takeProfit(event.side))}"
-                Ihg3TradeEventType.BASKET_TP -> "${event.side} КОРЗИНА закрыта по общему TP ${fmt(event.price)} · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
-                Ihg3TradeEventType.INVALIDATION -> "${event.side} корзина закрыта по инвалидации · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
-                Ihg3TradeEventType.DISASTER -> "${event.side} DISASTER · вся корзина закрыта · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
-                Ihg3TradeEventType.TIMEOUT -> "${event.side} TIMEOUT · вся корзина закрыта · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
+                Ihg3TradeEventType.ENTRY -> if (event.level >= Ihg3Grid.GRID_LEVELS)
+                    "${event.side} RUNNER ${fmt(event.price)} · qty ${event.qty} · trailing armed"
+                    else "${event.side} GRID вход ${fmt(event.price)} · qty ${event.qty} · TP ${fmt(after.takeProfit(event.side))}"
+                Ihg3TradeEventType.ADD -> "${event.side} GRID добор L${event.level + 1} ${fmt(event.price)} · qty ${event.qty} · TP ${fmt(after.takeProfit(event.side))}"
+                Ihg3TradeEventType.BASKET_TP -> "${event.side} TP ${fmt(event.price)} · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
+                Ihg3TradeEventType.INVALIDATION -> "${event.side} инвалидация · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
+                Ihg3TradeEventType.DISASTER -> "${event.side} ГРАНИЦА/STOP · риск закрыт · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
+                Ihg3TradeEventType.TIMEOUT -> "${event.side} TIMEOUT · риск закрыт · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
             }
             pushEvent(config.id, text)
         }
         if (before.anchorL > 0 && after.anchorL != before.anchorL && after.anchorL > 0)
-            pushEvent(config.id, "Пустая LONG-сетка переякорена: ${fmt(before.anchorL)} → ${fmt(after.anchorL)}")
+            pushEvent(config.id, "Новый LONG-якорь BOUNDED GRID: ${fmt(before.anchorL)} → ${fmt(after.anchorL)}")
         if (before.anchorS > 0 && after.anchorS != before.anchorS && after.anchorS > 0)
-            pushEvent(config.id, "Пустая SHORT-сетка переякорена: ${fmt(before.anchorS)} → ${fmt(after.anchorS)}")
+            pushEvent(config.id, "Новый SHORT-якорь BOUNDED GRID: ${fmt(before.anchorS)} → ${fmt(after.anchorS)}")
     }
 
     private fun updatePortfolio() {
@@ -243,4 +260,4 @@ class Ihg3Manager private constructor() {
     }
 }
 
-fun ihg3ManagedMark(running: Boolean): String = if (running) "IHG-3" else ""
+fun ihg3ManagedMark(running: Boolean): String = if (running) "3+1" else ""
