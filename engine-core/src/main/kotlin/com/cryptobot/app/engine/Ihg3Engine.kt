@@ -135,6 +135,10 @@ class Ihg3Engine(
 
     private fun isGrid(leg: Ihg3Leg): Boolean = leg.level < Ihg3Grid.GRID_LEVELS
     private fun isRunner(leg: Ihg3Leg): Boolean = !isGrid(leg)
+    private fun AdvisorSignalEngine.Signal.confirms(side: Ihg3Side): Boolean = when (side) {
+        Ihg3Side.LONG -> direction == Ihg3Direction.LONG
+        Ihg3Side.SHORT -> direction == Ihg3Direction.SHORT
+    }
 
     private fun enforceGovernor(s: Ihg3State, nowMs: Long): Ihg3State {
         var out = s
@@ -233,7 +237,7 @@ class Ihg3Engine(
                 }
             }
             out = clearGrid(out).copy(quarantineUntilMs = nowMs + 3_600_000L)
-            if (advisor.direction == runnerSide && step > 0) {
+            if (advisor.confirms(runnerSide) && step > 0) {
                 cycleCounter += 1
                 out = out.copy(runner = Ihg3Runner(runnerSide, cycleCounter.toString(),
                     Ihg3RunnerStatus.WAIT_CLOSE, boundary, step, createdMs = nowMs),
@@ -270,7 +274,7 @@ class Ihg3Engine(
     ): Ihg3State {
         var out = s
         val runner = out.runner ?: return out
-        if (runner.status != Ihg3RunnerStatus.OPEN && advisor.direction != runner.side) {
+        if (runner.status != Ihg3RunnerStatus.OPEN && !advisor.confirms(runner.side)) {
             return out.copy(runner = null, riskBlocks = listOf("RUNNER: AdvisorGate отозвал подтверждение"))
         }
         if (runner.status != Ihg3RunnerStatus.OPEN && nowMs - runner.createdMs > 3_600_000L) {
