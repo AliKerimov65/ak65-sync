@@ -85,6 +85,10 @@ fun main(args: Array<String>) {
     if (prefs.brainAutostart) runCatching { ActaBrainManager.get() }
         .onFailure { logLine(logDir, "ВНИМАНИЕ: ActaBrainManager.get упал: ${it.javaClass.simpleName}: ${it.message}") }
 
+    // R422 «ПУЛЬТ»: мини-панель на 127.0.0.1:8080 (наружу — Cloudflare Tunnel)
+    runCatching { PanelServer.start(workDir) { msg -> logLine(logDir, msg) } }
+        .onFailure { logLine(logDir, "ВНИМАНИЕ: панель не поднялась: ${it.javaClass.simpleName}: ${it.message}") }
+
     Runtime.getRuntime().addShutdownHook(Thread {
         logLine(logDir, "HEADLESS-СТОП (shutdown hook)")
     })

@@ -132,6 +132,8 @@ class ActaBrainManager private constructor() {
         const val SHIELD_EDGE_RATIO = 2.0            // гейт эджа сканера в режиме щита
         const val EP_KEEP = 30                       // эпизодическая память
         @Volatile private var instance: ActaBrainManager? = null
+        /** Доступ без создания (пульт/трекер не должны поднимать дирижёра). */
+        fun peek(): ActaBrainManager? = instance
         fun get(): ActaBrainManager =
             instance ?: synchronized(this) {
                 instance ?: ActaBrainManager().also {
