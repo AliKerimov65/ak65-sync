@@ -30,7 +30,11 @@ for descriptor in (
     b"Lcom/cryptobot/app/capsule/",
     b"Lcom/cryptobot/app/service/TradingService;",
     b"Lcom/cryptobot/app/engine/ScannerOrderEngine;",
-    b"Lcom/cryptobot/app/engine/TrajectoryTracker;",
+    # R8 может оставить пустую оболочку TrajectoryTracker после удаления
+    # server-only hook'ов. Рабочая телеметрия неотделима от nested-классов
+    # и потока; их возврат в viewer запрещён.
+    b"Lcom/cryptobot/app/engine/TrajectoryTracker$",
+    b"trajectory-tracker",
     b"Lcom/cryptobot/app/engine/PositionAdvisor;",
     b"Lcom/cryptobot/app/engine/AdvisorPowers;",
     b"Lcom/cryptobot/app/ui/TransferToServerCardKt;",
