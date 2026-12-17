@@ -269,18 +269,26 @@ pre{background:#0d1117;border:1px solid #21262d;border-radius:10px;padding:10px;
   <div class="card"><h2>Трафик по контурам</h2><table class="traffic" id="traffic"></table></div>
 </div>
 <script>
-let TOKEN = localStorage.getItem('panel_token') || '';
+let TOKEN='';
+try{ TOKEN = localStorage.getItem('panel_token')||''; }catch(e){}
+const qp = new URLSearchParams(location.search).get('token');
+if(qp) TOKEN = qp;
+TOKEN = (TOKEN||'').replace(/\s+/g,'');
 const \$ = id => document.getElementById(id);
+window.onerror = e => { try{ \$('meta').textContent = 'JS: ' + (e.message||e); }catch(_){} };
 function saveTok(){
-  TOKEN = \$('tok').value.trim();
+  TOKEN = \$('tok').value.replace(/\s+/g,'');
   if(!TOKEN) return;
-  localStorage.setItem('panel_token', TOKEN);
+  try{ localStorage.setItem('panel_token', TOKEN); }catch(e){}
   boot();
 }
 function fmt(n){ return (n>=0?'+':'') + Number(n).toFixed(4); }
 function cls(n){ return n>=0?'pos':'neg'; }
 async function api(path, method){
-  const r = await fetch(path, {method: method||'GET', headers:{'Authorization':'Bearer '+TOKEN}});
+  const ctrl = new AbortController();
+  const timer = setTimeout(()=>ctrl.abort(), 8000);
+  const r = await fetch(path, {method: method||'GET', headers:{'Authorization':'Bearer '+TOKEN}, signal: ctrl.signal});
+  clearTimeout(timer);
   if(r.status === 401) throw new Error('401');
   return r.json();
 }
@@ -329,7 +337,7 @@ async function refresh(){
   for(const t of s.traffic) rows += '<tr><td>'+t.label+'</td><td>'+t.calls+'</td><td>'+t.up+'</td><td>'+t.down+'</td></tr>';
   tb.innerHTML = rows;
 }
-function boot(){ \$('login').style.display='none'; refresh(); setInterval(refresh, 5000); }
+function boot(){ \$('login').style.display='none'; refresh(); setInterval(()=>{refresh().catch(()=>{})}, 5000); }
 if(TOKEN) boot(); else { \$('login').style.display='block'; \$('meta').textContent='нужен токен'; }
 </script>
 </body>
