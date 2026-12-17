@@ -43,12 +43,13 @@ fun main(args: Array<String>) {
     val stateDir = File(workDir, "state")
     val logDir = File(workDir, "log")
 
-    Platform.prefsFactory = {
-        Prefs(
-            JsonKvStore(File(stateDir, "secure.json")),
-            JsonKvStore(File(stateDir, "plain.json")),
-        )
-    }
+    // Один Prefs/JsonKvStore на весь сервер: отдельные кэши одного plain.json
+    // могли вернуть удалённое legacy-состояние после записи новой конфигурации.
+    val sharedPrefs = Prefs(
+        JsonKvStore(File(stateDir, "secure.json")),
+        JsonKvStore(File(stateDir, "plain.json")),
+    )
+    Platform.prefsFactory = { sharedPrefs }
     // Журналы движков (advisor.jsonl / trajectory.jsonl / модель советника)
     val journalDir = File(workDir, "journal").apply { mkdirs() }
     Platform.filesDir = journalDir

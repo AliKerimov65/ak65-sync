@@ -45,6 +45,7 @@ class Ihg3Manager private constructor() {
     init {
         if (!Platform.serverViewerMode) {
             prefs.purgeLegacyIhgKeys()
+            val resumeIds = mutableListOf<String>()
             val loaded = prefs.loadIhgBots().map { old ->
                 val previous = persister.load(old)
                 val wasRunning = previous?.running == true
@@ -58,11 +59,13 @@ class Ihg3Manager private constructor() {
                     val initial = previous?.copy(running = false, phase = Ihg3Phase.T4)
                     engines[config.id] = Ihg3Engine(config, restored = initial)
                 }
-                if (wasRunning) scope.launch { startBot(config.id, restoring = true) }
+                if (wasRunning) resumeIds += config.id
                 config
             }
+            // Сначала состав и новая доктрина доступны startBot, затем автозапуск.
             _bots.value = loaded
             prefs.saveIhgBots(loaded)
+            resumeIds.forEach { id -> scope.launch { startBot(id, restoring = true) } }
             updatePortfolio()
         }
     }
