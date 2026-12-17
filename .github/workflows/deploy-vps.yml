@@ -23,11 +23,18 @@ jobs:
         run: |
           set -euo pipefail
           install -m 700 -d ~/.ssh
-          # Ключ хранится base64-однострокой (мобильный ввод не ломает переносы)
-          printf '%s' "$VPS_SSH_KEY" | base64 -d > ~/.ssh/id_ed25519
+          # Секрет всеяден: сырой PEM (многострочный) ИЛИ base64-однострока
+          # (base64 -di игнорирует пробелы/переносы от мобильного копирования)
+          if printf '%s' "$VPS_SSH_KEY" | grep -q 'BEGIN OPENSSH PRIVATE KEY'; then
+            printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519
+          else
+            printf '%s' "$VPS_SSH_KEY" | base64 -di > ~/.ssh/id_ed25519
+          fi
           chmod 600 ~/.ssh/id_ed25519
           head -1 ~/.ssh/id_ed25519 | grep -q 'BEGIN OPENSSH PRIVATE KEY' \
-            || { echo 'FAIL: секрет не похож на OpenSSH-ключ (нужен base64 ключа)'; exit 1; }
+            || { echo 'FAIL: секрет не OpenSSH-ключ (ни PEM, ни его base64)'; exit 1; }
+          ssh-keygen -y -f ~/.ssh/id_ed25519 > /dev/null \
+            || { echo 'FAIL: ключ битый (обрезан при копировании)'; exit 1; }
           ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes \
               -o StrictHostKeyChecking=accept-new \
               -o ConnectTimeout=15 \
