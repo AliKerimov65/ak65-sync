@@ -45,11 +45,34 @@ jobs:
         run: gradle :app:testDebugUnitTest --tests com.cryptobot.app.ProfitabilityLabTest --tests com.cryptobot.app.Ihg3EngineTest --no-daemon --stacktrace
       - name: Build research-capable headless jar
         run: gradle :engine-core:shadowJar --no-daemon
-      - name: Run P0 baseline on public MAINNET history
+      - name: Run P0 baseline on VPS MAINNET without touching trading service
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST || '83.141.74.214' }}
+          LAB_DAYS: ${{ inputs.days || '14' }}
+          LAB_END: ${{ inputs.end }}
+          LAB_SYMBOLS: ${{ inputs.symbols || 'BTCUSDT,ETHUSDT,SOLUSDT,DOGEUSDT,WIFUSDT' }}
+          LAB_SPREAD: ${{ inputs.spread_bps || '2' }}
         run: |
-          ARGS=(--days="${{ inputs.days || '14' }}" --symbols="${{ inputs.symbols || 'BTCUSDT,ETHUSDT,SOLUSDT,DOGEUSDT,WIFUSDT' }}" --spread-bps="${{ inputs.spread_bps || '2' }}")
-          if [ -n "${{ inputs.end }}" ]; then ARGS+=(--end="${{ inputs.end }}"); fi
-          java -cp engine-core/build/libs/cryptobot-headless.jar com.cryptobot.app.research.ProfitabilityLabKt "${ARGS[@]}"
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          if printf '%s' "$VPS_SSH_KEY" | grep -q 'BEGIN OPENSSH PRIVATE KEY'; then
+            printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_ed25519
+          else
+            printf '%s' "$VPS_SSH_KEY" | base64 -di > ~/.ssh/id_ed25519
+          fi
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keygen -y -f ~/.ssh/id_ed25519 > /dev/null
+          scp -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+            engine-core/build/libs/cryptobot-headless.jar bot@"$VPS_HOST":/tmp/p0-lab.jar
+          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+            bot@"$VPS_HOST" "rm -rf /tmp/p0-report && java -cp /tmp/p0-lab.jar com.cryptobot.app.research.ProfitabilityLabKt --days='$LAB_DAYS' --symbols='$LAB_SYMBOLS' --spread-bps='$LAB_SPREAD' --out=/tmp/p0-report ${LAB_END:+--end='$LAB_END'}"
+          mkdir -p build/reports/profitability
+          scp -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+            'bot@'"$VPS_HOST"':/tmp/p0-report/*' build/reports/profitability/
+          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+            bot@"$VPS_HOST" 'rm -rf /tmp/p0-lab.jar /tmp/p0-report'
+          rm -f ~/.ssh/id_ed25519
       - uses: actions/upload-artifact@v4
         with:
           name: p0-profitability-report
