@@ -351,6 +351,10 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                 "runner ${"%.0f".format(config.runnerRiskShare * 100)}% R · маржа ${"%.2f".format(state.marginUsed)} USDT · " +
                 "эквити ${"%.2f".format(state.equity + state.floatingPnl)} USDT",
                 color = BotMuted, style = MaterialTheme.typography.bodySmall)
+            Text(if (config.gridTargetNetTpUsdt > 0)
+                "Цель grid: ≥${"%.2f".format(config.gridTargetNetTpUsdt)} USDT нетто на ногу · плечо ${config.leverage}×"
+                else "Размер grid по R · целевой TP ноги не задан · плечо ${config.leverage}×",
+                color = BotMuted, style = MaterialTheme.typography.bodySmall)
             if (state.runner != null) Text("Runner ${state.runner!!.side} · ${state.runner!!.status} · граница ${pf(state.runner!!.boundary)}",
                 color = BotBlue, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
@@ -407,7 +411,7 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                 }
                 "Ноги" -> {
                     Ihg3Side.entries.forEach { side ->
-                        Ihg3SideCard(state, side, atr)
+                        Ihg3SideCard(state, side, atr, config)
                         Spacer(Modifier.height(8.dp))
                     }
                     Ihg3RunnerCard(state.runner)
@@ -425,6 +429,10 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                     Text("Grid-граница A±3,5d: pending снимаются, открытые grid-ноги закрываются taker. " +
                         "Смена AdvisorGate не закрывает открытый риск.",
                         color = BotMuted, style = MaterialTheme.typography.bodySmall)
+                    if (config.gridTargetNetTpUsdt > 0)
+                        Text("Целевой TP ≥${"%.2f".format(config.gridTargetNetTpUsdt)} USDT нетто на ногу. " +
+                            "Если он не помещается в R, новый цикл запрещён с указанием требуемого риска; объём скрыто не уменьшается.",
+                            color = BotMuted, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(6.dp))
                     if (state.riskBlocks.isEmpty()) Text("Активных запретов нового цикла нет", color = BotGreen)
                     else state.riskBlocks.forEach { Text("• $it", color = BotOrange, style = MaterialTheme.typography.bodySmall) }
@@ -453,7 +461,7 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
 }
 
 @Composable
-private fun Ihg3SideCard(state: Ihg3State, side: Ihg3Side, atr: Double) {
+private fun Ihg3SideCard(state: Ihg3State, side: Ihg3Side, atr: Double, config: Ihg3Config) {
     val grid = state.activeLegs(side).filter { it.level < Ihg3Grid.GRID_LEVELS }
     val open = grid.filter { it.openPosition }
     val anchor = if (side == Ihg3Side.LONG) state.anchorL else state.anchorS
@@ -463,6 +471,10 @@ private fun Ihg3SideCard(state: Ihg3State, side: Ihg3Side, atr: Double) {
     val floating = open.sumOf {
         (if (side == Ihg3Side.LONG) state.lastPrice - it.fillPrice else it.fillPrice - state.lastPrice) * it.qty
     }
+    val plannedRisk = grid.sumOf { it.riskUsdt }
+    val riskBudget = state.equity * config.campaignRiskPct / 100.0 * (1.0 - config.runnerRiskShare)
+    val requiredCampaignR = if (state.equity > 0)
+        plannedRisk / (state.equity * (1.0 - config.runnerRiskShare)) * 100.0 else 0.0
     Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f), shape = MaterialTheme.shapes.medium) {
         Column(Modifier.padding(10.dp)) {
             Text("GRID ${if (side == Ihg3Side.LONG) "LONG" else "SHORT"} · 3 уровня", fontWeight = FontWeight.Bold,
@@ -473,11 +485,22 @@ private fun Ihg3SideCard(state: Ihg3State, side: Ihg3Side, atr: Double) {
                 color = pnlColor(floating), style = MaterialTheme.typography.bodySmall)
             Text("TP отдельный у каждой ноги на один шаг; общего basket TP/BE нет.",
                 color = BotMuted, style = MaterialTheme.typography.labelSmall)
+            if (grid.isNotEmpty())
+                Text("Риск границы grid ${"%.2f".format(plannedRisk)} USDT · бюджет ${"%.2f".format(riskBudget)} USDT · " +
+                    "требуемый R ${"%.2f".format(requiredCampaignR)}%",
+                    color = BotMuted, style = MaterialTheme.typography.labelSmall)
             grid.sortedBy { it.level }.forEach { leg ->
-                Text("L${leg.level + 1} · ${leg.status} · вход ${pf(if (leg.openPosition) leg.fillPrice else leg.limitPrice)}" +
+                val entry = if (leg.openPosition) leg.fillPrice else leg.limitPrice
+                val notional = entry * leg.qty
+                val margin = notional / config.leverage.coerceAtLeast(1)
+                val expectedNet = Ihg3Grid.economicRoundNet(side, entry, leg.tpPrice, leg.qty)
+                Text("L${leg.level + 1} · ${leg.status} · вход ${pf(entry)}" +
                     " · TP ${pf(leg.tpPrice)} · Q ${"%.8f".format(leg.qty)}" +
                     if (leg.entryFee > 0) " · fee ${"%.4f".format(leg.entryFee)}" else "",
                     color = if (leg.openPosition) BotGold() else BotMuted, style = MaterialTheme.typography.labelSmall)
+                Text("номинал ${"%.2f".format(notional)} USDT · маржа ${"%.2f".format(margin)} USDT · " +
+                    "TP нетто ≈${"%.2f".format(expectedNet)} USDT · риск доли ${"%.2f".format(leg.riskUsdt)} USDT",
+                    color = BotMuted, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -514,6 +537,7 @@ private class Ihg3Draft(private val original: Ihg3Config) {
     var equity by mutableStateOf(original.paperEquityUsdt.toString())
     var leverage by mutableStateOf(original.leverage.toString())
     var campaignRisk by mutableStateOf(original.campaignRiskPct.toString())
+    var targetTp by mutableStateOf(original.gridTargetNetTpUsdt.toString())
     var runnerShare by mutableStateOf((original.runnerRiskShare * 100.0).toString())
     var step by mutableStateOf(original.stepAtrMult.toString())
     var stop by mutableStateOf(original.stopAtrMult.toString())
@@ -527,6 +551,7 @@ private class Ihg3Draft(private val original: Ihg3Config) {
         paperEquityUsdt = equity.num(1000.0), leverage = leverage.num(5.0).toInt(),
         levels = Ihg3Grid.GRID_LEVELS, legEquityPct = 0.25,
         campaignRiskPct = campaignRisk.num(0.25), runnerRiskShare = runnerShare.num(30.0) / 100.0,
+        gridTargetNetTpUsdt = targetTp.num(0.0),
         stepAtrMult = step.num(0.5), stopAtrMult = stop.num(1.5), tpAtrMult = trail.num(1.0),
         maxCycleHours = hours.num(24.0).toInt(), dailyLossPct = daily.num(1.0),
         grossMarginPct = gross.num(35.0), symbolMarginPct = symbolMargin.num(20.0),
@@ -561,13 +586,14 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
         }
         Spacer(Modifier.height(6.dp))
     }
-    Text("Фиксировано: 3 grid-ноги с отдельным TP + runner после пробоя/retest. Объём рассчитывается от риска R, а не от процента на ногу.",
+    Text("Фиксировано: 3 grid-ноги с отдельным TP + runner после пробоя/retest. Цель TP задаёт объём; R ограничивает риск без скрытого уменьшения ноги.",
         color = BotMuted, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(6.dp))
     NumField("SIM-эквити, USDT", draft.equity) { draft.equity = it }
+    NumField("Целевой TP ноги нетто, USDT (0 = по R)", draft.targetTp) { draft.targetTp = it }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.weight(1f)) { NumField("Плечо 1–25", draft.leverage) { draft.leverage = it } }
-        Box(Modifier.weight(1f)) { NumField("Риск кампании R, %", draft.campaignRisk) { draft.campaignRisk = it } }
+        Box(Modifier.weight(1f)) { NumField("Плечо × (максимум Bybit)", draft.leverage) { draft.leverage = it } }
+        Box(Modifier.weight(1f)) { NumField("Риск кампании R, % (SIM до 100)", draft.campaignRisk) { draft.campaignRisk = it } }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) { NumField("Runner, % R (10–50)", draft.runnerShare) { draft.runnerShare = it } }

@@ -1,5 +1,6 @@
 package com.cryptobot.app.engine
 
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 
@@ -20,13 +21,58 @@ object Ihg3Grid {
     fun roundDown(value: Double, quantum: Double): Double =
         if (quantum <= 0) value else floor(value / quantum + 1e-9) * quantum
 
-    /** Размер одинаковой grid-ноги: 70% общего R остаётся сетке, 30% резервируется runner. */
-    fun qty(anchor: Double, step: Double, equity: Double, config: Ihg3Config, rules: Ihg3Rules): Double {
-        if (anchor <= 0 || step <= 0 || equity <= 0) return 0.0
+    data class Sizing(
+        val qty: Double,
+        val riskQty: Double,
+        val targetQty: Double,
+        val gridRiskBudget: Double,
+        val requiredGridRisk: Double,
+        val requiredCampaignRiskPct: Double,
+    ) {
+        val targetFitsRisk: Boolean get() = requiredGridRisk <= gridRiskBudget + 1e-9
+    }
+
+    fun roundUp(value: Double, quantum: Double): Double =
+        if (quantum <= 0) value else ceil(value / quantum - 1e-9) * quantum
+
+    /**
+     * Равный объём трёх ног. В target-режиме берём худший чистый TP на единицу среди
+     * всех LONG/SHORT уровней после округления цен, поэтому каждая нога достигает цели.
+     */
+    fun sizing(anchor: Double, step: Double, equity: Double, config: Ihg3Config, rules: Ihg3Rules): Sizing {
+        if (anchor <= 0 || step <= 0 || equity <= 0)
+            return Sizing(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         val gridRisk = equity * config.campaignRiskPct / 100.0 * (1.0 - config.runnerRiskShare)
         val lossPerUnit = WORST_LOSS_STEPS * step + GRID_LEVELS * anchor * cycleCostRate()
-        return roundDown(gridRisk / lossPerUnit, rules.qtyStep)
+        val riskQty = roundDown(gridRisk / lossPerUnit, rules.qtyStep)
+        var targetQty = 0.0
+        if (config.gridTargetNetTpUsdt > 0) {
+            var worstUnitNet = Double.POSITIVE_INFINITY
+            Ihg3Side.entries.forEach { side ->
+                for (level in 0 until GRID_LEVELS) {
+                    val rawEntry = if (side == Ihg3Side.LONG) anchor - step * (level + 1)
+                        else anchor + step * (level + 1)
+                    val rawTp = if (side == Ihg3Side.LONG) anchor - step * level
+                        else anchor + step * level
+                    val entry = roundDown(rawEntry, rules.tickSize)
+                    val tp = roundDown(rawTp, rules.tickSize)
+                    if (entry <= 0 || tp <= 0) return Sizing(0.0, riskQty, 0.0, gridRisk,
+                        Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY)
+                    worstUnitNet = minOf(worstUnitNet, economicRoundNet(side, entry, tp, 1.0))
+                }
+            }
+            if (worstUnitNet > 0 && worstUnitNet.isFinite())
+                targetQty = roundUp(config.gridTargetNetTpUsdt / worstUnitNet, rules.qtyStep)
+        }
+        val qty = if (config.gridTargetNetTpUsdt > 0) targetQty else riskQty
+        val requiredRisk = if (qty > 0) maxPlannedLoss(anchor, step, qty) else Double.POSITIVE_INFINITY
+        val requiredCampaignPct = requiredRisk / (equity * (1.0 - config.runnerRiskShare)) * 100.0
+        return Sizing(qty, riskQty, targetQty, gridRisk, requiredRisk, requiredCampaignPct)
     }
+
+    /** Совместимость replay и старых вызовов; новый цикл использует sizing() с явным отказом. */
+    fun qty(anchor: Double, step: Double, equity: Double, config: Ihg3Config, rules: Ihg3Rules): Double =
+        sizing(anchor, step, equity, config, rules).qty
 
     fun maxPlannedLoss(anchor: Double, step: Double, qty: Double): Double =
         qty * (WORST_LOSS_STEPS * step + GRID_LEVELS * anchor * cycleCostRate())

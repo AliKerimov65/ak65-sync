@@ -305,6 +305,50 @@ class Ihg3EngineTest {
     }
 
     @Test
+    fun `целевой чистый TP достигается каждой ногой и прозрачно проверяется по риску`() {
+        val cfg = config.copy(campaignRiskPct = 50.0, gridTargetNetTpUsdt = 5.0)
+        val sizing = Ihg3Grid.sizing(100.0, 1.0, 1000.0, cfg, rules)
+        assertTrue(sizing.targetQty > 0)
+        assertTrue(sizing.targetFitsRisk)
+        assertEquals(sizing.targetQty, sizing.qty, 1e-12)
+        Ihg3Side.entries.forEach { side ->
+            val legs = Ihg3Grid.plan("b", "target", side, 100.0, 1.0, sizing.qty, 1, t0, rules)
+            assertEquals(3, legs.size)
+            legs.forEach { leg ->
+                assertTrue(Ihg3Grid.economicRoundNet(side, leg.limitPrice, leg.tpPrice, leg.qty) >= 5.0 - 1e-9)
+            }
+        }
+        assertTrue(sizing.requiredGridRisk <= sizing.gridRiskBudget)
+        assertTrue(sizing.requiredCampaignRiskPct > 0)
+    }
+
+    @Test
+    fun `недостижимый целевой TP запрещает цикл вместо скрытого уменьшения ноги`() {
+        val cfg = config.copy(gridTargetNetTpUsdt = 5.0)
+        val sizing = Ihg3Grid.sizing(100.0, 1.0, 1000.0, cfg, rules)
+        assertFalse(sizing.targetFitsRisk)
+        assertTrue(sizing.requiredGridRisk > sizing.gridRiskBudget)
+        val engine = startedEngine(null, cfg)
+        assertTrue(engine.state.value.legs.none { it.activeEntry || it.openPosition })
+        val block = engine.state.value.riskBlocks.single()
+        assertTrue(block.contains("TARGET_TP"))
+        assertTrue(block.contains("увеличь R или уменьши целевой TP"))
+    }
+
+    @Test
+    fun `плечо не обрезано внутренним потолком и сверяется с правилом Bybit`() {
+        val cfg = config.copy(leverage = 100, campaignRiskPct = 20.0, gridTargetNetTpUsdt = 25.0).normalized()
+        assertEquals(100, cfg.leverage)
+        assertEquals(20.0, cfg.campaignRiskPct, 1e-12)
+        val restored = ihg3ConfigFromJson(ihg3ConfigToJson(cfg))
+        assertEquals(100, restored.leverage)
+        assertEquals(25.0, restored.gridTargetNetTpUsdt, 1e-12)
+        assertNull(ihgLeverageError(100, 100))
+        assertNotNull(ihgLeverageError(101, 100))
+        assertNotNull(ihgLeverageError(10, null))
+    }
+
+    @Test
     fun `база сценариев и числовая схема остаются исполняемыми`() {
         assertEquals(14, Ihg3ScenarioLibrary.templates.size)
         assertTrue(Ihg3ScenarioLibrary.templates.all { it.title.isNotBlank() && it.checklist.size >= 3 })

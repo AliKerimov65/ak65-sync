@@ -16,6 +16,7 @@ import com.cryptobot.app.engine.Ihg3Config
 import com.cryptobot.app.engine.Ihg3Grid
 import com.cryptobot.app.engine.Ihg3Manager
 import com.cryptobot.app.engine.ScannerOrderEngine
+import com.cryptobot.app.engine.ihgLeverageError
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.io.File
@@ -236,6 +237,14 @@ object PanelServer {
         } != null
     }.getOrDefault(false)
 
+    private fun instrumentMaxLeverage(symbol: String): Int? = runCatching {
+        runBlocking {
+            withTimeoutOrNull(12_000) {
+                BybitApi("", "", BybitEnv.MAINNET).maxLeverage(symbol)
+            }
+        }
+    }.getOrNull()
+
     private fun handleIhg(ex: HttpExchange) {
         if (ex.requestMethod == "GET") {
             respond(ex, 200, ihgListJson(), "application/json; charset=utf-8"); return
@@ -253,6 +262,10 @@ object PanelServer {
                 if (!instrumentTrading(sym)) {
                     jsonError(ex, 400, "$sym не найден на Bybit MAINNET (опечатка или пара не торгуется)"); return
                 }
+                val requestedLeverage = o.optInt("leverage", 5)
+                ihgLeverageError(requestedLeverage, instrumentMaxLeverage(sym))?.let {
+                    jsonError(ex, 400, it); return
+                }
                 val cfg = Ihg3Config(
                     id = "ihg-" + UUID.randomUUID().toString().take(8),
                     symbol = sym, paperMode = true,
@@ -268,6 +281,7 @@ object PanelServer {
                     symbolMarginPct = o.optDouble("symbolMarginPct", 20.0),
                     campaignRiskPct = o.optDouble("campaignRiskPct", 0.25),
                     runnerRiskShare = o.optDouble("runnerRiskShare", 0.30),
+                    gridTargetNetTpUsdt = o.optDouble("gridTargetNetTpUsdt", 0.0),
                     algorithm = IHG3_ALGORITHM,
                 ).normalized()
                 if (mgr.addBot(cfg)) {
@@ -279,6 +293,10 @@ object PanelServer {
                 val old = mgr.bots.value.firstOrNull { it.id == id }
                     ?: run { jsonError(ex, 404, "бот не найден"); return }
                 val o = readJsonBody(ex, 8 * 1024) ?: return
+                val requestedLeverage = o.optInt("leverage", old.leverage)
+                ihgLeverageError(requestedLeverage, instrumentMaxLeverage(old.symbol))?.let {
+                    jsonError(ex, 400, it); return
+                }
                 val cfg = runCatching {
                     com.cryptobot.app.engine.ihg3ConfigFromJson(o).copy(id = id, symbol = old.symbol, paperMode = true)
                 }.getOrNull() ?: run { jsonError(ex, 400, "невалидная конфигурация"); return }

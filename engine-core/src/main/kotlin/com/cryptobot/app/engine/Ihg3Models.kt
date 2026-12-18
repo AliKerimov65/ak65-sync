@@ -46,12 +46,15 @@ data class Ihg3Config(
     val symbolMarginPct: Double = 20.0,
     val campaignRiskPct: Double = 0.25,
     val runnerRiskShare: Double = 0.30,
+    /** 0 = прежний sizing по R; >0 = минимальный чистый TP каждой grid-ноги. */
+    val gridTargetNetTpUsdt: Double = 0.0,
     val algorithm: String = IHG3_ALGORITHM,
 ) {
     fun normalized(): Ihg3Config = copy(
         symbol = symbol.trim().uppercase(),
         paperEquityUsdt = paperEquityUsdt.coerceIn(100.0, 10_000_000.0),
-        leverage = leverage.coerceIn(1, 25), levels = Ihg3Grid.GRID_LEVELS,
+        // Внутреннего потолка 25x больше нет: PanelServer сверяет leverageFilter Bybit.
+        leverage = leverage.coerceAtLeast(1), levels = Ihg3Grid.GRID_LEVELS,
         legEquityPct = legEquityPct.coerceIn(0.1, 10.0),
         stepAtrMult = stepAtrMult.coerceIn(0.2, 5.0),
         stopAtrMult = stopAtrMult.coerceIn(0.5, 10.0),
@@ -60,9 +63,18 @@ data class Ihg3Config(
         dailyLossPct = dailyLossPct.coerceIn(0.1, 50.0),
         grossMarginPct = grossMarginPct.coerceIn(5.0, 90.0),
         symbolMarginPct = symbolMarginPct.coerceIn(5.0, grossMarginPct),
-        campaignRiskPct = campaignRiskPct.coerceIn(0.05, 2.0),
+        campaignRiskPct = campaignRiskPct.coerceIn(0.05, 100.0),
         runnerRiskShare = runnerRiskShare.coerceIn(0.1, 0.5),
+        gridTargetNetTpUsdt = gridTargetNetTpUsdt.coerceIn(0.0, 1_000_000.0),
     )
+}
+
+/** Единственный верхний предел плеча — публичное правило конкретного инструмента Bybit. */
+fun ihgLeverageError(requested: Int, exchangeMax: Int?): String? = when {
+    requested < 1 -> "плечо должно быть целым числом не меньше 1"
+    exchangeMax == null || exchangeMax < 1 -> "не удалось проверить максимум плеча Bybit; сохранение отклонено"
+    requested > exchangeMax -> "плечо ${requested}× выше максимума Bybit ${exchangeMax}× для этого инструмента"
+    else -> null
 }
 
 data class Ihg3Rules(
@@ -366,6 +378,7 @@ fun ihg3ConfigToJson(c: Ihg3Config): JSONObject = JSONObject().apply {
     put("maxCycleHours", c.maxCycleHours); put("dailyLossPct", c.dailyLossPct)
     put("grossMarginPct", c.grossMarginPct); put("symbolMarginPct", c.symbolMarginPct)
     put("campaignRiskPct", c.campaignRiskPct); put("runnerRiskShare", c.runnerRiskShare)
+    put("gridTargetNetTpUsdt", c.gridTargetNetTpUsdt)
     put("algorithm", c.algorithm)
 }
 
@@ -382,6 +395,7 @@ fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
         symbolMarginPct = o.finiteDouble("symbolMarginPct", 20.0),
         campaignRiskPct = o.finiteDouble("campaignRiskPct", 0.25),
         runnerRiskShare = o.finiteDouble("runnerRiskShare", 0.30),
+        gridTargetNetTpUsdt = o.finiteDouble("gridTargetNetTpUsdt", 0.0),
         algorithm = o.optString("algorithm", ""),
     ).normalized()
 }

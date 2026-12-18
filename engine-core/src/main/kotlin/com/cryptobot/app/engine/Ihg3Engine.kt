@@ -460,9 +460,17 @@ class Ihg3Engine(
             anchor = if (volume > 0) window.sumOf { it.close * it.volume } / volume else window.map { it.close }.average()
         }
         val step = Ihg3Grid.step(anchor, atr, config, spread)
-        val qty = Ihg3Grid.qty(anchor, step, s.equity, config, rules)
+        val sizing = Ihg3Grid.sizing(anchor, step, s.equity, config, rules)
+        if (config.gridTargetNetTpUsdt > 0 && sizing.targetQty <= 0)
+            return s.copy(riskBlocks = listOf("TARGET_TP: шаг сетки не покрывает комиссии либо цена/цель невалидна"))
+        if (config.gridTargetNetTpUsdt > 0 && !sizing.targetFitsRisk)
+            return s.copy(riskBlocks = listOf(
+                "TARGET_TP: цель ${"%.2f".format(config.gridTargetNetTpUsdt)} USDT/нога требует риск grid " +
+                    "${"%.2f".format(sizing.requiredGridRisk)} USDT (R=${"%.2f".format(sizing.requiredCampaignRiskPct)}% equity); " +
+                    "увеличь R или уменьши целевой TP"))
+        val qty = sizing.qty
         if (qty < rules.minQty || qty * anchor < rules.minNotional)
-            return s.copy(riskBlocks = listOf("C1: риск-размер ноги ниже minNotional"))
+            return s.copy(riskBlocks = listOf("C1: размер ноги ниже minNotional"))
         cycleCounter += 1
         val cycleId = cycleCounter.toString()
         var out = s
