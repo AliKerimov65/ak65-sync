@@ -1,6 +1,8 @@
 name: profitability-lab
 
 on:
+  push:
+    branches: [p0-profitability-lab]
   workflow_dispatch:
     inputs:
       days:
