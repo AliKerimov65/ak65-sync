@@ -10,6 +10,13 @@ import com.cryptobot.app.engine.ActaBrainManager
 import com.cryptobot.app.engine.Ihg3Config
 import com.cryptobot.app.engine.Ihg3Manager
 import com.cryptobot.app.engine.Ihg3State
+import com.cryptobot.app.engine.Ihg1Config
+import com.cryptobot.app.engine.Ihg1Manager
+import com.cryptobot.app.engine.Ihg1State
+import com.cryptobot.app.engine.ihg1ConfigFromJson
+import com.cryptobot.app.engine.ihg1ScanStatusFromJson
+import com.cryptobot.app.engine.ihg1SnapshotFromJson
+import com.cryptobot.app.engine.ihg1StateFromJson
 import com.cryptobot.app.engine.ihg3ConfigFromJson
 import com.cryptobot.app.engine.ihg3ScanStatusFromJson
 import com.cryptobot.app.engine.ihg3SnapshotFromJson
@@ -118,6 +125,8 @@ object RemotePanel {
             // пользователю; прежний снимок остаётся на экране с пометкой потери связи.
             val ihg = request("/api/ihg")
             applyIhg(ihg)
+            val ihg1 = request("/api/ihg1")
+            applyIhg1(ihg1)
             val acta = request("/api/acta")
             applyActa(acta)
             val root = request("/api/status")
@@ -192,6 +201,35 @@ object RemotePanel {
             all.keys().forEach { id ->
                 all.optJSONObject(id)?.let { snapshots[id] = ihg3SnapshotFromJson(it) }
             }
+        }
+        manager.scanner().applyRemoteSnapshot(tasks, snapshots)
+    }
+
+    private fun applyIhg1(root: JSONObject) {
+        val items = mutableListOf<Pair<Ihg1Config, Ihg1State>>()
+        val bots = root.optJSONArray("bots") ?: JSONArray()
+        for (i in 0 until bots.length()) {
+            val row = bots.optJSONObject(i) ?: continue
+            val config = ihg1ConfigFromJson(row.getJSONObject("config"))
+            val state = row.optJSONObject("state")?.let {
+                ihg1StateFromJson(it.toString(), config.paperEquityUsdt)
+            } ?: Ihg1State(botId = config.id, symbol = config.symbol, equity = config.paperEquityUsdt)
+            items += config to state
+        }
+        val shared = stringList(root.optJSONArray("events"))
+        val botEvents = mutableMapOf<String, List<String>>()
+        root.optJSONObject("botEvents")?.let { all ->
+            all.keys().forEach { id -> botEvents[id] = stringList(all.optJSONArray(id)) }
+        }
+        val manager = Ihg1Manager.get()
+        manager.applyRemoteSnapshot(items, shared, botEvents)
+        val scanner = root.optJSONObject("scanner")
+        val tasks = mutableListOf<com.cryptobot.app.engine.Ihg1ScanStatus>()
+        val ta = scanner?.optJSONArray("tasks") ?: JSONArray()
+        for (i in 0 until ta.length()) tasks += ihg1ScanStatusFromJson(ta.getJSONObject(i))
+        val snapshots = mutableMapOf<String, com.cryptobot.app.engine.Ihg1Snapshot>()
+        scanner?.optJSONObject("snapshots")?.let { all ->
+            all.keys().forEach { id -> all.optJSONObject(id)?.let { snapshots[id] = ihg1SnapshotFromJson(it) } }
         }
         manager.scanner().applyRemoteSnapshot(tasks, snapshots)
     }

@@ -1,0 +1,339 @@
+package com.cryptobot.app.engine
+
+import com.cryptobot.app.data.Candle
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.round
+import kotlin.math.sqrt
+
+object Ihg1Grid {
+    fun roundDown(value: Double, quantum: Double): Double =
+        if (quantum <= 0) value else kotlin.math.floor(value / quantum + 1e-9) * quantum
+    fun roundPrice(value: Double, tick: Double): Double = if (tick <= 0) value else round(value / tick) * tick
+
+    fun levels(anchor: Double, stepPct: Double, count: Int): Pair<List<Double>, List<Double>> {
+        var cumulative = 0.0
+        val buy = mutableListOf<Double>(); val sell = mutableListOf<Double>()
+        for (i in 1..count) {
+            cumulative += stepPct * sqrt(i.toDouble())
+            buy += anchor * (1.0 - cumulative / 100.0)
+            sell += anchor * (1.0 + cumulative / 100.0)
+        }
+        return buy to sell
+    }
+
+    /** Python: EMA(ATR% на 1h), adjust=true; TR делится на close текущего бара. */
+    fun adaptiveStep(candles: List<Candle>, config: Ihg1Config): Double? {
+        if (candles.size < config.atrPeriod + config.atrEmaSpan) return null
+        val values = ArrayList<Double>(candles.size)
+        candles.forEachIndexed { index, c ->
+            val previousClose = if (index == 0) c.close else candles[index - 1].close
+            val tr = maxOf(c.high - c.low, kotlin.math.abs(c.high - previousClose), kotlin.math.abs(c.low - previousClose))
+            if (c.close > 0) values += tr / c.close * 100.0
+        }
+        if (values.isEmpty()) return null
+        val alpha = 2.0 / (config.atrEmaSpan + 1.0)
+        var ema = values.first()
+        values.drop(1).forEach { ema = alpha * it + (1.0 - alpha) * ema }
+        return (ema * config.stepScale).coerceIn(config.minStepPct, config.maxStepPct)
+    }
+
+    fun knife(candles: List<Candle>, bid: Double, ask: Double, config: Ihg1Config): Boolean {
+        if (candles.size >= 20) {
+            val last = candles.takeLast(20)
+            val meanRange = last.map { it.high - it.low }.average()
+            val lastRange = candles.last().high - candles.last().low
+            if (meanRange > 0 && lastRange > meanRange * config.knifeAtrMult) return true
+        }
+        return bid > 0 && ask >= bid && (ask - bid) / bid * 100.0 > config.knifeSpreadPct
+    }
+}
+
+/** Детерминированный SIM-перенос GridEngine; состояние и ордера не пересекаются с IHG3. */
+class Ihg1Engine(
+    config: Ihg1Config,
+    private val defaultRules: Ihg1Rules = Ihg1Rules(),
+    restored: Ihg1State? = null,
+) {
+    @Volatile var config: Ihg1Config = config.normalized()
+        private set
+    private val acceptedRestore = restored?.takeIf { it.algorithm == IHG1_ALGORITHM }
+    private val _state = MutableStateFlow(acceptedRestore ?: Ihg1State(
+        botId = config.id, symbol = config.symbol, equity = config.paperEquityUsdt,
+        dayStartEquity = config.paperEquityUsdt,
+    ))
+    val state: StateFlow<Ihg1State> = _state
+    private var generationCounter = acceptedRestore?.generation ?: 0L
+    private var recoveryPending = acceptedRestore != null
+
+    fun updateConfig(updated: Ihg1Config) {
+        require(updated.id == config.id && updated.symbol == config.symbol) { "config identity mismatch" }
+        config = updated.normalized()
+        val s = _state.value
+        if (s.orders.none { it.activeEntry || it.openPosition }) _state.value = clearSession(s)
+    }
+
+    fun applyViewerState(snapshot: Ihg1State) {
+        require(snapshot.botId == config.id && snapshot.symbol == config.symbol) { "viewer state identity mismatch" }
+        _state.value = snapshot
+    }
+
+    fun start() { _state.value = _state.value.copy(running = true, phase = Ihg1Phase.T0, tickError = "") }
+
+    /** Семантика STOP в источнике: заявки сохраняются, но движок не исполняет и не трейлит их. */
+    fun stop(nowMs: Long) {
+        _state.value = recalc(_state.value.copy(running = false, phase = Ihg1Phase.T4, knife = false), nowMs)
+    }
+
+    fun manualClose(price: Double, nowMs: Long): Boolean {
+        val s = _state.value
+        if (price <= 0 || s.orders.none { it.activeEntry || it.openPosition }) return false
+        var out = cancelEntries(s, nowMs)
+        Ihg1Side.entries.forEach { side ->
+            val open = out.openOrders(side)
+            if (open.isNotEmpty()) {
+                val fill = SimFillModel.takerFill(side == Ihg1Side.SHORT, price)
+                out = closeSide(out, side, open, fill.price, nowMs)
+            }
+        }
+        _state.value = clearSession(out).copy(running = false, phase = Ihg1Phase.T4)
+        return true
+    }
+
+    fun onSnapshot(snapshot: Ihg1Snapshot, nowMs: Long = snapshot.priceAtMs) {
+        require(snapshot.botId == config.id) { "snapshot botId mismatch" }
+        if (!snapshot.hasFiniteMarketData()) {
+            _state.value = _state.value.copy(tickError = "DATA: NaN/Infinity в снимке Bybit; тик отклонён",
+                riskBlocks = listOf("DATA: нечисловой снимок отклонён"))
+            return
+        }
+        val previousPriceMs = _state.value.lastPriceMs
+        var s = recalc(_state.value.copy(lastPrice = snapshot.price, lastPriceMs = snapshot.priceAtMs,
+            chartCandles = snapshot.candles1m.takeLast(150), tickError = ""), nowMs)
+        _state.value = s
+        try {
+            if (snapshot.price <= 0) return
+            val dataGap = recoveryPending || (previousPriceMs > 0 && nowMs - previousPriceMs > 60_000L)
+            recoveryPending = false
+            s = rollDay(s, nowMs)
+            if (!s.running) { _state.value = s.copy(phase = Ihg1Phase.T4); return }
+            s = applyFunding(s, snapshot, nowMs)
+            s = refreshStep(s, snapshot.candles1h, nowMs)
+            val knife = Ihg1Grid.knife(snapshot.candles1m, snapshot.bid, snapshot.ask, config)
+            s = s.copy(knife = knife)
+            val rules = snapshot.rules ?: defaultRules
+            if (!dataGap) {
+                if (!knife) {
+                    if (s.anchorPrice <= 0 && s.orders.none { it.activeEntry || it.openPosition }) s = bootstrap(s, rules, nowMs)
+                    // Сначала сдвиг крайнего уровня, затем fills: иначе касание крайней
+                    // заявки навсегда обнуляло бы возможность Trailing Up/Down.
+                    s = trail(s, rules, nowMs)
+                }
+                // Как WS order events в источнике: resting-заявки могут исполниться и на ноже.
+                s = fillEntries(s, rules, nowMs)
+            }
+            s = recalc(s, nowMs)
+            val blocks = mutableListOf<String>()
+            if (dataGap) blocks += "RESTORE/GAP: хронология не доказана, fills и новые ордера пропущены"
+            if (knife) blocks += "НОЖ/СПРЕД: новые заявки и трейлинг приостановлены; resting-заявки сохранены"
+            Ihg1Side.entries.forEach { side ->
+                if (s.sideBlocked(side, config.maxUnrealizedLossPct))
+                    blocks += "РИСК $side: новые заявки стороны запрещены; открытая позиция не закрывается"
+            }
+            val phase = when {
+                !s.running -> Ihg1Phase.T4
+                knife -> Ihg1Phase.T3
+                s.openOrders().isNotEmpty() -> Ihg1Phase.T2
+                s.activeOrders().isNotEmpty() || s.anchorPrice > 0 -> Ihg1Phase.T1
+                else -> Ihg1Phase.T0
+            }
+            _state.value = s.copy(phase = phase, riskBlocks = blocks, tickError = "")
+        } catch (t: Throwable) {
+            _state.value = _state.value.copy(lastPrice = snapshot.price, lastPriceMs = snapshot.priceAtMs,
+                tickError = "${t.javaClass.simpleName}: ${t.message ?: "без сообщения"}")
+        }
+    }
+
+    private fun refreshStep(s: Ihg1State, candles: List<Candle>, nowMs: Long): Ihg1State {
+        val refreshMs = config.stepRefreshMinutes * 60_000L
+        if (s.baseStepPct > 0 && nowMs - s.stepUpdatedAtMs < refreshMs) return s
+        val computed = Ihg1Grid.adaptiveStep(candles, config) ?: 0.5
+        return s.copy(baseStepPct = computed, stepUpdatedAtMs = nowMs)
+    }
+
+    private fun bootstrap(s: Ihg1State, rules: Ihg1Rules, nowMs: Long): Ihg1State {
+        val step = s.baseStepPct.takeIf { it > 0 } ?: return s
+        generationCounter += 1
+        val generation = generationCounter
+        var out = s.copy(anchorPrice = s.lastPrice, sessionStartedMs = nowMs,
+            sessionMarginPerLeg = config.marginPerLegUsdt, sessionLevels = config.levels,
+            sessionLeverage = config.leverage, generation = generation)
+        val levels = Ihg1Grid.levels(s.lastPrice, step, config.levels)
+        levels.first.forEachIndexed { index, price ->
+            out = addOrder(out, Ihg1Side.LONG, Ihg1OrderKind.GRID, index + 1, price, rules, nowMs)?.second ?: out
+        }
+        levels.second.forEachIndexed { index, price ->
+            out = addOrder(out, Ihg1Side.SHORT, Ihg1OrderKind.GRID, index + 1, price, rules, nowMs)?.second ?: out
+        }
+        return out
+    }
+
+    /** Возвращает созданную заявку и состояние; null означает fail-closed по правилам инструмента. */
+    private fun addOrder(
+        s: Ihg1State, side: Ihg1Side, kind: Ihg1OrderKind, level: Int, rawPrice: Double,
+        rules: Ihg1Rules, nowMs: Long,
+    ): Pair<Ihg1Order, Ihg1State>? {
+        val price = Ihg1Grid.roundPrice(rawPrice, rules.tickSize)
+        val margin = s.sessionMarginPerLeg.takeIf { it > 0 } ?: config.marginPerLegUsdt
+        val leverage = s.sessionLeverage.takeIf { it > 0 } ?: config.leverage
+        val qty = Ihg1Grid.roundDown(margin * leverage / price, rules.qtyStep)
+        if (price <= 0 || qty < rules.minQty || price * qty < rules.minNotional) return null
+        val id = "${config.id}-g${s.generation}-${side.name.take(1)}-${kind.name.take(1)}-$level-$nowMs-${s.orders.size}"
+        val order = Ihg1Order(id, side, kind, level, s.generation, qty, price,
+            createdMs = nowMs, clientOrderId = id.take(36),
+            riskUsdt = margin * config.maxUnrealizedLossPct / 100.0)
+        return order to s.copy(orders = s.orders + order)
+    }
+
+    private fun fillEntries(s: Ihg1State, rules: Ihg1Rules, nowMs: Long): Ihg1State {
+        var out = s
+        out.activeOrders().forEach { order ->
+            val isLong = order.side == Ihg1Side.LONG
+            if (!SimFillModel.touched(isLong, order.limitPrice, out.lastPrice)) return@forEach
+            val fill = SimFillModel.limitFill(isLong, order.limitPrice, out.lastPrice)
+            val fee = fill.price * order.qty * (if (fill.isMaker) IHG1_MAKER else IHG1_TAKER)
+            val previousFill = if (order.side == Ihg1Side.LONG) out.lastFillL else out.lastFillS
+            val event = Ihg1TradeEvent("${order.id}-fill", order.side,
+                if (order.kind == Ihg1OrderKind.GRID) Ihg1EventType.GRID_ENTRY else Ihg1EventType.HEDGE_ENTRY,
+                fill.price, order.qty, nowMs, order.level)
+            out = out.copy(equity = out.equity - fee, realizedPnl = out.realizedPnl - fee,
+                feesPaid = out.feesPaid + fee, dayNetPnl = out.dayNetPnl - fee,
+                lastFillL = if (order.side == Ihg1Side.LONG) nowMs else out.lastFillL,
+                lastFillS = if (order.side == Ihg1Side.SHORT) nowMs else out.lastFillS,
+                orders = out.orders.map { if (it.id == order.id) it.copy(status = Ihg1OrderStatus.FILLED,
+                    fillPrice = fill.price, filledMs = nowMs, updatedMs = nowMs, entryFee = fee,
+                    mfePrice = fill.price, maePrice = fill.price) else it },
+                tradeEvents = out.tradeEvents + event)
+            val cooldownMs = config.fillCooldownSec * 1000L
+            val cooldown = previousFill > 0 && nowMs - previousFill < cooldownMs
+            val opposite = if (order.side == Ihg1Side.LONG) Ihg1Side.SHORT else Ihg1Side.LONG
+            val blocked = recalc(out, nowMs).sideBlocked(opposite, config.maxUnrealizedLossPct)
+            if (!cooldown && !blocked) {
+                val step = out.baseStepPct / 100.0
+                val hedgePrice = if (order.side == Ihg1Side.LONG) fill.price * (1.0 + step) else fill.price * (1.0 - step)
+                addOrder(out, opposite, Ihg1OrderKind.HEDGE, order.level, hedgePrice, rules, nowMs)?.let { created ->
+                    out = created.second
+                }
+            }
+        }
+        return recalc(out, nowMs)
+    }
+
+    private fun trail(s: Ihg1State, rules: Ihg1Rules, nowMs: Long): Ihg1State {
+        var out = s
+        val stepAbs = out.baseStepPct / 100.0 * out.lastPrice
+        if (stepAbs <= 0) return out
+        val buys = out.activeOrders(Ihg1Side.LONG); val sells = out.activeOrders(Ihg1Side.SHORT)
+        if (buys.isEmpty() || sells.isEmpty()) return out
+        val highestSell = sells.maxByOrNull { it.limitPrice }!!
+        val lowestBuy = buys.minByOrNull { it.limitPrice }!!
+        if (config.trailingUpEnabled && out.lastPrice >= highestSell.limitPrice + stepAbs * 0.5) {
+            out = cancelEntries(out, nowMs, Ihg1Side.LONG, lowestBuy.id)
+            if (!out.sideBlocked(Ihg1Side.SHORT, config.maxUnrealizedLossPct)) {
+                val newPrice = highestSell.limitPrice * (1.0 + out.baseStepPct / 100.0)
+                addOrder(out, Ihg1Side.SHORT, Ihg1OrderKind.GRID, sells.maxOf { it.level } + 1,
+                    newPrice, rules, nowMs)?.let { created ->
+                    out = created.second.copy(tradeEvents = created.second.tradeEvents + Ihg1TradeEvent(
+                        "${created.first.id}-trail", Ihg1Side.SHORT, Ihg1EventType.TRAIL_UP,
+                        created.first.limitPrice, created.first.qty, nowMs, created.first.level))
+                }
+            }
+        }
+        val currentBuys = out.activeOrders(Ihg1Side.LONG); val currentSells = out.activeOrders(Ihg1Side.SHORT)
+        if (currentBuys.isEmpty() || currentSells.isEmpty()) return out
+        val currentLowest = currentBuys.minByOrNull { it.limitPrice }!!
+        val currentHighest = currentSells.maxByOrNull { it.limitPrice }!!
+        if (config.trailingDownEnabled && out.lastPrice <= currentLowest.limitPrice - stepAbs * 0.5) {
+            out = cancelEntries(out, nowMs, Ihg1Side.SHORT, currentHighest.id)
+            if (!out.sideBlocked(Ihg1Side.LONG, config.maxUnrealizedLossPct)) {
+                val newPrice = currentLowest.limitPrice * (1.0 - out.baseStepPct / 100.0)
+                addOrder(out, Ihg1Side.LONG, Ihg1OrderKind.GRID, currentBuys.minOf { it.level } - 1,
+                    newPrice, rules, nowMs)?.let { created ->
+                    out = created.second.copy(tradeEvents = created.second.tradeEvents + Ihg1TradeEvent(
+                        "${created.first.id}-trail", Ihg1Side.LONG, Ihg1EventType.TRAIL_DOWN,
+                        created.first.limitPrice, created.first.qty, nowMs, created.first.level))
+                }
+            }
+        }
+        return out
+    }
+
+    private fun closeSide(s: Ihg1State, side: Ihg1Side, open: List<Ihg1Order>, price: Double, nowMs: Long): Ihg1State {
+        if (open.isEmpty() || price <= 0) return s
+        val qty = open.sumOf { it.qty }; val entryFees = open.sumOf { it.entryFee }
+        val sideQty = s.qty(side); val funding = s.funding(side) * if (sideQty > 0) qty / sideQty else 0.0
+        val gross = open.sumOf { (if (side == Ihg1Side.LONG) price - it.fillPrice else it.fillPrice - price) * it.qty }
+        val exitFee = price * qty * IHG1_TAKER; val delta = gross - exitFee; val net = delta - entryFees + funding
+        val mfe = open.sumOf { (if (side == Ihg1Side.LONG) it.mfePrice - it.fillPrice else it.fillPrice - it.mfePrice) * it.qty }
+        val mae = open.sumOf { (if (side == Ihg1Side.LONG) it.fillPrice - it.maePrice else it.maePrice - it.fillPrice) * it.qty }
+        val round = Ihg1Round("${config.id}-MANUAL-$side-$nowMs", side, price, nowMs, net, qty, entryFees, funding,
+            exitFee, "MANUAL_CLOSE", open.minOf { it.filledMs }, gross, mfe, mae, open.sumOf { it.riskUsdt })
+        val event = Ihg1TradeEvent("${config.id}-manual-$side-$nowMs", side, Ihg1EventType.MANUAL_CLOSE,
+            price, qty, nowMs, netPnl = net)
+        val ids = open.mapTo(HashSet()) { it.id }
+        return s.copy(equity = s.equity + delta, realizedPnl = s.realizedPnl + delta, feesPaid = s.feesPaid + exitFee,
+            dayNetPnl = s.dayNetPnl + delta, dayDeals = s.dayDeals + 1, dayWins = s.dayWins + if (net > 0) 1 else 0,
+            fundingL = if (side == Ihg1Side.LONG) s.fundingL - funding else s.fundingL,
+            fundingS = if (side == Ihg1Side.SHORT) s.fundingS - funding else s.fundingS,
+            orders = s.orders.map { if (it.id in ids) it.copy(status = Ihg1OrderStatus.CLOSED, closePrice = price,
+                closedMs = nowMs, updatedMs = nowMs, netPnl = (if (side == Ihg1Side.LONG) price - it.fillPrice else it.fillPrice - price) * it.qty -
+                    it.entryFee - price * it.qty * IHG1_TAKER + funding * it.qty / qty) else it },
+            recentRounds = s.recentRounds + round, tradeEvents = s.tradeEvents + event)
+    }
+
+    private fun cancelEntries(s: Ihg1State, nowMs: Long, side: Ihg1Side? = null, onlyId: String? = null): Ihg1State = s.copy(
+        orders = s.orders.map { if (it.activeEntry && (side == null || it.side == side) && (onlyId == null || it.id == onlyId))
+            it.copy(status = Ihg1OrderStatus.CANCELLED, updatedMs = nowMs) else it })
+
+    private fun clearSession(s: Ihg1State): Ihg1State = s.copy(anchorPrice = 0.0, baseStepPct = 0.0, stepUpdatedAtMs = 0L,
+        sessionStartedMs = 0L, sessionMarginPerLeg = 0.0, sessionLevels = 0, sessionLeverage = 0,
+        lastFillL = 0L, lastFillS = 0L, knife = false, riskBlocks = emptyList())
+
+    private fun Ihg1State.funding(side: Ihg1Side) = if (side == Ihg1Side.LONG) fundingL else fundingS
+
+    private fun applyFunding(s: Ihg1State, snapshot: Ihg1Snapshot, nowMs: Long): Ihg1State {
+        if (snapshot.nextFundingMs <= 0 || nowMs < snapshot.nextFundingMs || snapshot.nextFundingMs <= s.lastFundingMs) return s
+        var long = 0.0; var short = 0.0
+        s.openOrders(Ihg1Side.LONG).forEach { long -= snapshot.fundingRate8h * snapshot.price * it.qty }
+        s.openOrders(Ihg1Side.SHORT).forEach { short += snapshot.fundingRate8h * snapshot.price * it.qty }
+        val delta = long + short
+        return s.copy(equity = s.equity + delta, realizedPnl = s.realizedPnl + delta, fundingPnl = s.fundingPnl + delta,
+            fundingL = s.fundingL + long, fundingS = s.fundingS + short, dayNetPnl = s.dayNetPnl + delta,
+            lastFundingMs = snapshot.nextFundingMs)
+    }
+
+    private fun recalc(s: Ihg1State, nowMs: Long): Ihg1State {
+        val marked = if (s.lastPrice <= 0) s.orders else s.orders.map { order ->
+            if (!order.openPosition) order else if (order.side == Ihg1Side.LONG) order.copy(
+                mfePrice = max(order.mfePrice.takeIf { it > 0 } ?: order.fillPrice, s.lastPrice),
+                maePrice = min(order.maePrice.takeIf { it > 0 } ?: order.fillPrice, s.lastPrice))
+            else order.copy(mfePrice = min(order.mfePrice.takeIf { it > 0 } ?: order.fillPrice, s.lastPrice),
+                maePrice = max(order.maePrice.takeIf { it > 0 } ?: order.fillPrice, s.lastPrice))
+        }
+        val withMarks = s.copy(orders = marked)
+        val long = withMarks.floating(Ihg1Side.LONG); val short = withMarks.floating(Ihg1Side.SHORT)
+        val leverage = s.sessionLeverage.takeIf { it > 0 } ?: config.leverage
+        val margin = marked.filter { it.openPosition }.sumOf { it.fillPrice * it.qty } / leverage
+        val recent = s.orders.filter { it.activeEntry || it.openPosition || it.updatedMs == 0L || it.updatedMs >= nowMs - 86_400_000L }.takeLast(300)
+        return withMarks.copy(orders = recent, floatingL = long, floatingS = short, floatingPnl = long + short, marginUsed = margin)
+    }
+
+    private fun rollDay(s: Ihg1State, nowMs: Long): Ihg1State {
+        val day = nowMs / 86_400_000L
+        if (s.dayKeyUtc == day) return s
+        return s.copy(dayKeyUtc = day, dayStartEquity = s.equity + s.floatingPnl, dayDeals = 0, dayWins = 0, dayNetPnl = 0.0)
+    }
+}

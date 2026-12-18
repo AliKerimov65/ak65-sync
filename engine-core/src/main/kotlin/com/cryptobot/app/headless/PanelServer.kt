@@ -15,6 +15,8 @@ import com.cryptobot.app.engine.IHG3_ALGORITHM
 import com.cryptobot.app.engine.Ihg3Config
 import com.cryptobot.app.engine.Ihg3Grid
 import com.cryptobot.app.engine.Ihg3Manager
+import com.cryptobot.app.engine.Ihg1Config
+import com.cryptobot.app.engine.Ihg1Manager
 import com.cryptobot.app.engine.ScannerOrderEngine
 import com.cryptobot.app.engine.ihgLeverageError
 import com.sun.net.httpserver.HttpExchange
@@ -66,6 +68,7 @@ object PanelServer {
         srv.createContext("/api/import") { ex -> guarded(ex) { handleImport(ex) } }
         srv.createContext("/api/restart") { ex -> guarded(ex) { handleRestart(ex) } }
         srv.createContext("/api/ihg") { ex -> guarded(ex) { handleIhg(ex) } }
+        srv.createContext("/api/ihg1") { ex -> guarded(ex) { handleIhg1(ex) } }
         srv.createContext("/api/acta") { ex -> guarded(ex) { handleActa(ex) } }
         srv.createContext("/api/brain") { ex -> guarded(ex) { handleBrain(ex) } }
         srv.createContext("/") { ex -> respond(ex, 200, INDEX_HTML, "text/html; charset=utf-8") }
@@ -455,6 +458,128 @@ object PanelServer {
                 scanner.status.value.tasks.forEach { task ->
                     scanner.snapshot(task.task.botId)?.let {
                         put(task.task.botId, com.cryptobot.app.engine.ihg3SnapshotToJson(it))
+                    }
+                }
+            })
+        })
+        return root.toString()
+    }
+
+    // ---------------- IHG1: полностью отдельный состав, API и снимки ----------------
+
+    private fun handleIhg1(ex: HttpExchange) {
+        if (ex.requestMethod == "GET") {
+            respond(ex, 200, ihg1ListJson(), "application/json; charset=utf-8"); return
+        }
+        if (ex.requestMethod != "POST") { jsonError(ex, 405, "method"); return }
+        val mgr = Ihg1Manager.get()
+        when (queryParam(ex, "action")) {
+            "add" -> {
+                val o = readJsonBody(ex, 8 * 1024) ?: return
+                val sym = validSymbol(o.optString("symbol"))
+                    ?: run { jsonError(ex, 400, "символ в формате XXXUSDT"); return }
+                if (mgr.bots.value.any { it.symbol == sym }) {
+                    jsonError(ex, 400, "$sym уже есть в составе IHG1"); return
+                }
+                if (!instrumentTrading(sym)) {
+                    jsonError(ex, 400, "$sym не найден на Bybit MAINNET"); return
+                }
+                val requestedLeverage = o.optInt("leverage", 10)
+                ihgLeverageError(requestedLeverage, instrumentMaxLeverage(sym))?.let {
+                    jsonError(ex, 400, it); return
+                }
+                val cfg = runCatching {
+                    com.cryptobot.app.engine.ihg1ConfigFromJson(JSONObject(o.toString())
+                        .put("id", "ihg1-" + UUID.randomUUID().toString().take(8)).put("symbol", sym))
+                }.getOrNull() ?: run { jsonError(ex, 400, "невалидная конфигурация IHG1"); return }
+                if (mgr.addBot(cfg)) respond(ex, 200, "{\"ok\":true,\"symbol\":\"$sym\"}", "application/json; charset=utf-8")
+                else jsonError(ex, 400, "движок IHG1 отклонил добавление")
+            }
+            "update" -> {
+                val id = queryParam(ex, "id") ?: ""
+                val old = mgr.bots.value.firstOrNull { it.id == id }
+                    ?: run { jsonError(ex, 404, "бот IHG1 не найден"); return }
+                val o = readJsonBody(ex, 8 * 1024) ?: return
+                val requestedLeverage = o.optInt("leverage", old.leverage)
+                ihgLeverageError(requestedLeverage, instrumentMaxLeverage(old.symbol))?.let {
+                    jsonError(ex, 400, it); return
+                }
+                val cfg = runCatching {
+                    com.cryptobot.app.engine.ihg1ConfigFromJson(o).copy(id = id, symbol = old.symbol, paperMode = true)
+                }.getOrNull() ?: run { jsonError(ex, 400, "невалидная конфигурация IHG1"); return }
+                if (mgr.updateBot(cfg)) respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+                else jsonError(ex, 400, "движок IHG1 отклонил обновление")
+            }
+            "start" -> {
+                val id = queryParam(ex, "id") ?: ""
+                if (mgr.startBot(id)) respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+                else jsonError(ex, 400, "бот IHG1 не найден или старт запрещён")
+            }
+            "stop" -> {
+                mgr.stopBot(queryParam(ex, "id") ?: "")
+                respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+            }
+            "close" -> {
+                val id = queryParam(ex, "id") ?: ""
+                val cfg = mgr.bots.value.firstOrNull { it.id == id }
+                    ?: run { jsonError(ex, 404, "бот IHG1 не найден"); return }
+                val price = runCatching {
+                    runBlocking {
+                        withTimeoutOrNull(15_000) {
+                            BybitApi("", "", BybitEnv.MAINNET).tickers(symbol = cfg.symbol)
+                                .firstOrNull()?.lastPrice?.takeIf { it > 0 }
+                        }
+                    }
+                }.getOrNull()
+                if (price == null) { jsonError(ex, 409, "нет свежей MAINNET-цены; IHG1 не изменён"); return }
+                if (mgr.manualClose(id, price)) respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+                else jsonError(ex, 409, "нет открытой IHG1-корзины или заявок")
+            }
+            "refresh" -> {
+                val id = queryParam(ex, "id") ?: ""
+                val ok = runCatching {
+                    runBlocking { withTimeoutOrNull(25_000) { mgr.scanner().refreshTaskNow(id) } }
+                }.getOrNull()
+                if (ok == true) respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+                else jsonError(ex, 400, "задание IHG1 не найдено или обновление не удалось")
+            }
+            "remove" -> {
+                val id = queryParam(ex, "id") ?: ""
+                if (mgr.removeBot(id)) respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+                else jsonError(ex, 400, "удаление запрещено: бот IHG1 не найден или есть открытая позиция")
+            }
+            else -> jsonError(ex, 400, "unknown action")
+        }
+    }
+
+    private fun ihg1ListJson(): String {
+        val mgr = Ihg1Manager.get()
+        val root = JSONObject()
+        val bots = org.json.JSONArray()
+        mgr.bots.value.forEach { c ->
+            val st = mgr.statesOf(c.id)?.value
+            bots.put(JSONObject().apply {
+                put("id", c.id); put("symbol", c.symbol); put("running", st?.running == true)
+                put("phase", st?.phase?.name ?: "—"); put("equity", r4(st?.equity ?: c.paperEquityUsdt))
+                put("floating", r4(st?.floatingPnl ?: 0.0)); put("dayNet", r4(st?.dayNetPnl ?: 0.0))
+                put("openLegs", st?.openOrders()?.size ?: 0); put("leverage", c.leverage)
+                put("config", com.cryptobot.app.engine.ihg1ConfigToJson(c))
+                if (st != null) put("state", JSONObject(com.cryptobot.app.engine.ihg1StateToJson(st)))
+            })
+        }
+        root.put("bots", bots); root.put("events", org.json.JSONArray(mgr.events.value))
+        root.put("botEvents", JSONObject().apply {
+            mgr.botEvents.value.forEach { (id, lines) -> put(id, org.json.JSONArray(lines)) }
+        })
+        val scanner = mgr.scanner()
+        root.put("scanner", JSONObject().apply {
+            put("tasks", org.json.JSONArray().also { a ->
+                scanner.status.value.tasks.forEach { a.put(com.cryptobot.app.engine.ihg1ScanStatusToJson(it)) }
+            })
+            put("snapshots", JSONObject().apply {
+                scanner.status.value.tasks.forEach { task ->
+                    scanner.snapshot(task.task.botId)?.let {
+                        put(task.task.botId, com.cryptobot.app.engine.ihg1SnapshotToJson(it))
                     }
                 }
             })

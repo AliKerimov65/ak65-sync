@@ -101,6 +101,7 @@ private enum class Tab(val title: String, val icon: androidx.compose.ui.graphics
     DASHBOARD("Главная", Icons.Filled.Dashboard),
     ALGOTRADING("AlgoTrading", Icons.Filled.TrendingUp),   // R65: бот по ТЗ v2.0 вместо «Анализ»
     BOTS("Боты", Icons.Filled.SmartToy),
+    IHG1("IHG1", Icons.Filled.Analytics),
     ACTA("АЦТА", Icons.Filled.Loop),
     BYBIT("Bybit", Icons.Filled.AccountBalanceWallet),
     CASE("Дело", Icons.Filled.Folder),                     // R354: Case HQ
@@ -201,6 +202,7 @@ fun Root() {
                 Tab.DASHBOARD -> DashboardScreen()
                 Tab.ALGOTRADING -> AlgoTradingScreen()
                 Tab.BOTS -> com.cryptobot.app.ui.BotsScreen()
+                Tab.IHG1 -> com.cryptobot.app.ui.Ihg1Screen()
                     Tab.ACTA -> com.cryptobot.app.ui.ActaScreen()
                 Tab.BYBIT -> com.cryptobot.app.ui.BybitScreen()
                 Tab.CASE -> com.cryptobot.app.casehq.CaseHQScreen()   // R354

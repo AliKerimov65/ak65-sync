@@ -11,6 +11,7 @@ import com.cryptobot.app.data.TrafficMeter
 import com.cryptobot.app.engine.ActaBotManager
 import com.cryptobot.app.engine.ActaBrainManager
 import com.cryptobot.app.engine.Ihg3Manager
+import com.cryptobot.app.engine.Ihg1Manager
 import com.cryptobot.app.engine.ScannerOrderEngine
 import java.io.File
 import java.time.Instant
@@ -80,6 +81,8 @@ fun main(args: Array<String>) {
         .onFailure { logLine(logDir, "ВНИМАНИЕ: ScannerOrderEngine.resumeTracking упал: ${it.javaClass.simpleName}: ${it.message}") }
     runCatching { Ihg3Manager.get().resumeIfNeeded() }
         .onFailure { logLine(logDir, "ВНИМАНИЕ: Ihg3Manager.resumeIfNeeded упал: ${it.javaClass.simpleName}: ${it.message}") }
+    runCatching { Ihg1Manager.get().resumeIfNeeded() }
+        .onFailure { logLine(logDir, "ВНИМАНИЕ: Ihg1Manager.resumeIfNeeded упал: ${it.javaClass.simpleName}: ${it.message}") }
     runCatching { ActaBotManager.get().resumeIfNeeded() }
         .onFailure { logLine(logDir, "ВНИМАНИЕ: ActaBotManager.resumeIfNeeded упал: ${it.javaClass.simpleName}: ${it.message}") }
     // R271: контур дирижёра — автостарт по настройке (семантика TradingService)

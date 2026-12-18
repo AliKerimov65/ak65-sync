@@ -427,6 +427,30 @@ class Prefs(
         plain.edit().putString("ihg3_bots", arr.toString()).apply()
     }
 
+    // ---- IHG1: отдельный контур, ключи намеренно не пересекаются с IHG3 ----
+    fun saveIhg1State(id: String, json: String): Boolean =
+        plain.edit().putString("ihg1_state_$id", json).commit()
+
+    fun loadIhg1State(id: String): String? = plain.getString("ihg1_state_$id", null)
+
+    fun deleteIhg1State(id: String) { plain.edit().remove("ihg1_state_$id").apply() }
+
+    fun loadIhg1Bots(): List<com.cryptobot.app.engine.Ihg1Config> {
+        val json = plain.getString("ihg1_bots", "[]") ?: "[]"
+        return runCatching {
+            val arr = org.json.JSONArray(json)
+            (0 until arr.length()).map { i ->
+                com.cryptobot.app.engine.ihg1ConfigFromJson(arr.getJSONObject(i))
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveIhg1Bots(bots: List<com.cryptobot.app.engine.Ihg1Config>) {
+        val arr = org.json.JSONArray()
+        bots.forEach { arr.put(com.cryptobot.app.engine.ihg1ConfigToJson(it)) }
+        plain.edit().putString("ihg1_bots", arr.toString()).apply()
+    }
+
     /** Есть ли устаревшие классические грид-боты (алгоритм до v4.27.0). */
     fun legacyGridBotsExist(): Boolean =
         !(plain.getString("grid_bots", "[]") ?: "[]").let { it.isBlank() || it == "[]" }
