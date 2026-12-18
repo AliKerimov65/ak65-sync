@@ -23,6 +23,19 @@ data class Ihg3Portfolio(
     val tsMs: Long = 0L,
 )
 
+/** Единая граница конфигурации: legacy сбрасывается один раз, актуальные настройки сохраняются. */
+fun boundedIhgConfig(source: Ihg3Config, resetParameters: Boolean = false): Ihg3Config {
+    val base = if (resetParameters) Ihg3Config(
+        id = source.id, symbol = source.symbol, paperEquityUsdt = source.paperEquityUsdt,
+    ) else source
+    return base.copy(
+        paperMode = true,
+        levels = Ihg3Grid.GRID_LEVELS,
+        legEquityPct = 0.25,
+        algorithm = IHG3_ALGORITHM,
+    ).normalized()
+}
+
 /** Тонкий оркестратор: конфиги, подписки и журнал. Торгового цикла здесь нет. */
 class Ihg3Manager private constructor() {
     private val prefs = Platform.prefs()
@@ -50,7 +63,7 @@ class Ihg3Manager private constructor() {
                 val previous = persister.load(old)
                 val wasRunning = previous?.running == true
                 val replace = old.algorithm != IHG3_ALGORITHM || previous?.algorithm != IHG3_ALGORITHM
-                val config = boundedConfig(old)
+                val config = boundedIhgConfig(old, resetParameters = replace)
                 if (replace) {
                     // Одноразовая жёсткая смена алгоритма: старый риск и статистика не мигрируют.
                     persister.delete(old.id)
@@ -73,16 +86,9 @@ class Ihg3Manager private constructor() {
     fun statesOf(id: String): StateFlow<Ihg3State>? = engines[id]?.state
     fun scanner(): Ihg3Scanner = scanner
 
-    private fun boundedConfig(source: Ihg3Config): Ihg3Config = source.copy(
-        paperMode = true, leverage = 5, levels = Ihg3Grid.GRID_LEVELS,
-        legEquityPct = 0.25, stepAtrMult = 0.5, stopAtrMult = 1.5, tpAtrMult = 1.0,
-        maxCycleHours = 24, dailyLossPct = 1.0, grossMarginPct = 35.0, symbolMarginPct = 20.0,
-        campaignRiskPct = 0.25, runnerRiskShare = 0.30, algorithm = IHG3_ALGORITHM,
-    ).normalized()
-
     fun addBot(config: Ihg3Config): Boolean {
         if (Platform.serverViewerMode) return false
-        val c = boundedConfig(config)
+        val c = boundedIhgConfig(config)
         if (c.symbol.isBlank() || !c.symbol.endsWith("USDT") || _bots.value.any { it.symbol == c.symbol }) return false
         _bots.value = _bots.value + c
         engines[c.id] = Ihg3Engine(c)
@@ -93,7 +99,7 @@ class Ihg3Manager private constructor() {
 
     fun updateBot(config: Ihg3Config): Boolean {
         if (Platform.serverViewerMode) return false
-        val c = boundedConfig(config)
+        val c = boundedIhgConfig(config)
         val engine = engines[c.id] ?: return false
         if (_bots.value.none { it.id == c.id }) return false
         _bots.value = _bots.value.map { if (it.id == c.id) c else it }
@@ -207,11 +213,14 @@ class Ihg3Manager private constructor() {
     private fun journalLegChanges(config: Ihg3Config, before: Ihg3State, after: Ihg3State) {
         // Ledger уже персистнут: после restore старые события не журналируются повторно.
         after.tradeEvents.drop(before.tradeEvents.size).forEach { event ->
+            val legTp = after.legs.firstOrNull {
+                it.side == event.side && it.level == event.level && it.openPosition
+            }?.tpPrice ?: 0.0
             val text = when (event.type) {
                 Ihg3TradeEventType.ENTRY -> if (event.level >= Ihg3Grid.GRID_LEVELS)
                     "${event.side} RUNNER ${fmt(event.price)} · qty ${event.qty} · trailing armed"
-                    else "${event.side} GRID вход ${fmt(event.price)} · qty ${event.qty} · TP ${fmt(after.takeProfit(event.side))}"
-                Ihg3TradeEventType.ADD -> "${event.side} GRID добор L${event.level + 1} ${fmt(event.price)} · qty ${event.qty} · TP ${fmt(after.takeProfit(event.side))}"
+                    else "${event.side} GRID L${event.level + 1} вход ${fmt(event.price)} · qty ${event.qty} · отдельный TP ${fmt(legTp)}"
+                Ihg3TradeEventType.ADD -> "${event.side} GRID L${event.level + 1} вход ${fmt(event.price)} · qty ${event.qty} · отдельный TP ${fmt(legTp)}"
                 Ihg3TradeEventType.BASKET_TP -> "${event.side} TP ${fmt(event.price)} · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
                 Ihg3TradeEventType.INVALIDATION -> "${event.side} инвалидация · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
                 Ihg3TradeEventType.DISASTER -> "${event.side} ГРАНИЦА/STOP · риск закрыт · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"

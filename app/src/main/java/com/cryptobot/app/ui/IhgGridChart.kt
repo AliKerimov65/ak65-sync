@@ -31,9 +31,9 @@ private val GcGrid = Color(0x14FFFFFF)
 fun IhgGridChart(state: Ihg3State, config: Ihg3Config, modifier: Modifier = Modifier) {
     val candles = state.chartCandles.takeLast(96)
     Column(modifier.fillMaxWidth()) {
-        Text("1м · общий BE/TP · входы, доборы и защитные выходы", color = GcMuted,
+        Text("1м · 3 grid-ноги с отдельным TP · границы · runner", color = GcMuted,
             style = MaterialTheme.typography.labelSmall)
-        Text("В — вход · + — добор · TP — корзина · X — инвалидация · D — disaster · T — timeout",
+        Text("В — grid/runner вход · + — следующая grid-нога · TP — выход · X — отмена · D — граница/стоп · T — time-box",
             color = GcMuted, style = MaterialTheme.typography.labelSmall)
         Spacer(Modifier.height(4.dp))
         if (candles.size < 2 || state.lastPrice <= 0) {
@@ -48,11 +48,17 @@ fun IhgGridChart(state: Ihg3State, config: Ihg3Config, modifier: Modifier = Modi
         val levels = mutableListOf(state.lastPrice)
         state.legs.filter { it.activeEntry || it.openPosition }.forEach {
             levels += it.limitPrice
+            if (it.tpPrice > 0) levels += it.tpPrice
             if (it.fillPrice > 0) levels += it.fillPrice
         }
-        Ihg3Side.entries.forEach { side ->
-            if (state.takeProfit(side) > 0) levels += state.takeProfit(side)
-            if (state.breakeven(side) > 0) levels += state.breakeven(side)
+        if (state.anchorL > 0) levels += state.anchorL
+        if (state.anchorS > 0) levels += state.anchorS
+        if (state.disasterL > 0) levels += state.disasterL
+        if (state.disasterS > 0) levels += state.disasterS
+        state.runner?.let {
+            levels += it.boundary
+            if (it.entryPrice > 0) levels += it.entryPrice
+            if (it.stopPrice > 0) levels += it.stopPrice
         }
         markers.forEach { if (it.price > 0) levels += it.price }
         candles.forEach { levels += it.high; levels += it.low }
@@ -86,13 +92,17 @@ fun IhgGridChart(state: Ihg3State, config: Ihg3Config, modifier: Modifier = Modi
             }
             state.legs.filter { it.activeEntry }.forEach { line(it.limitPrice,
                 if (it.side == Ihg3Side.LONG) GcGreen else GcRed, dashed = true) }
-            Ihg3Side.entries.forEach { side ->
-                val color = if (side == Ihg3Side.LONG) GcGreen else GcRed
-                if (state.qty(side) > 0) {
-                    line(state.avg(side), color, width = 3f)
-                    line(state.breakeven(side), GcWhite, dashed = true, width = 1.6f)
-                    line(state.takeProfit(side), GcGold, dashed = true, width = 2.5f)
-                }
+            state.legs.filter { it.openPosition && it.tpPrice > 0 }.forEach { leg ->
+                line(leg.tpPrice, if (leg.level < Ihg3Grid.GRID_LEVELS) GcGold else GcRed,
+                    dashed = true, width = 2.2f)
+            }
+            line(state.anchorL, GcWhite, dashed = true, width = 1.4f)
+            line(state.anchorS, GcWhite, dashed = true, width = 1.4f)
+            line(state.disasterL, GcRed, width = 1.8f)
+            line(state.disasterS, GcRed, width = 1.8f)
+            state.runner?.let {
+                line(it.boundary, GcWhite, dashed = true, width = 2f)
+                if (it.stopPrice > 0) line(it.stopPrice, GcRed, dashed = true, width = 2.4f)
             }
             line(state.lastPrice, GcBlue, width = 2.5f)
             markers.forEachIndexed { index, event ->

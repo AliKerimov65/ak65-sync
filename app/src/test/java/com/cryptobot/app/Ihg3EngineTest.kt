@@ -259,6 +259,48 @@ class Ihg3EngineTest {
     }
 
     @Test
+    fun `актуальные настройки Bounded Grid сохраняются при создании и обновлении`() {
+        val custom = config.copy(
+            leverage = 7, levels = 8, legEquityPct = 9.0, campaignRiskPct = 0.8,
+            runnerRiskShare = 0.4, stepAtrMult = 0.7, stopAtrMult = 1.8, tpAtrMult = 1.2,
+            maxCycleHours = 36, dailyLossPct = 1.5, grossMarginPct = 40.0, symbolMarginPct = 25.0,
+        )
+        val actual = boundedIhgConfig(custom)
+        assertEquals(IHG3_ALGORITHM, actual.algorithm)
+        assertTrue(actual.paperMode)
+        assertEquals(3, actual.levels)
+        assertEquals(0.25, actual.legEquityPct, 1e-12)
+        assertEquals(7, actual.leverage)
+        assertEquals(0.8, actual.campaignRiskPct, 1e-12)
+        assertEquals(0.4, actual.runnerRiskShare, 1e-12)
+        assertEquals(0.7, actual.stepAtrMult, 1e-12)
+        assertEquals(1.8, actual.stopAtrMult, 1e-12)
+        assertEquals(1.2, actual.tpAtrMult, 1e-12)
+        assertEquals(36, actual.maxCycleHours)
+        assertEquals(1.5, actual.dailyLossPct, 1e-12)
+        assertEquals(40.0, actual.grossMarginPct, 1e-12)
+        assertEquals(25.0, actual.symbolMarginPct, 1e-12)
+    }
+
+    @Test
+    fun `только legacy миграция сбрасывает параметры к доктрине 3 плюс 1`() {
+        val legacy = config.copy(
+            paperEquityUsdt = 2500.0, leverage = 20, levels = 8, legEquityPct = 5.0,
+            campaignRiskPct = 1.5, runnerRiskShare = 0.5, stepAtrMult = 3.0,
+            dailyLossPct = 20.0, algorithm = "OLD",
+        )
+        val actual = boundedIhgConfig(legacy, resetParameters = true)
+        assertEquals(2500.0, actual.paperEquityUsdt, 1e-12)
+        assertEquals(IHG3_ALGORITHM, actual.algorithm)
+        assertEquals(5, actual.leverage)
+        assertEquals(3, actual.levels)
+        assertEquals(0.25, actual.campaignRiskPct, 1e-12)
+        assertEquals(0.30, actual.runnerRiskShare, 1e-12)
+        assertEquals(0.5, actual.stepAtrMult, 1e-12)
+        assertEquals(1.0, actual.dailyLossPct, 1e-12)
+    }
+
+    @Test
     fun `база сценариев и числовая схема остаются исполняемыми`() {
         assertEquals(14, Ihg3ScenarioLibrary.templates.size)
         assertTrue(Ihg3ScenarioLibrary.templates.all { it.title.isNotBlank() && it.checklist.size >= 3 })

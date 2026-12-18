@@ -11,7 +11,9 @@ import com.cryptobot.app.data.ActaConfig
 import com.cryptobot.app.data.TrafficMeter
 import com.cryptobot.app.engine.ActaBotManager
 import com.cryptobot.app.engine.ActaBrainManager
+import com.cryptobot.app.engine.IHG3_ALGORITHM
 import com.cryptobot.app.engine.Ihg3Config
+import com.cryptobot.app.engine.Ihg3Grid
 import com.cryptobot.app.engine.Ihg3Manager
 import com.cryptobot.app.engine.ScannerOrderEngine
 import com.sun.net.httpserver.HttpExchange
@@ -256,12 +258,17 @@ object PanelServer {
                     symbol = sym, paperMode = true,
                     paperEquityUsdt = o.optDouble("paperEquityUsdt", 1000.0),
                     leverage = o.optInt("leverage", 5),
-                    levels = o.optInt("levels", 4), legEquityPct = o.optDouble("legEquityPct", 1.5),
-                    stepAtrMult = o.optDouble("stepAtrMult", 1.0), stopAtrMult = o.optDouble("stopAtrMult", 1.5),
-                    tpAtrMult = o.optDouble("tpAtrMult", 0.5), maxCycleHours = o.optInt("maxCycleHours", 24),
-                    dailyLossPct = o.optDouble("dailyLossPct", 10.0),
+                    levels = Ihg3Grid.GRID_LEVELS, legEquityPct = 0.25,
+                    stepAtrMult = o.optDouble("stepAtrMult", 0.5),
+                    stopAtrMult = o.optDouble("stopAtrMult", 1.5),
+                    tpAtrMult = o.optDouble("tpAtrMult", 1.0),
+                    maxCycleHours = o.optInt("maxCycleHours", 24),
+                    dailyLossPct = o.optDouble("dailyLossPct", 1.0),
                     grossMarginPct = o.optDouble("grossMarginPct", 35.0),
                     symbolMarginPct = o.optDouble("symbolMarginPct", 20.0),
+                    campaignRiskPct = o.optDouble("campaignRiskPct", 0.25),
+                    runnerRiskShare = o.optDouble("runnerRiskShare", 0.30),
+                    algorithm = IHG3_ALGORITHM,
                 ).normalized()
                 if (mgr.addBot(cfg)) {
                     respond(ex, 200, "{\"ok\":true,\"symbol\":\"$sym\"}", "application/json; charset=utf-8")

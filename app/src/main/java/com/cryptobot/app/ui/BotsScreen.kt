@@ -113,7 +113,7 @@ fun BotsScreen() {
             Ihg3BotCard(config, manager, allEvents[config.id] ?: emptyList())
         }
         item {
-            BotCardBlock("＋ Новый IHG-3 бот", "хедж-грид · только SIM до приёмки", "create",
+            BotCardBlock("＋ Новый IHG-3 бот", "Bounded Grid 3+1 · AdvisorGate · только SIM", "create",
                 if (createOpen) "create" else null, { createOpen = !createOpen }, BotGreen) {
                 CreateIhg3Card(manager) { createOpen = false }
             }
@@ -132,7 +132,7 @@ private fun Ihg3CommandHeader(states: List<Ihg3State>) {
                 Column(Modifier.weight(1f)) {
                     Text("IHG-3 · ЦЕНТР УПРАВЛЕНИЯ", color = BotBlue, fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.titleSmall, letterSpacing = 0.8.sp)
-                    Text("Хедж-грид Bybit · движок на VPS · команды с телефона", color = BotMuted,
+                    Text("Bounded Grid 3+1 + AdvisorGate · движок на VPS · команды с телефона", color = BotMuted,
                         style = MaterialTheme.typography.bodySmall)
                 }
                 Surface(color = BotGreen.copy(alpha = 0.12f), shape = MaterialTheme.shapes.small) {
@@ -283,13 +283,13 @@ private fun Ihg3StatsHeader(states: List<Ihg3State>) {
 private fun Ihg3KernelCard(states: List<Ihg3State>, manager: Ihg3Manager) {
     val scannerStatus by manager.scanner().status.collectAsState()
     val errors = states.count { it.tickError.isNotBlank() }
-    BotCardBlock("Состояние ядра IHG-3", "BASKET-HEDGE · Position Governor · 14 сценариев · ноль скрытых сбоев",
+    BotCardBlock("Состояние ядра IHG-3", "BOUNDED_GRID_3_1_ADVISOR · 3 grid-ноги + runner · закрытые 1h",
         "kernel", "kernel", { }, BotBlue) {
         Text("Работают ${states.count { it.running }}/${states.size} · ошибки такта $errors · " +
             if (scannerStatus.trafficZero) "сканер T4 · трафик 0" else "заданий ${scannerStatus.tasks.size}",
             color = if (errors > 0) BotRed else BotMuted)
-        Text("Одна агрегированная позиция на сторону и один версионный TP от all-in BE. " +
-            "Защита предшествует fills; слепой 1:1 lock запрещён; мартингейла нет.",
+        Text("Три равные grid-ноги имеют отдельный TP на один шаг и общую границу A±3,5d. " +
+            "Четвёртый элемент — runner только после пробоя и retest; AdvisorGate запрещает новые входы против сильного тренда.",
             color = BotMuted, style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -345,12 +345,14 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                     BotBlue, Modifier.weight(1f))
             }
             Spacer(Modifier.height(8.dp))
-            Text(ihg3GovernorText(state.governor) + ihg3StasisText(state, System.currentTimeMillis()),
+            Text(ihg3GovernorText(state.governor) + " · D=${state.advisorScore} · ADX ${"%.1f".format(state.advisorAdx)}",
                 color = BotMuted, style = MaterialTheme.typography.bodySmall)
-            Text("Сценарий: ${state.scenario} · маржа ${"%.2f".format(state.marginUsed)} USDT · " +
-                "gross ${"%.2f".format(state.grossExposure())} · net ${"%.2f".format(state.netExposure())} · " +
+            Text("Риск R=${"%.2f".format(config.campaignRiskPct)}% · grid ${"%.0f".format((1.0 - config.runnerRiskShare) * 100)}% R · " +
+                "runner ${"%.0f".format(config.runnerRiskShare * 100)}% R · маржа ${"%.2f".format(state.marginUsed)} USDT · " +
                 "эквити ${"%.2f".format(state.equity + state.floatingPnl)} USDT",
                 color = BotMuted, style = MaterialTheme.typography.bodySmall)
+            if (state.runner != null) Text("Runner ${state.runner!!.side} · ${state.runner!!.status} · граница ${pf(state.runner!!.boundary)}",
+                color = BotBlue, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val action = if (state.running) "stop" else "start"
@@ -398,38 +400,42 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                         color = BotMuted, style = MaterialTheme.typography.bodySmall)
                 }
                 "График" -> {
-                    Text("Общий BE/TP и постоянные метки входов, доборов и выходов. Дополнительного трафика график не создаёт.",
+                    Text("Отдельные входы и TP каждой grid-ноги, границы и runner. Дополнительного трафика график не создаёт.",
                         color = BotMuted, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(6.dp))
                     IhgGridChart(state, config)
                 }
-                "Ноги" -> Ihg3Side.entries.forEach { side ->
-                    Ihg3SideCard(state, side, atr)
-                    if (side != Ihg3Side.entries.last()) Spacer(Modifier.height(8.dp))
+                "Ноги" -> {
+                    Ihg3Side.entries.forEach { side ->
+                        Ihg3SideCard(state, side, atr)
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Ihg3RunnerCard(state.runner)
                 }
                 "Риск" -> {
-                    Text("База знаний КриптоГуру · ${Ihg3ScenarioLibrary.templates.size} сценариев", color = BotOrange,
+                    Text("AdvisorGate · закрытые 1h", color = BotBlue,
                         fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-                    Text("Активен: ${state.scenario}", color = BotBlue, style = MaterialTheme.typography.bodySmall)
-                    Ihg3ScenarioLibrary.template(state.scenarioCode).checklist.forEach {
-                        Text("✓ $it", color = BotMuted, style = MaterialTheme.typography.labelSmall)
-                    }
+                    Text(ihg3GovernorText(state.governor) + " · D=${state.advisorScore} · ADX ${"%.1f".format(state.advisorAdx)}",
+                        color = BotMuted, style = MaterialTheme.typography.bodySmall)
+                    Text("Риск кампании ${"%.2f".format(config.campaignRiskPct)}% equity: " +
+                        "grid ${"%.0f".format((1.0 - config.runnerRiskShare) * 100)}% R, " +
+                        "runner ${"%.0f".format(config.runnerRiskShare * 100)}% R. " +
+                        "Дневной стоп ${"%.2f".format(config.dailyLossPct)}% · time-box ${config.maxCycleHours} ч.",
+                        color = BotMuted, style = MaterialTheme.typography.bodySmall)
+                    Text("Grid-граница A±3,5d: pending снимаются, открытые grid-ноги закрываются taker. " +
+                        "Смена AdvisorGate не закрывает открытый риск.",
+                        color = BotMuted, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(6.dp))
                     if (state.riskBlocks.isEmpty()) Text("Активных запретов нового цикла нет", color = BotGreen)
                     else state.riskBlocks.forEach { Text("• $it", color = BotOrange, style = MaterialTheme.typography.bodySmall) }
                     if (state.migrationNote.isNotBlank()) Text(state.migrationNote, color = BotOrange,
                         style = MaterialTheme.typography.labelSmall)
-                    Text("Карантин: ${if (state.quarantineUntilMs > tick) ageText(state.quarantineUntilMs - tick) else "нет"} · " +
+                    Text("Повторный grid: ${if (state.quarantineUntilMs > tick) ageText(state.quarantineUntilMs - tick) else "разрешён после проверки консолидации"} · " +
                         "шторм: ${if (state.stormUntilMs > tick) ageText(state.stormUntilMs - tick) else "нет"}",
                         color = BotMuted, style = MaterialTheme.typography.bodySmall)
-                    state.counterfactuals.takeLast(5).asReversed().forEach {
-                        Spacer(Modifier.height(5.dp))
-                        Text("${it.side} · ${it.reason}\n${if (it.outcome.isEmpty()) "исход через 1ч ожидается" else it.outcome}",
-                            color = BotMuted, style = MaterialTheme.typography.labelSmall)
-                    }
                 }
                 "Параметры" -> {
-                    Text("Параметры сохраняются на VPS без остановки: доборы, общий TP и история корзин сохраняются",
+                    Text("Сохранение на VPS без сброса открытых ног и истории. Уровней всегда 3; объём уже открытых ног не пересчитывается.",
                         color = BotMuted, style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(6.dp))
                     Ihg3ConfigEditor(config, manager)
@@ -448,29 +454,54 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
 
 @Composable
 private fun Ihg3SideCard(state: Ihg3State, side: Ihg3Side, atr: Double) {
-    val open = state.openLegs(side); val pending = state.activeLegs(side).filter { it.activeEntry }
+    val grid = state.activeLegs(side).filter { it.level < Ihg3Grid.GRID_LEVELS }
+    val open = grid.filter { it.openPosition }
     val anchor = if (side == Ihg3Side.LONG) state.anchorL else state.anchorS
     val disaster = if (side == Ihg3Side.LONG) state.disasterL else state.disasterS
+    val qty = open.sumOf { it.qty }
+    val avg = if (qty > 0) open.sumOf { it.fillPrice * it.qty } / qty else 0.0
+    val floating = open.sumOf {
+        (if (side == Ihg3Side.LONG) state.lastPrice - it.fillPrice else it.fillPrice - state.lastPrice) * it.qty
+    }
     Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f), shape = MaterialTheme.shapes.medium) {
         Column(Modifier.padding(10.dp)) {
-            Text(if (side == Ihg3Side.LONG) "LONG" else "SHORT", fontWeight = FontWeight.Bold,
+            Text("GRID ${if (side == Ihg3Side.LONG) "LONG" else "SHORT"} · 3 уровня", fontWeight = FontWeight.Bold,
                 color = if (side == Ihg3Side.LONG) BotGreen else BotRed)
-            Text("якорь ${pf(anchor)} · ${if (open.isNotEmpty()) "ЗАМОРОЖЕН" else "пустая сетка может переякориться"}",
+            Text("якорь ${pf(anchor)} · граница ${pf(disaster)} · ближайший вход ${ihg3NearestText(state, side, atr)}",
                 color = BotMuted, style = MaterialTheme.typography.labelSmall)
-            Text("Q ${"%.8f".format(state.qty(side))} · avg ${pf(state.avg(side))} · " +
-                "плавающий ${usd(state.floating(side))}", color = pnlColor(state.floating(side)),
-                style = MaterialTheme.typography.bodySmall)
-            Text("all-in BE ${pf(state.breakeven(side))} · общий reduceOnly TP ${pf(state.takeProfit(side))}",
-                color = BotGold(), style = MaterialTheme.typography.bodySmall)
-            Text("консервативное нетто при TP ${usd(state.takeProfitNet(side))} USDT · версия TP v${state.tpVersion(side)}",
-                color = if (state.qty(side) > 0 && state.takeProfitNet(side) > 0) BotGreen else BotMuted,
-                style = MaterialTheme.typography.labelSmall)
-            Text("ближайший вход: ${ihg3NearestText(state, side, atr)} · дизастер ${pf(disaster)}",
+            Text("Grid Q ${"%.8f".format(qty)} · avg ${pf(avg)} · плавающий ${usd(floating)} USDT",
+                color = pnlColor(floating), style = MaterialTheme.typography.bodySmall)
+            Text("TP отдельный у каждой ноги на один шаг; общего basket TP/BE нет.",
                 color = BotMuted, style = MaterialTheme.typography.labelSmall)
-            (pending + open).sortedBy { it.level }.forEach { leg ->
-                Text("L${leg.level + 1} · ${leg.status} · ${if (leg.openPosition) "добор" else "вход"} ${pf(leg.limitPrice)}" +
-                    if (leg.fillPrice > 0) " · фил ${pf(leg.fillPrice)} · fee ${"%.4f".format(leg.entryFee)}" else "",
+            grid.sortedBy { it.level }.forEach { leg ->
+                Text("L${leg.level + 1} · ${leg.status} · вход ${pf(if (leg.openPosition) leg.fillPrice else leg.limitPrice)}" +
+                    " · TP ${pf(leg.tpPrice)} · Q ${"%.8f".format(leg.qty)}" +
+                    if (leg.entryFee > 0) " · fee ${"%.4f".format(leg.entryFee)}" else "",
                     color = if (leg.openPosition) BotGold() else BotMuted, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Ihg3RunnerCard(runner: Ihg3Runner?) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f), shape = MaterialTheme.shapes.medium) {
+        Column(Modifier.padding(10.dp)) {
+            Text("RUNNER · 4-й элемент", fontWeight = FontWeight.Bold, color = BotBlue)
+            if (runner == null) {
+                Text("Не вооружён. Появится только после границы, подтверждённого пробоя 15m и retest/удержания 1m.",
+                    color = BotMuted, style = MaterialTheme.typography.bodySmall)
+            } else {
+                val stage = when (runner.status) {
+                    Ihg3RunnerStatus.WAIT_CLOSE -> "жду закрытие 15m за границей"
+                    Ihg3RunnerStatus.WAIT_RETEST -> "жду retest и удержание на закрытом 1m"
+                    Ihg3RunnerStatus.OPEN -> "открыт · после +d BE+fees, после +2d trailing"
+                }
+                Text("${runner.side} · $stage", color = if (runner.side == Ihg3Side.LONG) BotGreen else BotRed,
+                    style = MaterialTheme.typography.bodySmall)
+                Text("граница ${pf(runner.boundary)} · шаг ${pf(runner.step)} · Q ${"%.8f".format(runner.qty)}" +
+                    if (runner.entryPrice > 0) " · вход ${pf(runner.entryPrice)} · стоп ${pf(runner.stopPrice)}" else "",
+                    color = BotMuted, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -478,23 +509,29 @@ private fun Ihg3SideCard(state: Ihg3State, side: Ihg3Side, atr: Double) {
 
 private fun BotGold() = Color(0xFFF7A600)
 
-private class Ihg3Draft(config: Ihg3Config) {
-    var symbol by mutableStateOf(config.symbol)
-    var equity by mutableStateOf(config.paperEquityUsdt.toString())
-    var leverage by mutableStateOf(config.leverage.toString())
-    var levels by mutableStateOf(config.levels.toString())
-    var legPct by mutableStateOf(config.legEquityPct.toString())
-    var step by mutableStateOf(config.stepAtrMult.toString())
-    var stop by mutableStateOf(config.stopAtrMult.toString())
-    var hours by mutableStateOf(config.maxCycleHours.toString())
-    var daily by mutableStateOf(config.dailyLossPct.toString())
-    var gross by mutableStateOf(config.grossMarginPct.toString())
-    var symbolMargin by mutableStateOf(config.symbolMarginPct.toString())
-    fun config(id: String): Ihg3Config = Ihg3Config(id = id, symbol = symbol.trim().uppercase(), paperMode = true,
-        paperEquityUsdt = equity.num(1000.0), leverage = leverage.num(5.0).toInt(), levels = levels.num(4.0).toInt(),
-        legEquityPct = legPct.num(1.5), stepAtrMult = step.num(1.0), stopAtrMult = stop.num(1.5),
-        maxCycleHours = hours.num(24.0).toInt(), dailyLossPct = daily.num(10.0),
-        grossMarginPct = gross.num(35.0), symbolMarginPct = symbolMargin.num(20.0)).normalized()
+private class Ihg3Draft(private val original: Ihg3Config) {
+    var symbol by mutableStateOf(original.symbol)
+    var equity by mutableStateOf(original.paperEquityUsdt.toString())
+    var leverage by mutableStateOf(original.leverage.toString())
+    var campaignRisk by mutableStateOf(original.campaignRiskPct.toString())
+    var runnerShare by mutableStateOf((original.runnerRiskShare * 100.0).toString())
+    var step by mutableStateOf(original.stepAtrMult.toString())
+    var stop by mutableStateOf(original.stopAtrMult.toString())
+    var trail by mutableStateOf(original.tpAtrMult.toString())
+    var hours by mutableStateOf(original.maxCycleHours.toString())
+    var daily by mutableStateOf(original.dailyLossPct.toString())
+    var gross by mutableStateOf(original.grossMarginPct.toString())
+    var symbolMargin by mutableStateOf(original.symbolMarginPct.toString())
+    fun config(id: String): Ihg3Config = original.copy(
+        id = id, symbol = symbol.trim().uppercase(), paperMode = true,
+        paperEquityUsdt = equity.num(1000.0), leverage = leverage.num(5.0).toInt(),
+        levels = Ihg3Grid.GRID_LEVELS, legEquityPct = 0.25,
+        campaignRiskPct = campaignRisk.num(0.25), runnerRiskShare = runnerShare.num(30.0) / 100.0,
+        stepAtrMult = step.num(0.5), stopAtrMult = stop.num(1.5), tpAtrMult = trail.num(1.0),
+        maxCycleHours = hours.num(24.0).toInt(), dailyLossPct = daily.num(1.0),
+        grossMarginPct = gross.num(35.0), symbolMarginPct = symbolMargin.num(20.0),
+        algorithm = IHG3_ALGORITHM,
+    ).normalized()
 }
 private fun String.num(fallback: Double) = replace(",", ".").toDoubleOrNull() ?: fallback
 
@@ -524,18 +561,26 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
         }
         Spacer(Modifier.height(6.dp))
     }
+    Text("Фиксировано: 3 grid-ноги с отдельным TP + runner после пробоя/retest. Объём рассчитывается от риска R, а не от процента на ногу.",
+        color = BotMuted, style = MaterialTheme.typography.bodySmall)
+    Spacer(Modifier.height(6.dp))
     NumField("SIM-эквити, USDT", draft.equity) { draft.equity = it }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) { NumField("Плечо 1–25", draft.leverage) { draft.leverage = it } }
-        Box(Modifier.weight(1f)) { NumField("Уровни 2–8", draft.levels) { draft.levels = it } }
+        Box(Modifier.weight(1f)) { NumField("Риск кампании R, %", draft.campaignRisk) { draft.campaignRisk = it } }
     }
-    NumField("Нога, % эквити", draft.legPct) { draft.legPct = it }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.weight(1f)) { NumField("Шаг × ATR", draft.step) { draft.step = it } }
-        Box(Modifier.weight(1f)) { NumField("Дизастер × ATR", draft.stop) { draft.stop = it } }
+        Box(Modifier.weight(1f)) { NumField("Runner, % R (10–50)", draft.runnerShare) { draft.runnerShare = it } }
+        Box(Modifier.weight(1f)) { NumField("Grid шаг × ATR15", draft.step) { draft.step = it } }
     }
-    NumField("Тайм-стоп цикла, часы", draft.hours) { draft.hours = it }
-    NumField("Дневной стоп, %", draft.daily) { draft.daily = it }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) { NumField("Runner стоп × ATR15", draft.stop) { draft.stop = it } }
+        Box(Modifier.weight(1f)) { NumField("Runner trail × ATR15", draft.trail) { draft.trail = it } }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) { NumField("Time-box, часы", draft.hours) { draft.hours = it } }
+        Box(Modifier.weight(1f)) { NumField("Дневной стоп, %", draft.daily) { draft.daily = it } }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) { NumField("Маржа флота, %", draft.gross) { draft.gross = it } }
         Box(Modifier.weight(1f)) { NumField("Маржа символа, %", draft.symbolMargin) { draft.symbolMargin = it } }
@@ -556,9 +601,9 @@ private fun CreateIhg3Card(manager: Ihg3Manager, onDone: () -> Unit) {
         }.getOrDefault(emptyList())
     }
     Ihg3Fields(draft, includeSymbol = true, availableSymbols = availableSymbols)
-    Text("Начните вводить монету — появятся подсказки инструментов Bybit. Бот создаётся на сервере; до ручного СТАРТА на VPS задание сканера не создаётся.",
+    Text("Начните вводить монету — появятся подсказки инструментов Bybit. Бот создаётся на сервере с выбранными риском и ATR-параметрами; до ручного СТАРТА задание сканера не создаётся.",
         color = BotMuted, style = MaterialTheme.typography.bodySmall)
-    Text("LIVE заблокирован до положительной SIM-эпохи.",
+    Text("AdvisorGate на закрытых 1h разрешает стороны. LIVE заблокирован до положительной SIM-эпохи.",
         color = BotMuted, style = MaterialTheme.typography.bodySmall)
     if (error.isNotBlank()) Text(error, color = BotRed)
     Button(onClick = {
