@@ -109,6 +109,10 @@ class Ihg3EngineTest {
         assertEquals(1, state.recentRounds.size)
         assertEquals("GRID_TP_L1", state.recentRounds.single().reason)
         assertTrue(state.recentRounds.single().netPnl > 0)
+        assertTrue(state.recentRounds.single().riskUsdt > 0)
+        assertTrue(state.recentRounds.single().mfeUsdt > 0)
+        assertTrue(state.recentRounds.single().openedMs > 0)
+        assertEquals("GRID", state.recentRounds.single().component)
         assertEquals(1, state.dayDeals)
     }
 

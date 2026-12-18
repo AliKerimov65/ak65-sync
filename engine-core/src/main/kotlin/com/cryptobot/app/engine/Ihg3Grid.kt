@@ -48,6 +48,7 @@ object Ihg3Grid {
         rules: Ihg3Rules,
     ): List<Ihg3Leg> {
         if (anchor <= 0 || step <= 0 || qty <= 0) return emptyList()
+        val legRisk = maxPlannedLoss(anchor, step, qty) / GRID_LEVELS
         return (0 until GRID_LEVELS).mapNotNull { level ->
             val rawEntry = if (side == Ihg3Side.LONG) anchor - step * (level + 1)
                 else anchor + step * (level + 1)
@@ -59,7 +60,7 @@ object Ihg3Grid {
             Ihg3Leg(
                 id = id, cycleId = cycleId, side = side, level = level, generation = generation.toInt(),
                 qty = qty, limitPrice = entry, tpPrice = tp, status = Ihg3LegStatus.PLACED,
-                createdMs = nowMs, clientOrderId = id.take(36),
+                createdMs = nowMs, clientOrderId = id.take(36), riskUsdt = legRisk,
             )
         }
     }

@@ -1,0 +1,55 @@
+name: profitability-lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Календарных дней истории (1–60)"
+        default: "14"
+        required: true
+      end:
+        description: "Конец диапазона ISO-8601; пусто = последняя закрытая 1m"
+        default: ""
+        required: false
+      symbols:
+        description: "USDT-перпы через запятую"
+        default: "BTCUSDT,ETHUSDT,SOLUSDT,DOGEUSDT,WIFUSDT"
+        required: true
+      spread_bps:
+        description: "Модельный спред, bps"
+        default: "2"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Android SDK для общего тестового барьера
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          [ -d "$ANDROID_HOME/platforms/android-34" ] || yes | sdkmanager "platforms;android-34"
+      - name: Профильные JVM-тесты P0
+        run: gradle :app:testDebugUnitTest --tests com.cryptobot.app.ProfitabilityLabTest --tests com.cryptobot.app.Ihg3EngineTest --no-daemon --stacktrace
+      - name: Build research-capable headless jar
+        run: gradle :engine-core:shadowJar --no-daemon
+      - name: Run P0 baseline on public MAINNET history
+        run: |
+          ARGS=(--days="${{ inputs.days }}" --symbols="${{ inputs.symbols }}" --spread-bps="${{ inputs.spread_bps }}")
+          if [ -n "${{ inputs.end }}" ]; then ARGS+=(--end="${{ inputs.end }}"); fi
+          java -cp engine-core/build/libs/cryptobot-headless.jar com.cryptobot.app.research.ProfitabilityLabKt "${ARGS[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p0-profitability-report
+          path: build/reports/profitability/
+          retention-days: 30

@@ -186,6 +186,9 @@ data class Ihg3Leg(
     val entryFee: Double = 0.0,
     val netPnl: Double = 0.0,
     val clientOrderId: String = "",
+    val mfePrice: Double = 0.0,
+    val maePrice: Double = 0.0,
+    val riskUsdt: Double = 0.0,
 ) {
     val activeEntry: Boolean get() = status == Ihg3LegStatus.PLANNED || status == Ihg3LegStatus.PLACED
     val openPosition: Boolean get() = status == Ihg3LegStatus.FILLED || status == Ihg3LegStatus.TP_PLACED
@@ -203,6 +206,13 @@ data class Ihg3Round(
     val fundingPnl: Double = 0.0,
     val exitFee: Double = 0.0,
     val reason: String = "",
+    val cycleId: String = "",
+    val component: String = "GRID",
+    val openedMs: Long = 0L,
+    val grossPnl: Double = 0.0,
+    val mfeUsdt: Double = 0.0,
+    val maeUsdt: Double = 0.0,
+    val riskUsdt: Double = 0.0,
 )
 
 data class Ihg3TradeEvent(
@@ -382,6 +392,7 @@ fun Ihg3Leg.toJson(): JSONObject = JSONObject().apply {
     put("status", status.name); put("createdMs", createdMs); put("updatedMs", updatedMs)
     put("fillPrice", fillPrice); put("filledMs", filledMs); put("closePrice", closePrice)
     put("closedMs", closedMs); put("entryFee", entryFee); put("netPnl", netPnl); put("clientOrderId", clientOrderId)
+    put("mfePrice", mfePrice); put("maePrice", maePrice); put("riskUsdt", riskUsdt)
 }
 
 fun ihg3LegFromJson(o: JSONObject): Ihg3Leg = Ihg3Leg(
@@ -392,12 +403,15 @@ fun ihg3LegFromJson(o: JSONObject): Ihg3Leg = Ihg3Leg(
     updatedMs = o.optLong("updatedMs", o.getLong("createdMs")), fillPrice = o.finiteDouble("fillPrice"),
     filledMs = o.optLong("filledMs"), closePrice = o.finiteDouble("closePrice"), closedMs = o.optLong("closedMs"),
     entryFee = o.finiteDouble("entryFee"), netPnl = o.finiteDouble("netPnl"), clientOrderId = o.optString("clientOrderId"),
+    mfePrice = o.finiteDouble("mfePrice"), maePrice = o.finiteDouble("maePrice"), riskUsdt = o.finiteDouble("riskUsdt"),
 )
 
 private fun Ihg3Round.toJson(): JSONObject = JSONObject().apply {
     put("legId", legId); put("side", side.name); put("closePrice", closePrice); put("closedMs", closedMs)
     put("netPnl", netPnl); put("qty", qty); put("entryFees", entryFees); put("fundingPnl", fundingPnl)
     put("exitFee", exitFee); put("reason", reason)
+    put("cycleId", cycleId); put("component", component); put("openedMs", openedMs)
+    put("grossPnl", grossPnl); put("mfeUsdt", mfeUsdt); put("maeUsdt", maeUsdt); put("riskUsdt", riskUsdt)
 }
 
 private fun Ihg3TradeEvent.toJson(): JSONObject = JSONObject().apply {
@@ -493,7 +507,11 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
         recentRounds = (0 until ra.length()).map { i -> ra.getJSONObject(i).let { r ->
             Ihg3Round(r.getString("legId"), Ihg3Side.valueOf(r.getString("side")), r.finiteDouble("closePrice"),
                 r.getLong("closedMs"), r.finiteDouble("netPnl"), r.finiteDouble("qty"), r.finiteDouble("entryFees"),
-                r.finiteDouble("fundingPnl"), r.finiteDouble("exitFee"), r.optString("reason")) } },
+                r.finiteDouble("fundingPnl"), r.finiteDouble("exitFee"), r.optString("reason"),
+                cycleId = r.optString("cycleId"), component = r.optString("component", "GRID"),
+                openedMs = r.optLong("openedMs"), grossPnl = r.finiteDouble("grossPnl"),
+                mfeUsdt = r.finiteDouble("mfeUsdt"), maeUsdt = r.finiteDouble("maeUsdt"),
+                riskUsdt = r.finiteDouble("riskUsdt")) } },
         tradeEvents = (0 until ea.length()).map { i -> ea.getJSONObject(i).let { e ->
             Ihg3TradeEvent(e.getString("id"), Ihg3Side.valueOf(e.getString("side")),
                 Ihg3TradeEventType.valueOf(e.getString("type")), e.finiteDouble("price"), e.finiteDouble("qty"),

@@ -368,7 +368,7 @@ class Ihg3Engine(
         val id = "${config.id}-${runner.cycleId}-${runner.side}-RUNNER-${runner.createdMs}"
         val leg = Ihg3Leg(id, runner.cycleId, runner.side, Ihg3Grid.GRID_LEVELS, runner.createdMs.toInt(),
             qty, snapshot.price, stop, Ihg3LegStatus.FILLED, nowMs, nowMs,
-            fill.price, nowMs, entryFee = fee, clientOrderId = id.take(36))
+            fill.price, nowMs, entryFee = fee, clientOrderId = id.take(36), riskUsdt = risk)
         val event = Ihg3TradeEvent("${config.id}-${nowMs}-${runner.side}-RUNNER", runner.side,
             Ihg3TradeEventType.ENTRY, fill.price, qty, nowMs, Ihg3Grid.GRID_LEVELS)
         return s.copy(
@@ -405,8 +405,20 @@ class Ihg3Engine(
         val delta = gross - exitFee
         val net = gross - exitFee - entryFees + funding
         val cycleId = open.minOf { it.cycleId }
+        val mfe = open.sumOf { leg ->
+            val extreme = leg.mfePrice.takeIf { it > 0 } ?: leg.fillPrice
+            (if (side == Ihg3Side.LONG) extreme - leg.fillPrice else leg.fillPrice - extreme) * leg.qty
+        }
+        val mae = open.sumOf { leg ->
+            val extreme = leg.maePrice.takeIf { it > 0 } ?: leg.fillPrice
+            (if (side == Ihg3Side.LONG) leg.fillPrice - extreme else extreme - leg.fillPrice) * leg.qty
+        }
         val round = Ihg3Round("$reasonDetail-$cycleId-$nowMs", side, price, nowMs, net,
-            qty, entryFees, funding, exitFee, reasonDetail)
+            qty, entryFees, funding, exitFee, reasonDetail,
+            cycleId = cycleId, component = if (open.all { isRunner(it) }) "RUNNER" else "GRID",
+            openedMs = open.minOf { if (it.filledMs > 0) it.filledMs else it.createdMs },
+            grossPnl = gross, mfeUsdt = mfe, maeUsdt = mae,
+            riskUsdt = open.sumOf { it.riskUsdt })
         val event = Ihg3TradeEvent("${config.id}-${nowMs}-${side}-${reasonDetail}", side, reason,
             price, qty, nowMs, open.minOf { it.level }, net)
         return s.copy(
@@ -551,8 +563,17 @@ class Ihg3Engine(
     }
 
     private fun recalc(s: Ihg3State): Ihg3State {
+        val marked = if (s.lastPrice <= 0) s.legs else s.legs.map { leg ->
+            if (!leg.openPosition) leg else {
+                val mfeBase = leg.mfePrice.takeIf { it > 0 } ?: leg.fillPrice
+                val maeBase = leg.maePrice.takeIf { it > 0 } ?: leg.fillPrice
+                if (leg.side == Ihg3Side.LONG) leg.copy(
+                    mfePrice = max(mfeBase, s.lastPrice), maePrice = min(maeBase, s.lastPrice))
+                else leg.copy(mfePrice = min(mfeBase, s.lastPrice), maePrice = max(maeBase, s.lastPrice))
+            }
+        }
         val floating = Ihg3Side.entries.sumOf { s.floating(it) }
-        val margin = s.legs.filter { it.openPosition }.sumOf { it.fillPrice * it.qty } / config.leverage
-        return s.copy(floatingPnl = floating, marginUsed = margin)
+        val margin = marked.filter { it.openPosition }.sumOf { it.fillPrice * it.qty } / config.leverage
+        return s.copy(legs = marked, floatingPnl = floating, marginUsed = margin)
     }
 }
