@@ -98,11 +98,12 @@ class Ihg3EngineTest {
     fun `граница подтверждается 60 секунд и открывает хедж лок без убыточного закрытия`() {
         val engine = started()
         engine.onSnapshot(snap(100.5, t0 + 2_000), t0 + 2_000)
-        engine.onSnapshot(snap(101.25, t0 + 4_000), t0 + 4_000)
+        engine.onSnapshot(snap(100.75, t0 + 4_000), t0 + 4_000)
+        engine.onSnapshot(snap(101.25, t0 + 64_000), t0 + 64_000)
         assertNull(engine.state.value.lockSide)
         assertTrue(engine.state.value.breachSinceMs > 0)
         assertEquals(2, engine.state.value.openGridLegs(Ihg3Side.SHORT).size)
-        engine.onSnapshot(snap(101.25, t0 + 64_000), t0 + 64_000)
+        engine.onSnapshot(snap(101.25, t0 + 124_000), t0 + 124_000)
         val state = engine.state.value
         assertEquals(Ihg3Side.LONG, state.lockSide)
         assertEquals(2.5, state.openLockLeg(Ihg3Side.LONG)?.qty ?: 0.0, 1e-12)
@@ -115,13 +116,14 @@ class Ihg3EngineTest {
     fun `лок закрывается только после arm release и положительного лимита`() {
         val engine = started()
         engine.onSnapshot(snap(100.5, t0 + 2_000), t0 + 2_000)
-        engine.onSnapshot(snap(101.25, t0 + 4_000), t0 + 4_000)
+        engine.onSnapshot(snap(100.75, t0 + 4_000), t0 + 4_000)
         engine.onSnapshot(snap(101.25, t0 + 64_000), t0 + 64_000)
+        engine.onSnapshot(snap(101.25, t0 + 124_000), t0 + 124_000)
         val entry = engine.state.value.lockEntry
-        engine.onSnapshot(snap(entry * 1.006, t0 + 66_000), t0 + 66_000)
+        engine.onSnapshot(snap(entry * 1.006, t0 + 126_000), t0 + 126_000)
         assertNotNull(engine.state.value.lockSide)
         assertFalse(engine.state.value.lockArmed)
-        engine.onSnapshot(snap(entry * 1.002, t0 + 68_000), t0 + 68_000)
+        engine.onSnapshot(snap(entry * 1.002, t0 + 128_000), t0 + 128_000)
         val state = engine.state.value
         assertNull(state.lockSide)
         assertTrue(state.recentRounds.any { it.reason == "LOCK_TP" && it.netPnl > 0 })
@@ -147,7 +149,7 @@ class Ihg3EngineTest {
         engine.onSnapshot(snap(100.0, t0 + 8_000), t0 + 8_000)
         assertTrue(engine.state.value.recentRounds.size >= 2)
         engine.onSnapshot(snap(99.5, t0 + 10_000), t0 + 10_000)
-        engine.onSnapshot(snap(99.0, t0 + 12_000), t0 + 12_000)
+        engine.onSnapshot(snap(99.2, t0 + 12_000), t0 + 12_000)
         val state = engine.state.value
         assertTrue(state.recentRounds.any { it.reason == "BASKET_NET_POSITIVE" })
         assertEquals(0.0, state.floatingPnl, 1e-12)
@@ -216,7 +218,7 @@ class Ihg3EngineTest {
 
     @Test
     fun `фактические tick и qty правила применяются из снимка Bybit`() {
-        val actual = Ihg3Rules(tickSize = 0.5, qtyStep = 0.5, minQty = 0.5, minNotional = 5.0)
+        val actual = Ihg3Rules(tickSize = 0.25, qtyStep = 0.5, minQty = 0.5, minNotional = 5.0)
         val engine = Ihg3Engine(config, rules)
         engine.start(); engine.onSnapshot(snap(100.0, t0, actualRules = actual), t0)
         val state = engine.state.value

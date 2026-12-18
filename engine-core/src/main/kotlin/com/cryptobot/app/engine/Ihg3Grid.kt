@@ -72,7 +72,7 @@ object Ihg3Grid {
             generation = cycleId.toLongOrNull()?.toInt() ?: 0, qty = qty,
             limitPrice = limit, tpPrice = tp, status = Ihg3LegStatus.PLACED,
             createdMs = nowMs, clientOrderId = id.take(36),
-            riskUsdt = maxBoundaryLoss(anchor, qty, levelIndex + 1, stepPct),
+            riskUsdt = maxBoundaryLoss(anchor, qty, levelIndex + 2, stepPct),
         )
     }
 
