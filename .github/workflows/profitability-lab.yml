@@ -47,7 +47,7 @@ jobs:
         run: gradle :engine-core:shadowJar --no-daemon
       - name: Run P0 baseline on public MAINNET history
         run: |
-          ARGS=(--days="${{ inputs.days }}" --symbols="${{ inputs.symbols }}" --spread-bps="${{ inputs.spread_bps }}")
+          ARGS=(--days="${{ inputs.days || '14' }}" --symbols="${{ inputs.symbols || 'BTCUSDT,ETHUSDT,SOLUSDT,DOGEUSDT,WIFUSDT' }}" --spread-bps="${{ inputs.spread_bps || '2' }}")
           if [ -n "${{ inputs.end }}" ]; then ARGS+=(--end="${{ inputs.end }}"); fi
           java -cp engine-core/build/libs/cryptobot-headless.jar com.cryptobot.app.research.ProfitabilityLabKt "${ARGS[@]}"
       - uses: actions/upload-artifact@v4
