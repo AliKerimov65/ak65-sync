@@ -139,13 +139,13 @@ class B2RestoreCloseTest {
             assertTrue(trade.getDouble("fees") > 0.0)
             assertTrue(JSONObject(p.b2cEvents).getJSONArray("items").toString().contains("EXIT:РУЧНОЕ"))
             assertTrue(JSONObject(p.b2cCooldowns).getJSONArray("items").toString().contains("DOGEUSDT"))
-            assertEquals(1, JSONObject(p.b2cRiskState).getInt("lossStreak"))
+            assertEquals(0, JSONObject(p.b2cRiskState).getInt("lossStreak")) // выход 101 > вход 100: серия убытков сброшена
 
             restore()
             assertTrue(map("cooldownUntil").containsKey("DOGEUSDT"))
             assertTrue(map("cooldownUntil").containsKey("BTCUSDT"))
             assertTrue(map("blacklistUntil").containsKey("ETHUSDT"))
-            assertEquals(1, field("lossStreak").getInt(B2Capsule))
+            assertEquals(0, field("lossStreak").getInt(B2Capsule))
             val events = field("handledEvents").get(B2Capsule) as Map<*, *>
             assertEquals("EXIT:РУЧНОЕ", events["R396-DOGE"])
         } finally { cleanup() }
