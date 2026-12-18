@@ -23,6 +23,7 @@ import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 
 /**
  * R422 «ПУЛЬТ»: мини-панель движка на 127.0.0.1:8080 — наружу смотрит только
@@ -56,6 +57,7 @@ object PanelServer {
         val srv = HttpServer.create(InetSocketAddress("127.0.0.1", 8080), 16)
         srv.createContext("/api/status") { ex -> guarded(ex) { respond(ex, 200, statusJson(), "application/json; charset=utf-8") } }
         srv.createContext("/api/toggle") { ex -> guarded(ex) { handleToggle(ex) } }
+        srv.createContext("/api/b1") { ex -> guarded(ex) { handleB1(ex) } }
         srv.createContext("/api/import") { ex -> guarded(ex) { handleImport(ex) } }
         srv.createContext("/api/restart") { ex -> guarded(ex) { handleRestart(ex) } }
         srv.createContext("/api/ihg") { ex -> guarded(ex) { handleIhg(ex) } }
@@ -128,6 +130,29 @@ object PanelServer {
         }
         if (ok) respond(ex, 200, "{\"ok\":true,\"id\":\"${esc(id)}\",\"enabled\":$v}", "application/json; charset=utf-8")
         else respond(ex, 400, "{\"error\":\"unknown contour\"}", "application/json; charset=utf-8")
+    }
+
+    // ---------------- Б1 Pump/Dump: слоты, риск, ручной скан ----------------
+
+    private fun handleB1(ex: HttpExchange) {
+        if (ex.requestMethod != "POST") {
+            respond(ex, 405, "{\"error\":\"method\"}", "application/json; charset=utf-8"); return
+        }
+        val params = (ex.requestURI.rawQuery ?: "").split("&").filter { it.contains("=") }
+            .associate { it.substringBefore("=") to it.substringAfter("=") }
+        val p = Platform.prefs()
+        when (params["action"] ?: "set") {
+            "scan" -> B1Capsule.requestScan()
+            "set" -> {
+                params["slots"]?.toIntOrNull()?.let { p.b1cMaxOpen = it.coerceIn(1, 5) }
+                params["risk"]?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                    ?.let { p.b1cPumpRiskPct = it.coerceIn(0.1, 2.0) }
+            }
+            else -> { respond(ex, 400, "{\"error\":\"unknown action\"}", "application/json; charset=utf-8"); return }
+        }
+        respond(ex, 200, JSONObject().put("ok", true).put("maxOpen", p.b1cMaxOpen)
+            .put("riskPct", p.b1cPumpRiskPct).put("freeSlots", B1Capsule.freeSlots()).toString(),
+            "application/json; charset=utf-8")
     }
 
     // ---------------- import / restart (перенос конфигов телефон→сервер) ----------------
@@ -416,8 +441,9 @@ object PanelServer {
         sb.append("{\"nowMs\":").append(System.currentTimeMillis())
             .append(",\"uptimeSec\":").append((System.currentTimeMillis() - startedAtMs) / 1000)
             .append(",\"contours\":[")
-        capsuleJson(sb, "b1", "Б1 · Капсула", prefs.b1CapsuleEnabled,
-            B1Capsule.todayNet, B1Capsule.closedToday, B1Capsule.positions.size, B1Capsule.journal()).append(',')
+        capsuleJson(sb, "b1", "Б1 · Pump/Dump Reversal", prefs.b1CapsuleEnabled,
+            B1Capsule.todayNet, B1Capsule.closedToday, B1Capsule.positionsCount(), B1Capsule.journal(),
+            B1Capsule.panelExtra()).append(',')
         capsuleJson(sb, "b2", "Б2 · Капсула", prefs.b2cEnabled,
             B2Capsule.todayNet, B2Capsule.closedToday, B2Capsule.positions.size, B2Capsule.journal()).append(',')
         capsuleJson(sb, "b3", "Б3 · Капсула", prefs.b3cEnabled,
@@ -442,13 +468,22 @@ object PanelServer {
     private fun capsuleJson(
         sb: StringBuilder, id: String, name: String, enabled: Boolean,
         todayNet: Double, closedToday: Int, positions: Int, journal: List<String>,
+        extra: JSONObject? = null,
     ): StringBuilder {
         sb.append("{\"id\":\"").append(id).append("\",\"name\":\"").append(esc(name))
             .append("\",\"toggle\":true,\"enabled\":").append(enabled)
             .append(",\"todayNet\":").append(r4(todayNet))
             .append(",\"closedToday\":").append(closedToday)
             .append(",\"positions\":").append(positions)
-            .append(",\"journal\":[")
+        if (extra != null) {
+            val keys = extra.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                sb.append(',').append(JSONObject.quote(key)).append(':')
+                    .append(JSONObject.valueToString(extra.get(key)))
+            }
+        }
+        sb.append(",\"journal\":[")
         journal.takeLast(15).forEachIndexed { i, line ->
             if (i > 0) sb.append(',')
             sb.append('\"').append(esc(line)).append('\"')

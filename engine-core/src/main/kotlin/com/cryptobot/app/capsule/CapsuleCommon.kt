@@ -254,7 +254,7 @@ object CapsuleCum {
     }
 
     private fun read(p: Prefs, capsule: String): String = when (capsule) {
-        "B1" -> p.b1cCum
+        "B1" -> p.b1cPumpCum
         "B2" -> p.b2cCum
         "B3" -> p.b3cCum
         else -> p.b4cCum
@@ -262,7 +262,7 @@ object CapsuleCum {
 
     private fun write(p: Prefs, capsule: String, v: String) {
         when (capsule) {
-            "B1" -> p.b1cCum = v
+            "B1" -> p.b1cPumpCum = v
             "B2" -> p.b2cCum = v
             "B3" -> p.b3cCum = v
             else -> p.b4cCum = v

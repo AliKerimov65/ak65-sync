@@ -45,13 +45,13 @@ private fun rcFmt(v: Double): String = String.format(java.util.Locale.US, "%.2f"
 private fun rcSigned(v: Double): String = (if (v >= 0) "+" else "") + rcFmt(v)
 private fun rcColor(v: Double): Color = if (v >= 0) RcGreen else RcRed
 private fun rcLabel(id: String): String = when (id) {
-    "b1" -> "Б1 · Снайпер"
+    "b1" -> "Б1 · Pump/Dump Reversal"
     "b2" -> "Б2 · Фейд выноса"
     "b3" -> "Б3 · Свип-снайпер"
     else -> "Б4 · Лимитник"
 }
 private fun rcChip(id: String): String = when (id) {
-    "b1" -> "Б1 · Капсула"
+    "b1" -> "Б1 · Pump/Dump"
     "b2" -> "Б2 · Фейд выноса"
     "b3" -> "Б3 · Свип-снайпер"
     else -> "Б4 · Лимитник"
@@ -186,6 +186,7 @@ private fun RemoteCapsuleSection(c: JSONObject, id: String, onToggle: (String, B
         Text("Всего: ${rcSigned(cum.optDouble("net"))} USDT · закрыто ${cum.optInt("closed")}" +
             " · побед ${cum.optInt("wins")} · TP1/TP2/TP3 ${cum.optInt("tp1")}/${cum.optInt("tp2")}/${cum.optInt("tp3")}",
             color = RcMuted, style = MaterialTheme.typography.bodySmall)
+        if (id == "b1") B1PumpDumpControls(c)
         Spacer(Modifier.height(8.dp))
         Text("📒 Журнал капсулы", color = RcBlue, fontWeight = FontWeight.Bold,
             style = MaterialTheme.typography.bodySmall)
@@ -200,6 +201,86 @@ private fun RemoteCapsuleSection(c: JSONObject, id: String, onToggle: (String, B
                     "ВХОД" in line || "ЗАЯВКА" in line || "ENTRY" in line -> RcBlue
                     else -> RcMuted
                 }, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+
+@Composable
+private fun B1PumpDumpControls(c: JSONObject) {
+    val scope = rememberCoroutineScope()
+    var slots by remember { mutableStateOf(c.optInt("maxOpen", 3).coerceIn(1, 5)) }
+    var risk by remember { mutableStateOf(c.optDouble("riskPct", 0.5)) }
+    var message by remember { mutableStateOf("") }
+    androidx.compose.runtime.LaunchedEffect(c.optInt("maxOpen", 3)) {
+        slots = c.optInt("maxOpen", 3).coerceIn(1, 5)
+    }
+    androidx.compose.runtime.LaunchedEffect(c.optDouble("riskPct", 0.5)) {
+        risk = c.optDouble("riskPct", 0.5)
+    }
+    fun save() {
+        scope.launch {
+            val result = RemotePanel.post("/api/b1", mapOf(
+                "action" to "set", "slots" to slots.toString(), "risk" to risk.toString()))
+            message = if (result.isFailure) result.exceptionOrNull()?.message ?: "Ошибка сохранения" else "Настройки сохранены на VPS"
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    Text(c.optString("scanText", "Сканер ожидает проход"), color = RcBlue,
+        style = MaterialTheme.typography.bodySmall)
+    Text("Свободно слотов: ${c.optInt("freeSlots")} из $slots", color = RcMuted,
+        style = MaterialTheme.typography.bodySmall)
+    Spacer(Modifier.height(4.dp))
+    Text("Слоты 1–5", color = RcMuted, style = MaterialTheme.typography.labelSmall)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        (1..5).forEach { n ->
+            FilterChip(selected = slots == n, onClick = { slots = n; save() },
+                modifier = Modifier.weight(1f), label = { Text("$n") })
+        }
+    }
+    Text("Риск на позицию", color = RcMuted, style = MaterialTheme.typography.labelSmall)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf(0.25, 0.5, 1.0).forEach { value ->
+            FilterChip(selected = kotlin.math.abs(risk - value) < 0.001,
+                onClick = { risk = value; save() }, modifier = Modifier.weight(1f),
+                label = { Text("${if (value == 0.25) "0,25" else if (value == 0.5) "0,5" else "1"}%") })
+        }
+        TextButton(onClick = {
+            scope.launch {
+                val result = RemotePanel.post("/api/b1", mapOf("action" to "scan"))
+                message = if (result.isFailure) result.exceptionOrNull()?.message ?: "Ошибка запуска" else "Сканирование запрошено"
+            }
+        }, modifier = Modifier.weight(1.5f)) { Text("Скан сейчас") }
+    }
+    if (message.isNotBlank()) Text(message, color = RcMuted, style = MaterialTheme.typography.labelSmall)
+    val open = c.optJSONArray("openList")
+    if (open != null && open.length() > 0) {
+        Spacer(Modifier.height(6.dp))
+        Text("Открытые кампании", color = RcBlue, fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.bodySmall)
+        for (i in 0 until open.length()) {
+            val o = open.optJSONObject(i) ?: continue
+            Text("${o.optString("symbol")} · ${o.optString("side")} · ${rcSigned(o.optDouble("r"))}R · " +
+                "SL ${rcFmt(o.optDouble("stop"))}" + if (o.optBoolean("trail")) " · TRAIL" else "",
+                color = RcMuted, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+    val candidates = c.optJSONArray("candidateList")
+    Spacer(Modifier.height(6.dp))
+    Text("PUMP / DUMP · кандидаты и наблюдение", color = RcBlue, fontWeight = FontWeight.Bold,
+        style = MaterialTheme.typography.bodySmall)
+    if (candidates == null || candidates.length() == 0) {
+        Text("Аномалий пока нет. Пустой часовой проход — штатный результат, искусственные сделки не создаются.",
+            color = RcMuted, style = MaterialTheme.typography.labelSmall)
+    } else {
+        for (i in 0 until candidates.length()) {
+            val o = candidates.optJSONObject(i) ?: continue
+            Text("${o.optString("symbol")} · ${o.optString("type")} · " +
+                "${rcSigned(o.optDouble("movePct"))}% · ${rcFmt(o.optDouble("volRatio"))}× · RSI ${rcFmt(o.optDouble("rsi"))}",
+                color = if (o.optBoolean("strong")) RcOrange else RcMuted,
+                style = MaterialTheme.typography.labelSmall)
+            Text("${o.optString("stage")} · ${o.optString("reason")}", color = RcMuted,
+                style = MaterialTheme.typography.labelSmall)
         }
     }
 }

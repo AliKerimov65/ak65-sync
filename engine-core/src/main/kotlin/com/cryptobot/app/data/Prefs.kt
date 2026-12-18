@@ -1043,6 +1043,25 @@ class Prefs(
         get() = plain.getInt("b1c_closed_today", 0)
         set(v) = plain.edit().putInt("b1c_closed_today", v).apply()
 
+    /** Новая эпоха Б1 Pump/Dump: состояние, журнал и дневные счётчики отделены от legacy. */
+    var b1cPumpState: String
+        get() = plain.getString("b1c_pump_state", "{}") ?: "{}"
+        set(v) = plain.edit().putString("b1c_pump_state", v).apply()
+
+    var b1cPumpJournal: String
+        get() = plain.getString("b1c_pump_journal", "[]") ?: "[]"
+        set(v) = plain.edit().putString("b1c_pump_journal", v).apply()
+
+    var b1cPumpTodayNet: Double
+        get() = java.lang.Double.longBitsToDouble(
+            plain.getLong("b1c_pump_today_net", java.lang.Double.doubleToLongBits(0.0)))
+        set(v) = plain.edit().putLong("b1c_pump_today_net",
+            java.lang.Double.doubleToRawLongBits(v)).apply()
+
+    var b1cPumpClosedToday: Int
+        get() = plain.getInt("b1c_pump_closed_today", 0)
+        set(v) = plain.edit().putInt("b1c_pump_closed_today", v).apply()
+
     /** R389: лимит одновременно открытых позиций капсулы Б1 (ручной 1..5). */
     var b1cMaxOpen: Int
         get() = plain.getInt("b1c_max_open", 3)
@@ -1053,6 +1072,13 @@ class Prefs(
         get() = java.lang.Double.longBitsToDouble(
             plain.getLong("b1c_risk_pct", java.lang.Double.doubleToLongBits(1.0)))
         set(v) = plain.edit().putLong("b1c_risk_pct",
+            java.lang.Double.doubleToRawLongBits(v.coerceIn(0.1, 2.0))).apply()
+
+    /** Риск новой Pump/Dump-эпохи: старый процент риска не наследуется. */
+    var b1cPumpRiskPct: Double
+        get() = java.lang.Double.longBitsToDouble(
+            plain.getLong("b1c_pump_risk_pct", java.lang.Double.doubleToLongBits(0.5)))
+        set(v) = plain.edit().putLong("b1c_pump_risk_pct",
             java.lang.Double.doubleToRawLongBits(v.coerceIn(0.1, 2.0))).apply()
 
     // ---- R389: состояние карточек-аккордеонов (свернуто/развёрнуто) ----
@@ -1339,6 +1365,11 @@ class Prefs(
     var b1cCum: String
         get() = plain.getString("b1c_cum", "{}") ?: "{}"
         set(v) = plain.edit().putString("b1c_cum", v).apply()
+
+    /** Накопительная статистика новой Б1 Pump/Dump-эпохи; legacy b1c_cum сохранён отдельно. */
+    var b1cPumpCum: String
+        get() = plain.getString("b1c_pump_cum", "{}") ?: "{}"
+        set(v) = plain.edit().putString("b1c_pump_cum", v).apply()
 
     /** Накопительная статистика капсулы Б2 (JSON CapsuleCum). */
     var b2cCum: String

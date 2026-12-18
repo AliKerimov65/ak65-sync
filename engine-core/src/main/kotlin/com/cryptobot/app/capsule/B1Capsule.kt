@@ -1,594 +1,528 @@
 package com.cryptobot.app.capsule
 
 import com.cryptobot.app.Platform
-
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.data.Prefs
 import com.cryptobot.app.data.Ticker
-import com.cryptobot.app.engine.DirectionEngine
+import com.cryptobot.app.data.TrafficMeter
+import com.cryptobot.app.engine.SimFillModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * R382 «Б1-КАПСУЛА» + Б1-4 «ЗЕРКАЛЬНЫЙ СНАЙПЕР» (устав Ali 16.12).
+ * Б1 · PUMP/DUMP REVERSAL — полностью новая автономная SIM-капсула.
  *
- * СВОЙ датчик: только нужные данные — 15m klines, тикер (цена/фандинг/спред/
- * оборот), ATR, SMA объёма, свои уровни. Ничего лишнего не собирается.
- * СВОЙ мозг: свип → геометрия → вход/SL/TP (доктрина СНАЙПЕР, теперь
- * двусторонняя: сетап строится по стороне согласия R413).
- * СВОЙ исполнитель: свои paper-ордера, свой учёт нетто (тейкер×2).
- * СВОЙ журнал: своё кольцо, без чужих записей.
- * СВОЙ рубильник: Prefs.b1CapsuleEnabled — OFF = нет проходов вообще.
- *
- * Никаких связей: ScannerLoop, TwoBlockEngine, ScannerOrderEngine,
- * PositionAdvisor/AdvisorPowers, RouterCore, AutoWatch — к капсуле НЕ
- * подключены и вызываться не могут.
- *
- * Доктрина СНАЙПЕР (единственный измеренный плюсовой карман, прогон ZETA
- * 09.12): торгуем ТОЛЬКО глубокий свип равных лоу с возвратом за уровень —
- * наблюдаемый факт, не гадание. Б1-4 дополняет её зеркалом: при согласии
- * ШОРТ (1H+4H ниже EMA20) тот же факт торгуется вниз — свип равных хаёв
- * с возвратом под уровень, пул — ближайший кластер равных лоу под входом.
- * Раньше контур был железно лонговым и в медвежьем режиме молчал неделями
- * (журнал: 0 входов 13.12–16.12 при живом детекторе направления).
- * Режимный зонтик BTC/ETH: разнобой монеты при чётком зонтике → сторона
- * зонтика; согласие монеты против зонтика → стоять.
- * Пол риска отсекает микро-стопы (урок vc375: риск 0.04% < тейкер-круг
- * 0.11% = гарантированный слив; Б1-4 добавил пол спреда — урок ZETA 12.12:
- * SL 0,39% сожран спредом, жизнь 0 мин). Гейт RR≥3 к пулу оставляет только
- * сетапы класса «WIN ZETA» (RR 3.15).
+ * HourlyScanner ищет аномалию по формулам Советника на закрытых 15m.
+ * CandidateWatcher ждёт слом 5m-структуры. PositionManager каждые 20 секунд
+ * ведёт риск независимо от сканера и рубильника новых входов. Старые позиции,
+ * журнал и статистика BASKET/SWEEP-эпохи сюда не мигрируются.
  */
 object B1Capsule {
+    private const val JOURNAL_CAP = 400
+    private const val UI_CANDIDATES_CAP = 30
+    private const val STATE_VERSION = 1
 
-    // ---- устав капсулы (все константы — здесь, единый источник) ----
-    const val TF_MIN = 15                 // рабочий ТФ (доктрина R378)
-    const val BARS = 300                  // глубина своей серии
-    const val MIN_BARS = 200
-    const val KLINE_TTL_MS = 180_000L     // TTL кэша своих klines
-    const val PASS_MS = 60_000L           // период прохода
-    const val UNIVERSE_N = 30             // своя вселенная: топ-30 поля боя
-    const val UNIVERSE_MIN_TURNOVER = 5_000_000.0   // пол ликвидности, USDT/24ч
-    const val ATR_N = 14
-    const val VOL_SMA = 20
-    const val VOL_MULT = 1.5              // объём свип-бара ≥ 1.5×SMA20
-    const val SL_BUF_ATR = 0.3            // буфер стопа за экстремумом (устав R377)
-    const val RISK_FLOOR_ATR = 0.3        // пол риска №1: ≥ 0.3×ATR
-    const val RISK_FLOOR_FEE_MULT = 3.0   // пол риска №2: ≥ 3× тейкер-круг
-    const val RISK_FLOOR_SPREAD_MULT = 2.0 // Б1-4 пол риска №3: ≥ 2× спред стакана
-    const val TAKER_FEE_PCT = 0.055       // тейкер, % (вход и выход — маркет)
-    const val RR_POOL_MIN = 3.0           // СНАЙПЕР: RR до пула ≥ 3, иначе нет сделки
-    const val EQ_TOL_ATR = 0.15           // толеранс кластера равных лоу/хаёв (R393)
-    const val POOL_OUTLIER_ATR = 3.0      // R393: фолбэк-пул — отброс high > медиана+K×ATR
-    const val EQ_TOUCHES = 2              // минимум касаний уровня
-    const val LEVEL_AGE_BARS = 3          // последнее касание старше N баров до свипа
-    const val SWEEP_DEPTH_MIN_ATR = 0.3   // глубина прокола уровня ≥ 0.3×ATR
-    const val CHASE_ATR = 0.5             // ушла от закрытия возврата > 0.5×ATR — погони нет
-    const val FUNDING_MAX = 0.005         // контекст фандинга Б1 (R379), доля
-    const val COOLDOWN_MS = 4L * 3600_000L
-    const val MAX_POSITIONS = 3
-    const val RISK_PCT = 1.0              // % SIM-эквити на сделку
-    const val TP1_R = 1.0                 // TP1 = 1R, 50%
-    const val TP1_FRAC = 0.5
-    const val JOURNAL_CAP = 400
-    const val HEARTBEAT_MS = 5L * 60_000L   // vc412: «СКАН» в журнал не чаще раза в 5 мин
-    const val SKIP_LOG_TTL_MS = 10L * 60_000L // Б1-4: «ПРОПУСК» по символу — не чаще раза в 10 мин
-    const val SIM_EQUITY_DEF = 1000.0
-
-    // ---- состояние ----
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val mutex = Mutex()
+    private val candidateLock = Mutex()
+    private val diskLock = Mutex()
+    private val logLock = Any()
+    private val candidateSeries = KlineSeriesCache(40, 20, 20_000L, keepForming = false)
+    private val trailSeries = KlineSeriesCache(60, 20, 60_000L, keepForming = false)
+    private val rulesCache = HashMap<String, Pair<Long, B1PumpDumpLogic.Rules>>()
+
     @Volatile private var started = false
     @Volatile private var prefs: Prefs? = null
-
-    data class Position(
-        val id: String, val symbol: String, val entry: Double, val sl: Double,
-        val tp1: Double, val tp2: Double, val qty: Double, val fracLeft: Double,
-        val stage: Int,              // 0 — до TP1, 1 — после TP1 (стоп BE+fees)
-        val bornMs: Long, val level: Double, val riskPct: Double,
-        val realized: Double,        // нетто, зафиксированное ступенями
-        val long: Boolean = true,    // Б1-4: сторона сделки (лонг/шорт-зеркало)
-    )
-
-    // R386 «ДИЕТА»: общий инкрементальный кэш серий капсул (прогрев 300 баров
-    // → догрузка 4 баров по TTL 3 мин; keepForming — детектору нужен текущий бар)
-    private val tfSeries = KlineSeriesCache(BARS, MIN_BARS, KLINE_TTL_MS,
-        keepForming = true)
-    private val cooldownUntil = HashMap<String, Long>()
-    private val skipLogUntil = HashMap<String, Long>()   // Б1-4: троттлинг «ПРОПУСК»
-
-    @Volatile var positions: List<Position> = emptyList(); private set
-    @Volatile var lastPassInfo: String = "ещё не было прохода"; private set
+    @Volatile private var positions: List<Position> = emptyList()
+    @Volatile private var candidates: List<Candidate> = emptyList()
+    @Volatile private var watches: List<B1PumpDumpLogic.Detection> = emptyList()
+    @Volatile private var seenEvents: Map<String, Long> = emptyMap()
+    @Volatile private var cooldownUntil: Map<String, Long> = emptyMap()
+    @Volatile private var lastPrices: Map<String, Double> = emptyMap()
+    @Volatile private var lastScanMs = 0L
+    @Volatile private var nextScanMs = 0L
+    @Volatile private var lastPassInfo = "ожидает первый проход"
+    @Volatile private var lastErrorLogMs = 0L
+    @Volatile private var dayKey = ""
     @Volatile var todayNet: Double = 0.0; private set
     @Volatile var closedToday: Int = 0; private set
-    /** Снимок цен тикеров последнего прохода — живой PnL в UI вкладки Б1. */
-    @Volatile var lastPrices: Map<String, Double> = emptyMap(); private set
-    @Volatile private var lastHeartbeatMs = 0L
-    @Volatile private var lastDayKey = ""   // Б1-4: сброс счётчиков по смене суток
 
-    /** Формат цены для UI капсулы (тот же шаг знаков, что в журнале). */
-    fun fmtP(v: Double): String = fmt(v)
+    data class Candidate(
+        val detection: B1PumpDumpLogic.Detection,
+        val createdMs: Long,
+        val expiresMs: Long,
+        val eventHigh: Double,
+        val eventLow: Double,
+        val last5BarMs: Long,
+        val confirmationClose: Double = 0.0,
+        val confirmationMs: Long = 0L,
+        val stage: String = "WAIT_5M",
+        val reason: String = "ожидает слома 5m-структуры",
+    )
 
-    // ================= РУБИЛЬНИК / ЗАПУСК =================
+    data class Position(
+        val id: String,
+        val symbol: String,
+        val longSide: Boolean,
+        val strong: Boolean,
+        val eventId: String,
+        val entry: Double,
+        val initialStop: Double,
+        val stop: Double,
+        val tp1: Double,
+        val tp2: Double,
+        val qty: Double,
+        val initQty: Double,
+        val riskAbs: Double,
+        val stage: Int = 0,
+        val trailActive: Boolean = false,
+        val peak: Double = entry,
+        val trough: Double = entry,
+        val realizedNet: Double,
+        val fundingNet: Double = 0.0,
+        val mfeR: Double = 0.0,
+        val maeR: Double = 0.0,
+        val bornMs: Long,
+        val lastProgressMs: Long = bornMs,
+        val nextFundingMs: Long = 0L,
+        val lastFundingMs: Long = 0L,
+        val movePct: Double,
+        val volRatio: Double,
+        val rsi: Double,
+    )
+
+    private data class Opportunity(
+        val candidate: Candidate,
+        val plan: B1PumpDumpLogic.EntryPlan,
+        val ticker: Ticker,
+    )
 
     fun isEnabled(): Boolean = Platform.prefs().b1CapsuleEnabled
+    fun positionsCount(): Int = positions.size
+    fun freeSlots(): Int = B1PumpDumpLogic.freeSlots(prefs?.b1cMaxOpen ?: 3, positions.size)
+    fun requestScan() { nextScanMs = 0L }
 
-    /** Единая точка запуска (CryptoBotApp / HeadlessMain). Идемпотентно. */
+    /** Два независимых цикла: часовой поиск не блокирует стопы и выходы. */
     fun ensureLoop() {
-        if (Platform.serverViewerMode) return
-        if (started) return
+        if (Platform.serverViewerMode || started) return
         started = true
         prefs = Platform.prefs()
         restore()
-        // R384: вся сетевая работа петли капсулы — трафик контура «Б1 · Капсула»
-        scope.launch(com.cryptobot.app.data.TrafficMeter.asElement(
-            com.cryptobot.app.data.TrafficMeter.B1C)) {
+        scope.launch(TrafficMeter.asElement(TrafficMeter.B1C)) {
             while (true) {
                 val p = prefs
-                if (p != null && p.b1CapsuleEnabled) {
-                    runCatching { runPass(p) }.onFailure { e ->
-                        log("ОШИБКА", "—", "проход упал: ${e.javaClass.simpleName}: ${e.message}")
+                if (p != null) runCatching { managerPass(p, System.currentTimeMillis()) }
+                    .onFailure { logErrorThrottled("менеджер", it) }
+                delay(B1PumpDumpLogic.MANAGER_PASS_MS)
+            }
+        }
+        scope.launch(TrafficMeter.asElement(TrafficMeter.B1C)) {
+            while (true) {
+                val p = prefs
+                val now = System.currentTimeMillis()
+                if (p != null && p.b1CapsuleEnabled && now >= nextScanMs) {
+                    runCatching { scannerPass(p, now) }.onFailure {
+                        nextScanMs = System.currentTimeMillis() + 5L * 60_000L
+                        logErrorThrottled("сканер", it)
                     }
                 }
-                delay(PASS_MS)
+                delay(1_000L)
             }
         }
     }
 
-    // ================= ПРОХОД =================
+    private fun rollDay(now: Long) {
+        val key = Instant.ofEpochMilli(now).atZone(ZoneOffset.UTC).toLocalDate().toString()
+        if (dayKey == key) return
+        dayKey = key
+        todayNet = 0.0
+        closedToday = 0
+    }
 
-    private suspend fun runPass(p: Prefs) {
-        val now = System.currentTimeMillis()
-        // Б1-4: счётчики дня сбрасываются по смене суток (дефект D1: копились
-        // с первого запуска — heartbeat показывал «закрыто сегодня 12» неделю)
-        val dayKey = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
-            .format(java.util.Date(now))
-        if (dayKey != lastDayKey) {
-            lastDayKey = dayKey
-            if (todayNet != 0.0 || closedToday != 0) {
-                todayNet = 0.0; closedToday = 0; persist()
-            }
-        }
+    // ================= ЧАСОВОЙ СКАНЕР =================
+
+    private suspend fun scannerPass(p: Prefs, now: Long) {
         val api = BybitApi("", "", BybitEnv.MAINNET)
-        // ДАТЧИК: один вызов — вся вселенная (цена/фандинг/спред/оборот)
-        val tickers = runCatching { api.tickers() }.getOrElse { return }
-        val bySymbol = tickers.associateBy { it.symbol }
-        lastPrices = tickers.associate { it.symbol to it.lastPrice }
-
-        // 1) ведение открытых позиций (свой исполнитель)
-        managePositions(tickers, now)
-
-        // 2) своя вселенная: поле боя — ликвидные movers (свой отбор, без мусора)
-        val maxOpen = p.b1cMaxOpen   // R389: лимит из карточки настроек Б1
-        if (positions.size >= maxOpen) {
-            lastPassInfo = "позиций ${positions.size}/$maxOpen — скан пауза"
-            heartbeat(p, now)
-            return
-        }
-        val universe = tickers.filter { it.turnover24h >= UNIVERSE_MIN_TURNOVER }
-            .sortedByDescending { abs(it.price24hPcnt) }
-            .take(UNIVERSE_N)
-
-        // Б1-4: режимный зонтик BTC/ETH — считается ОДИН раз на проход.
-        // Разнобой монеты при чётком зонтике → сторона зонтика; согласие
-        // монеты против зонтика → стоять.
-        val umbrella = if (p.directionFilterEnabled) {
-            val ub = DirectionEngine.direction(api, "BTCUSDT", now)
-            val ue = DirectionEngine.direction(api, "ETHUSDT", now)
-            if (ub == ue) ub else null
-        } else null
-
-        var scanned = 0
-        for (t in universe) {
-            if (positions.size >= maxOpen) break
-            if (positions.any { it.symbol == t.symbol }) continue
-            if ((cooldownUntil[t.symbol] ?: 0L) > now) continue
-            scanned++
-            // R413 + Б1-4 «ДИВИЗОР НАПРАВЛЕНИЯ»: сторона сетапа = сторона
-            // согласия 1H/4H EMA20, усиленная зонтиком BTC/ETH. dir=null —
-            // fail-open (сторона зонтика, без зонтика — лонг как раньше).
-            var longSide = true
-            var dirBlockedText: String? = null
-            if (p.directionFilterEnabled) {
-                val dir = DirectionEngine.direction(api, t.symbol, now)
-                val eff = when {
-                    dir == null -> umbrella          // fail-open: зонтик или null
-                    umbrella == null -> dir          // зонтика нет — как раньше
-                    dir == 0 -> umbrella             // разнобой монеты → зонтик
-                    dir == umbrella -> dir
-                    else -> 0                        // конфликт: жёсткий стоп
-                }
-                when (eff) {
-                    null, 1 -> longSide = true
-                    -1 -> longSide = false
-                    else -> dirBlockedText =
-                        "вход запрещён надстройкой направления (R413+Б1-4): " +
-                        "конфликт монеты с зонтиком BTC/ETH " +
-                        "(${DirectionEngine.dirText(dir)})"
-                }
-            }
-            val candles = klinesOf(api, t.symbol, now) ?: continue
-            val plan = kernelDecide(t, candles, now, longSide) ?: continue
-            // «ПРОПУСК» логируем ТОЛЬКО при реальном сетапе (дефект D2:
-            // без троттлинга одна монета забивала кольцо журнала)
-            if (dirBlockedText != null) {
-                logSkipThrottled(t.symbol, now, "ПРОПУСК", dirBlockedText)
-                continue
-            }
-            openPosition(p, plan, now)
-        }
-        lastPassInfo = "вселенная ${universe.size}, просканировано $scanned, " +
-            "позиций ${positions.size}/$maxOpen, нетто дня ${fmtS(todayNet)}"
-        heartbeat(p, now)
-    }
-
-    /** Б1-4: «ПРОПУСК» по символу — не чаще одной записи в SKIP_LOG_TTL_MS. */
-    private fun logSkipThrottled(symbol: String, now: Long, kind: String, text: String) {
-        if ((skipLogUntil[symbol] ?: 0L) > now) return
-        skipLogUntil[symbol] = now + SKIP_LOG_TTL_MS
-        log(kind, symbol, text)
-    }
-
-    /** vc412: агрегированный heartbeat «СКАН» — ноль сделок диагностируем из журнала. */
-    private fun heartbeat(p: Prefs, now: Long) {
-        if (now - lastHeartbeatMs < HEARTBEAT_MS) return
-        lastHeartbeatMs = now
-        log("СКАН", "—",
-            "поз ${positions.size}/${p.b1cMaxOpen} · закрыто сегодня $closedToday · " +
-                "нетто ${fmtS(todayNet)}")
-    }
-
-    private suspend fun klinesOf(api: BybitApi, symbol: String, now: Long): List<Candle>? =
-        tfSeries.get(api, symbol, TF_MIN, now)
-
-    // ================= МОЗГ (СНАЙПЕР + зеркало Б1-4) =================
-
-    data class Plan(val symbol: String, val entry: Double, val sl: Double,
-                    val tp1: Double, val tp2: Double, val level: Double,
-                    val riskPct: Double, val rrPool: Double, val why: String,
-                    val long: Boolean = true)
-
-    /** Решение по одному символу. Только наблюдаемые факты последнего ЗАКРЫТОГО бара. */
-    fun kernelDecide(t: Ticker, candles: List<Candle>, now: Long,
-                              longSide: Boolean = true): Plan? {
-        // klines Bybit: newest-first → приводим к хронологии
-        val cs = candles.sortedBy { it.startTime }
-        if (cs.size < MIN_BARS) return null
-        val price = t.lastPrice
-        if (price <= 0) return null
-        if (abs(t.fundingRate) > FUNDING_MAX) return null
-
-        val atr = atr(cs, ATR_N)
-        if (atr <= 0) return null
-
-        // последний ЗАКРЫТЫЙ бар — свип-кандидат
-        val bar = cs[cs.size - 2]
-        val prior = cs.subList(0, cs.size - 2)
-
-        // свип-уровень и пул — по стороне сетапа (Б1-4 зеркало)
-        val level: Double
-        val pool: Double
-        val poolKind: String
-        if (longSide) {
-            // ЛОНГ (доктрина R382): свип равных лоу с возвратом вверх
-            level = eqLevel(prior, atr, cs.size - 2) ?: return null
-            if (bar.low >= level) return null
-            val depth = (level - bar.low) / atr
-            if (depth < SWEEP_DEPTH_MIN_ATR) return null
-            if (bar.close <= level) return null
-        } else {
-            // ШОРТ (Б1-4 зеркало): свип равных хаёв с возвратом вниз
-            level = eqHighLevel(prior, atr, cs.size - 2) ?: return null
-            if (bar.high <= level) return null
-            val depth = (bar.high - level) / atr
-            if (depth < SWEEP_DEPTH_MIN_ATR) return null
-            if (bar.close >= level) return null
-        }
-        // факт 3: объём — общий для обеих сторон
-        val volSma = prior.takeLast(VOL_SMA).map { it.volume }.average()
-        if (volSma <= 0 || bar.volume < VOL_MULT * volSma) return null
-
-        // геометрия от ФАКТИЧЕСКОЙ цены (вход маркет)
-        val entry = price
-        // погони нет: цена ушла от закрытия бара возврата > CHASE_ATR — сетап съеден
-        if (longSide && entry - bar.close > CHASE_ATR * atr) return null
-        if (!longSide && bar.close - entry > CHASE_ATR * atr) return null
-        val sl = if (longSide) bar.low - SL_BUF_ATR * atr
-                 else bar.high + SL_BUF_ATR * atr
-        val riskAbs = if (longSide) entry - sl else sl - entry
-        if (riskAbs <= 0) return null
-        // ПОЛ РИСКА (урок vc375 + Б1-4): ≥ 0.3×ATR И ≥ 3× тейкер-круг И ≥ 2× спред.
-        // Спред-пол — урок ZETA 12.12: SL 0,39% сожран спредом, жизнь 0 минут.
-        val feeRtAbs = entry * 2.0 * TAKER_FEE_PCT / 100.0
-        val spreadAbs = entry * max(t.spreadPct, 0.0) / 100.0
-        val riskFloor = max(RISK_FLOOR_ATR * atr,
-            max(RISK_FLOOR_FEE_MULT * feeRtAbs, RISK_FLOOR_SPREAD_MULT * spreadAbs))
-        if (riskAbs < riskFloor) return null
-
-        if (longSide) {
-            // R393 «ДОКТРИННЫЙ ПУЛ»: противоположная ликвидность = БЛИЖАЙШИЙ
-            // кластер равных хаёв (EQH) над входом. Одиночный битый принт/дикий
-            // фитиль кластер ≥EQ_TOUCHES касаний образовать не может — яд
-            // исключён самой геометрией (инцидент ZETAUSDT: TP2 0.125 = 291%).
-            val eqh = eqhPool(prior, atr, cs.size - 2, entry)
-            val highs100 = prior.takeLast(100).map { it.high }
-            val med = highs100.sorted()[highs100.size / 2]
-            val poolMax = highs100.filter { it <= med + POOL_OUTLIER_ATR * atr }
-                .maxOrNull()
-            when {
-                eqh != null -> { pool = eqh; poolKind = "EQH" }
-                poolMax != null && poolMax > entry -> {
-                    pool = poolMax; poolKind = "макс окна (робаст.)" }
-                else -> return null
-            }
-            if (pool <= entry) return null
-        } else {
-            // Б1-4 шорт-пул: ближайший кластер равных лоу ПОД входом.
-            // Зеркало R393: одиночный прокол кластер не образует.
-            val eql = eqPoolBelow(prior, atr, cs.size - 2, entry)
-            val lows100 = prior.takeLast(100).map { it.low }
-            val med = lows100.sorted()[lows100.size / 2]
-            val poolMin = lows100.filter { it >= med - POOL_OUTLIER_ATR * atr }
-                .minOrNull()
-            when {
-                eql != null -> { pool = eql; poolKind = "EQL" }
-                poolMin != null && poolMin < entry -> {
-                    pool = poolMin; poolKind = "мин окна (робаст.)" }
-                else -> return null
-            }
-            if (pool >= entry) return null
-        }
-        val rrPool = (if (longSide) pool - entry else entry - pool) / riskAbs
-        if (rrPool < RR_POOL_MIN) return null   // СНАЙПЕР: только RR≥3
-
-        val tp1 = if (longSide) entry + TP1_R * riskAbs else entry - TP1_R * riskAbs
-        val riskPct = riskAbs / entry * 100.0
-        return Plan(t.symbol, entry, sl, tp1, pool, level, riskPct, rrPool,
-            "свип ${if (longSide) "EQL" else "EQH"} ${fmt(level)} глубиной " +
-                "${"%.1f".format((if (longSide) level - bar.low else bar.high - level) / atr)}×ATR, " +
-                "объём ${"%.1f".format(bar.volume / volSma)}×SMA, возврат закрытием ${fmt(bar.close)}" +
-                " · пул $poolKind ${fmt(pool)} (RR ${"%.1f".format(rrPool)})",
-            longSide)
-    }
-
-    /** Кластеры равных лоу: swing-лоу, сгруппированные в пределах EQ_TOL_ATR×ATR. */
-    private fun eqLevel(cs: List<Candle>, atr: Double, beforeIdx: Int): Double? {
-        val swings = ArrayList<Double>()
-        val start = max(2, beforeIdx - 190)
-        for (i in start until beforeIdx - LEVEL_AGE_BARS) {
-            val c = cs[i]
-            if (c.low < cs[i - 1].low && c.low < cs[i - 2].low &&
-                c.low < cs[i + 1].low && c.low < cs[i + 2].low) swings.add(c.low)
-        }
-        val tol = EQ_TOL_ATR * atr
-        var best: Pair<Double, Int>? = null
-        for (s in swings) {
-            val cluster = swings.filter { abs(it - s) <= tol }
-            if (cluster.size >= EQ_TOUCHES) {
-                val lvl = cluster.average()
-                if (best == null || cluster.size > best!!.second ||
-                    (cluster.size == best!!.second && lvl < best!!.first))
-                    best = lvl to cluster.size
+        val tickers = api.tickers()
+        val universe = tickers.filter {
+            it.symbol.endsWith("USDT") && it.symbol !in CapsuleCommon.NON_CRYPTO &&
+                it.turnover24h >= B1PumpDumpLogic.MIN_TURNOVER_USDT &&
+                it.spreadPct <= B1PumpDumpLogic.MAX_SPREAD_PCT
+        }.sortedBy { it.symbol }
+        val found = supervisorScope {
+            universe.chunked(8).flatMap { chunk ->
+                chunk.map { t ->
+                    async {
+                        runCatching {
+                            val raw = api.klines(t.symbol, "15", B1PumpDumpLogic.SCAN_BARS + 1)
+                            val closed = B1PumpDumpLogic.closed(raw, 900_000L, now)
+                                .takeLast(B1PumpDumpLogic.SCAN_BARS)
+                            B1PumpDumpLogic.detect(t.symbol, closed)
+                        }.getOrNull()
+                    }
+                }.awaitAll().mapNotNull { it }
             }
         }
-        return best?.first
-    }
-
-    /** Б1-4: кластеры равных хаёв — swing-хаи, сгруппированные в пределах
-     *  EQ_TOL_ATR×ATR. Зеркало eqLevel: максимум касаний, при равенстве —
-     *  верхний уровень (для шорт-свипа). */
-    private fun eqHighLevel(cs: List<Candle>, atr: Double, beforeIdx: Int): Double? {
-        val swings = ArrayList<Double>()
-        val start = max(2, beforeIdx - 190)
-        for (i in start until beforeIdx - LEVEL_AGE_BARS) {
-            val c = cs[i]
-            if (c.high > cs[i - 1].high && c.high > cs[i - 2].high &&
-                c.high > cs[i + 1].high && c.high > cs[i + 2].high) swings.add(c.high)
-        }
-        val tol = EQ_TOL_ATR * atr
-        var best: Pair<Double, Int>? = null
-        for (s in swings) {
-            val cluster = swings.filter { abs(it - s) <= tol }
-            if (cluster.size >= EQ_TOUCHES) {
-                val lvl = cluster.average()
-                if (best == null || cluster.size > best!!.second ||
-                    (cluster.size == best!!.second && lvl > best!!.first))
-                    best = lvl to cluster.size
+        candidateLock.withLock {
+            val cutoff = now - 7L * 24 * 3_600_000L
+            seenEvents = seenEvents.filterValues { it >= cutoff }
+            cooldownUntil = cooldownUntil.filterValues { it > now }
+            val active = found.filter { it.active }.sortedWith(
+                compareByDescending<B1PumpDumpLogic.Detection> { it.strong }
+                    .thenByDescending { it.volRatio }.thenByDescending { abs(it.movePct) })
+            val current = candidates.toMutableList()
+            for (d in active) {
+                if (seenEvents.containsKey(d.eventId)) continue
+                seenEvents = seenEvents + (d.eventId to now)
+                if (positions.any { it.symbol == d.symbol } ||
+                    (cooldownUntil[d.symbol] ?: 0L) > now) continue
+                current.removeAll { it.detection.symbol == d.symbol }
+                current += Candidate(d, now, now + B1PumpDumpLogic.CANDIDATE_TTL_MS,
+                    d.eventHigh, d.eventLow, d.signalBarMs)
+                log("СИГНАЛ", d.symbol, "${d.typeRu} · move ${fmt2(d.movePct)}% · " +
+                    "объём ${fmt2(d.volRatio)}× · RSI ${fmt2(d.rsi)} · ожидание 5m")
             }
+            candidates = current
+            watches = found.filter { !it.active }.sortedByDescending { abs(it.movePct) }
         }
-        return best?.first
-    }
-
-    /** R393: кластеры равных хаёв (EQH) НАД входом — ближайший (пул-магнит).
-     *  Зеркало eqLevel; одиночный выброс кластер не образует (нужно ≥EQ_TOUCHES). */
-    private fun eqhPool(cs: List<Candle>, atr: Double, beforeIdx: Int, entry: Double): Double? {
-        val swings = ArrayList<Double>()
-        val start = max(2, beforeIdx - 190)
-        for (i in start until beforeIdx - LEVEL_AGE_BARS) {
-            val c = cs[i]
-            if (c.high > cs[i - 1].high && c.high > cs[i - 2].high &&
-                c.high > cs[i + 1].high && c.high > cs[i + 2].high) swings.add(c.high)
-        }
-        val tol = EQ_TOL_ATR * atr
-        var best: Pair<Double, Int>? = null
-        for (s in swings) {
-            if (s <= entry) continue
-            val cluster = swings.filter { abs(it - s) <= tol }
-            if (cluster.size >= EQ_TOUCHES) {
-                val lvl = cluster.average()
-                if (lvl <= entry) continue
-                // ближайший над входом; при равенстве — сильнее (больше касаний)
-                if (best == null || lvl < best!!.first ||
-                    (lvl == best!!.first && cluster.size > best!!.second))
-                    best = lvl to cluster.size
-            }
-        }
-        return best?.first
-    }
-
-    /** Б1-4: кластеры равных лоу (EQL) ПОД входом — ближайший (пул-магнит
-     *  внизу). Зеркало eqhPool для шорт-сетапов. */
-    private fun eqPoolBelow(cs: List<Candle>, atr: Double, beforeIdx: Int, entry: Double): Double? {
-        val swings = ArrayList<Double>()
-        val start = max(2, beforeIdx - 190)
-        for (i in start until beforeIdx - LEVEL_AGE_BARS) {
-            val c = cs[i]
-            if (c.low < cs[i - 1].low && c.low < cs[i - 2].low &&
-                c.low < cs[i + 1].low && c.low < cs[i + 2].low) swings.add(c.low)
-        }
-        val tol = EQ_TOL_ATR * atr
-        var best: Pair<Double, Int>? = null
-        for (s in swings) {
-            if (s >= entry) continue
-            val cluster = swings.filter { abs(it - s) <= tol }
-            if (cluster.size >= EQ_TOUCHES) {
-                val lvl = cluster.average()
-                if (lvl >= entry) continue
-                // ближайший под входом; при равенстве — сильнее (больше касаний)
-                if (best == null || lvl > best!!.first ||
-                    (lvl == best!!.first && cluster.size > best!!.second))
-                    best = lvl to cluster.size
-            }
-        }
-        return best?.first
-    }
-
-    private fun atr(cs: List<Candle>, n: Int): Double {
-        if (cs.size < n + 1) return 0.0
-        var sum = 0.0
-        for (i in cs.size - n until cs.size) {
-            val c = cs[i]; val p = cs[i - 1]
-            sum += max(c.high - c.low,
-                max(abs(c.high - p.close), abs(c.low - p.close)))
-        }
-        return sum / n
-    }
-
-    // ================= ИСПОЛНИТЕЛЬ (paper) =================
-
-    private fun openPosition(p: Prefs, plan: Plan, now: Long) {
-        // R391 «АНТИ-ДУБЛЬ»: монета в этом направлении уже занята другой
-        // капсулой (позиция или живая заявка) — не лезем
-        if (!CapsuleExposure.tryAcquire("B1", plan.symbol, plan.long)) {
-            logSkipThrottled(plan.symbol, now, "ПРОПУСК",
-                "${if (plan.long) "ЛОНГ" else "ШОРТ"} не открыт: монета занята капсулой " +
-                    (CapsuleExposure.holder(plan.symbol, plan.long) ?: "?") +
-                    " (R391 анти-дубль)")
-            return
-        }
-        val equity = p.b1cSimEquity.takeIf { it > 0 } ?: SIM_EQUITY_DEF
-        val riskPctNow = p.b1cRiskPct          // R389: риск из карточки настроек Б1
-        val riskUsdt = equity * riskPctNow / 100.0
-        val qty = riskUsdt / (plan.riskPct / 100.0) / plan.entry
-        val id = "b1c-" + now.toString(36) + "-" + (100..999).random()
-        val pos = Position(id, plan.symbol, plan.entry, plan.sl, plan.tp1, plan.tp2,
-            qty, 1.0, 0, now, plan.level, plan.riskPct, 0.0, plan.long)
-        positions = positions + pos
-        cooldownUntil[plan.symbol] = now + COOLDOWN_MS
-        log("ВХОД", plan.symbol,
-            "${if (plan.long) "ЛОНГ" else "ШОРТ"} @ ${fmt(plan.entry)} · SL ${fmt(plan.sl)} " +
-                "(${"%.2f".format(plan.riskPct)}%) · TP1 ${fmt(plan.tp1)} (1R, 50%) · " +
-                "TP2 ${fmt(plan.tp2)} (пул, 50%) · RR до пула ${"%.1f".format(plan.rrPool)} · " +
-                "риск ${"%.2f".format(riskUsdt)} USDT — ${plan.why}")
+        lastScanMs = now
+        nextScanMs = (now / 3_600_000L + 1) * 3_600_000L + 10_000L
+        lastPassInfo = "скан ${universe.size} · аномалий ${found.size} · " +
+            "активных ${found.count { it.active }} · наблюдение ${found.count { !it.active }}"
+        log("СКАН", "—", lastPassInfo)
         persist()
     }
 
-    private fun managePositions(tickers: List<Ticker>, now: Long) {
-        if (positions.isEmpty()) return
-        val px = tickers.associateBy { it.symbol }
-        val next = ArrayList<Position>()
-        for (pos in positions) {
-            val price = px[pos.symbol]?.lastPrice ?: 0.0
-            if (price <= 0) { next += pos; continue }
-            // Б1-4: стоп/тейки зеркальны по стороне позиции
-            val stopped = if (pos.long) price <= pos.sl else price >= pos.sl
-            val hitTp2 = if (pos.long) price >= pos.tp2 else price <= pos.tp2
-            val hitTp1 = if (pos.long) price >= pos.tp1 else price <= pos.tp1
-            when {
-                // стоп (до TP1 — исходный; после TP1 — BE+fees)
-                stopped -> {
-                    val net = legNet(pos, pos.sl, pos.fracLeft)
-                    closeLeg(pos, "СТОП", pos.sl, net, now, full = true)
-                }
-                // TP2 — пул (финал)
-                pos.stage >= 1 && hitTp2 -> {
-                    val net = legNet(pos, pos.tp2, pos.fracLeft)
-                    closeLeg(pos, "TP2-ПУЛ", pos.tp2, net, now, full = true)
-                }
-                // TP1 — 1R, 50%; стоп → BE+fees
-                pos.stage == 0 && hitTp1 -> {
-                    val net = legNet(pos, pos.tp1, TP1_FRAC)
-                    val beStop = if (pos.long)
-                        pos.entry * (1.0 + 2.0 * TAKER_FEE_PCT / 100.0)
-                    else
-                        pos.entry * (1.0 - 2.0 * TAKER_FEE_PCT / 100.0)
-                    val moved = pos.copy(fracLeft = 1.0 - TP1_FRAC, stage = 1,
-                        sl = if (pos.long) max(pos.sl, beStop) else min(pos.sl, beStop),
-                        realized = pos.realized + net)
-                    positions = positions.map { if (it.id == pos.id) moved else it }
-                    todayNet += net
-                    prefs?.let { CapsuleCum.recordTp(it, "B1", 1) }
-                    log("TP1", pos.symbol, "50% @ ${fmt(pos.tp1)} → нетто ${fmtS(net)} USDT · стоп → БЕ+комиссии ${fmt(moved.sl)}")
-                    next += moved
-                }
-                else -> next += pos
+    // ================= МЕНЕДЖЕР И 5M-ПОДТВЕРЖДЕНИЕ =================
+
+    private suspend fun managerPass(p: Prefs, now: Long) {
+        rollDay(now)
+        val api = BybitApi("", "", BybitEnv.MAINNET)
+        val tickers = api.tickers()
+        lastPrices = tickers.associate { it.symbol to it.lastPrice }
+        val bySymbol = tickers.associateBy { it.symbol }
+        managePositions(api, bySymbol, p, now)
+        if (p.b1CapsuleEnabled) {
+            candidateLock.withLock {
+                val alive = candidates.filter { it.expiresMs > now }
+                if (alive.size != candidates.size) candidates = alive
             }
+            watchCandidates(api, bySymbol, p, now)
+        }
+    }
+
+    private suspend fun watchCandidates(api: BybitApi, tickers: Map<String, Ticker>, p: Prefs, now: Long) {
+        val snapshot = candidates
+        var changed = false
+        for (original in snapshot) {
+            if (original.confirmationClose > 0.0) continue
+            val raw = candidateSeries.get(api, original.detection.symbol, 5, now) ?: continue
+            val closed = B1PumpDumpLogic.closed(raw, 300_000L, now)
+            if (closed.size < 2) continue
+            val current = closed.last()
+            if (current.startTime <= original.last5BarMs) continue
+            val previous = closed[closed.size - 2]
+            val newHigh = closed.filter { it.startTime >= original.detection.signalBarMs }
+                .maxOfOrNull { it.high } ?: original.eventHigh
+            val newLow = closed.filter { it.startTime >= original.detection.signalBarMs }
+                .minOfOrNull { it.low } ?: original.eventLow
+            val newExtreme = if (original.detection.longSide) newLow < original.eventLow
+            else newHigh > original.eventHigh
+            candidateLock.withLock {
+                candidates = candidates.map {
+                    if (it.detection.eventId != original.detection.eventId) it
+                    else if (newExtreme) it.copy(eventHigh = newHigh, eventLow = newLow,
+                        last5BarMs = current.startTime, reason = "новый экстремум — подтверждение сброшено")
+                    else if (B1PumpDumpLogic.confirmed(original.detection.longSide, previous, current)) {
+                        it.copy(eventHigh = newHigh, eventLow = newLow, last5BarMs = current.startTime,
+                            confirmationClose = current.close, confirmationMs = current.startTime,
+                            stage = "CONFIRMED", reason = "5m подтверждён — ожидает слот")
+                    } else it.copy(eventHigh = newHigh, eventLow = newLow,
+                        last5BarMs = current.startTime)
+                }
+            }
+            changed = true
+            if (newExtreme || B1PumpDumpLogic.confirmed(original.detection.longSide, previous, current)) {
+                if (!newExtreme) log("ПОДТВЕРЖДЕНИЕ", original.detection.symbol,
+                    "${if (original.detection.longSide) "LONG" else "SHORT"} · 5m ${fmt(current.close)}")
+            }
+        }
+        if (!p.b1CapsuleEnabled || freeSlots() <= 0) {
+            if (changed) persist()
+            return
+        }
+        val opportunities = ArrayList<Opportunity>()
+        for (c in candidates.filter { it.confirmationClose > 0.0 }) {
+            val t = tickers[c.detection.symbol] ?: continue
+            val rules = rulesOf(api, c.detection.symbol, now) ?: continue
+            val fill = SimFillModel.takerFill(c.detection.longSide, t.lastPrice)
+            val decision = B1PumpDumpLogic.buildEntry(c.detection, c.eventHigh, c.eventLow,
+                c.confirmationClose, t, fill.price, p.b1cSimEquity, p.b1cPumpRiskPct, rules)
+            val plan = decision.plan
+            if (plan == null) {
+                candidateLock.withLock {
+                    candidates = candidates.map {
+                        if (it.detection.eventId == c.detection.eventId)
+                            it.copy(stage = "REJECTED", reason = decision.reason,
+                                confirmationClose = 0.0, confirmationMs = 0L) else it
+                    }
+                }
+                logSkip(c, "ОТКАЗ: ${decision.reason}")
+                changed = true
+            } else opportunities += Opportunity(c, plan, t)
+        }
+        opportunities.sortWith(compareByDescending<Opportunity> { it.candidate.detection.strong }
+            .thenByDescending { it.plan.netRr }
+            .thenByDescending { it.candidate.detection.volRatio }
+            .thenByDescending { abs(it.candidate.detection.movePct) }
+            .thenBy { it.candidate.detection.symbol })
+        for (o in opportunities) {
+            if (B1PumpDumpLogic.dailyStopHit(todayNet, p.b1cSimEquity)) break
+            if (freeSlots() <= 0) break
+            if (openPosition(p, o, now)) changed = true
+        }
+        if (changed) persist()
+    }
+
+    private suspend fun rulesOf(api: BybitApi, symbol: String, now: Long): B1PumpDumpLogic.Rules? {
+        rulesCache[symbol]?.let { if (now - it.first < 3_600_000L) return it.second }
+        val r = api.instrumentRules(symbol) ?: return null
+        val mapped = B1PumpDumpLogic.Rules(r.tickSize, r.minOrderQty, r.maxMktOrderQty,
+            r.qtyStep, r.minNotionalValue)
+        rulesCache[symbol] = now to mapped
+        return mapped
+    }
+
+    private suspend fun openPosition(p: Prefs, o: Opportunity, now: Long): Boolean {
+        val c = o.candidate
+        val d = c.detection
+        if (positions.any { it.symbol == d.symbol }) return false
+        if (!acquireSymbol(d.symbol)) {
+            logSkip(c, "монета занята другой капсулой")
+            return false
+        }
+        val plan = o.plan
+        val entryFee = plan.entry * plan.qty * B1PumpDumpLogic.TAKER_FEE_PCT / 100.0
+        val pos = Position(
+            id = "b1pd-" + now.toString(36), symbol = d.symbol, longSide = d.longSide,
+            strong = d.strong, eventId = d.eventId, entry = plan.entry,
+            initialStop = plan.stop, stop = plan.stop, tp1 = plan.tp1, tp2 = plan.tp2,
+            qty = plan.qty, initQty = plan.qty, riskAbs = plan.riskAbs,
+            realizedNet = -entryFee, bornMs = now, nextFundingMs = o.ticker.nextFundingTime,
+            movePct = d.movePct, volRatio = d.volRatio, rsi = d.rsi,
+        )
+        positions = positions + pos
+        todayNet -= entryFee
+        candidateLock.withLock {
+            candidates = candidates.filterNot { it.detection.eventId == d.eventId }
+        }
+        log("ВХОД", d.symbol, "${if (d.longSide) "LONG" else "SHORT"} ${if (d.strong) "STRONG" else "NORMAL"} " +
+            "@ ${fmt(plan.entry)} · SL ${fmt(plan.stop)} · TP1 ${fmt(plan.tp1)} (50%) · " +
+            (if (d.strong) "трейлинг после +2R" else "TP2 ${fmt(plan.tp2)}") +
+            " · риск ${fmt2(plan.riskUsdt)} USDT · move ${fmt2(d.movePct)}% · vol ${fmt2(d.volRatio)}×")
+        return true
+    }
+
+    // ================= ВЕДЕНИЕ ПОЗИЦИЙ =================
+
+    private suspend fun managePositions(api: BybitApi, tickers: Map<String, Ticker>, p: Prefs, now: Long) {
+        if (positions.isEmpty()) return
+        val next = ArrayList<Position>()
+        var dirty = false
+        for (original in positions) {
+            var pos = original
+            val t = tickers[pos.symbol]
+            val price = t?.lastPrice ?: 0.0
+            if (price <= 0.0) { next += pos; continue }
+            val mfe = B1PumpDumpLogic.mfeR(pos.longSide, pos.entry, pos.riskAbs, price)
+            val mae = -mfe
+            if (mfe > pos.mfeR || mae > pos.maeR) {
+                pos = pos.copy(mfeR = max(pos.mfeR, mfe), maeR = max(pos.maeR, mae),
+                    peak = max(pos.peak, price), trough = min(pos.trough, price),
+                    lastProgressMs = if (mfe > pos.mfeR) now else pos.lastProgressMs)
+                dirty = true
+            }
+            if (t != null) {
+                if (pos.nextFundingMs <= 0L && t.nextFundingTime > pos.lastFundingMs)
+                    pos = pos.copy(nextFundingMs = t.nextFundingTime)
+                if (pos.nextFundingMs > 0L && now >= pos.nextFundingMs && pos.lastFundingMs < pos.nextFundingMs) {
+                    val at = pos.nextFundingMs
+                    val delta = (if (pos.longSide) -t.fundingRate else t.fundingRate) * pos.qty * price
+                    pos = pos.copy(realizedNet = pos.realizedNet + delta,
+                        fundingNet = pos.fundingNet + delta, lastFundingMs = at,
+                        nextFundingMs = if (t.nextFundingTime > at) t.nextFundingTime else 0L)
+                    todayNet += delta
+                    log("FUNDING", pos.symbol, signed(delta) + " USDT")
+                    dirty = true
+                }
+            }
+            val age = now - pos.bornMs
+            val stopHit = if (pos.longSide) price <= pos.stop else price >= pos.stop
+            when {
+                stopHit -> {
+                    closePosition(pos, "СТОП" + if (pos.trailActive) "-ТРЕЙЛИНГ" else "", price, now)
+                    dirty = true
+                    continue
+                }
+                age >= B1PumpDumpLogic.CAMPAIGN_MAX_MS -> {
+                    closePosition(pos, "ТАЙМ-БОКС 24Ч", price, now); dirty = true; continue
+                }
+                pos.stage == 0 && age >= B1PumpDumpLogic.STAGNATION_MS && pos.mfeR < 0.5 -> {
+                    closePosition(pos, "СТАГНАЦИЯ 4Ч", price, now); dirty = true; continue
+                }
+                pos.stage == 0 && (if (pos.longSide) price >= pos.tp1 else price <= pos.tp1) -> {
+                    pos = partialTp1(pos, now); dirty = true
+                }
+            }
+            if (pos.stage == 1) {
+                if (!pos.strong && (if (pos.longSide) price >= pos.tp2 else price <= pos.tp2)) {
+                    closePosition(pos, "TP2", price, now); dirty = true; continue
+                }
+                if (pos.strong && pos.mfeR >= 2.0) {
+                    if (!pos.trailActive) {
+                        pos = pos.copy(trailActive = true)
+                        log("ТРЕЙЛИНГ", pos.symbol, "активирован после +2R · 1.5×ATR15")
+                    }
+                    val raw = trailSeries.get(api, pos.symbol, 15, now)
+                    val closed = raw?.let { B1PumpDumpLogic.closed(it, 900_000L, now) }.orEmpty()
+                    if (closed.size >= 15) {
+                        val atr = B1PumpDumpLogic.atr(closed)
+                        val high = max(pos.peak, closed.filter { it.startTime >= pos.bornMs }
+                            .maxOfOrNull { it.high } ?: pos.peak)
+                        val low = min(pos.trough, closed.filter { it.startTime >= pos.bornMs }
+                            .minOfOrNull { it.low } ?: pos.trough)
+                        val trail = B1PumpDumpLogic.chandelier(pos.longSide,
+                            if (pos.longSide) high else low, atr)
+                        val tighter = if (pos.longSide) trail > pos.stop else trail < pos.stop
+                        if (atr > 0.0 && tighter) {
+                            pos = pos.copy(stop = trail, peak = high, trough = low)
+                            log("ТРЕЙЛИНГ", pos.symbol, "стоп → ${fmt(trail)}")
+                        }
+                    }
+                    dirty = true
+                }
+            }
+            next += pos
         }
         positions = next
-        persist()
+        if (dirty) persist()
     }
 
-    private fun legNet(pos: Position, exit: Double, frac: Double): Double {
-        // Б1-4: знак-нейтрально — для шорта exit < entry даёт отрицательный гросс
-        val q = pos.qty * frac
-        val gross = (exit - pos.entry) * q
-        val fees = q * (pos.entry + exit) * TAKER_FEE_PCT / 100.0
-        return gross - fees
+    private fun partialTp1(pos: Position, now: Long): Position {
+        val q = min(pos.initQty * B1PumpDumpLogic.TP1_FRACTION, pos.qty)
+        val fill = SimFillModel.takerFill(!pos.longSide, pos.tp1).price
+        val net = exitNet(pos, fill, q)
+        todayNet += net
+        prefs?.let { CapsuleCum.recordTp(it, "B1", 1) }
+        val moved = pos.copy(qty = pos.qty - q, stage = 1,
+            stop = if (pos.longSide) max(pos.stop, B1PumpDumpLogic.beStop(true, pos.entry))
+            else min(pos.stop, B1PumpDumpLogic.beStop(false, pos.entry)),
+            realizedNet = pos.realizedNet + net)
+        log("TP1", pos.symbol, "50% @ ${fmt(fill)} → ${signed(net)} USDT · стоп BE+fees ${fmt(moved.stop)}")
+        return moved
     }
 
-    private fun closeLeg(pos: Position, tag: String, exit: Double, net: Double,
-                         now: Long, full: Boolean) {
-        val total = pos.realized + net
+    private fun exitNet(pos: Position, exit: Double, qty: Double): Double {
+        val gross = B1PumpDumpLogic.gross(pos.longSide, pos.entry, exit, qty)
+        val exitFee = qty * exit * B1PumpDumpLogic.TAKER_FEE_PCT / 100.0
+        return gross - exitFee
+    }
+
+    private fun closePosition(pos: Position, tag: String, marketPrice: Double, now: Long) {
+        val fill = SimFillModel.takerFill(!pos.longSide, marketPrice).price
+        val net = exitNet(pos, fill, pos.qty)
+        val total = pos.realizedNet + net
         todayNet += net
         closedToday++
-        // R391: накопительная статистика + освобождение слота монеты
+        cooldownUntil = cooldownUntil + (pos.symbol to now + B1PumpDumpLogic.COOLDOWN_MS)
+        releaseSymbol(pos.symbol)
         prefs?.let {
-            if (tag.startsWith("TP2")) CapsuleCum.recordTp(it, "B1", 2)
+            if (tag == "TP2") CapsuleCum.recordTp(it, "B1", 2)
             CapsuleCum.recordClose(it, "B1", pos.symbol, total, now)
         }
-        CapsuleExposure.release("B1", pos.symbol, pos.long)
-        log(tag, pos.symbol,
-            "закрыта @ ${fmt(exit)} → нетто сделки ${fmtS(total)} USDT " +
-                "(жизнь ${(now - pos.bornMs) / 60_000} мин, риск был ${"%.2f".format(pos.riskPct)}%)")
+        log(tag, pos.symbol, "закрыта @ ${fmt(fill)} → нетто сделки ${signed(total)} USDT · " +
+            "MFE ${fmt2(pos.mfeR)}R · жизнь ${(now - pos.bornMs) / 60_000} мин")
     }
 
-    // ================= ЖУРНАЛ (своё кольцо) =================
+    // ================= ЗАНЯТОСТЬ СИМВОЛА =================
 
-    private fun log(kind: String, symbol: String, text: String) {
-        val p = prefs ?: return
-        val arr = runCatching { JSONArray(p.b1cJournal) }.getOrElse { JSONArray() }
-        val o = JSONObject()
-        o.put("ts", System.currentTimeMillis()); o.put("k", kind)
-        o.put("s", symbol); o.put("t", text)
-        arr.put(o)
-        while (arr.length() > JOURNAL_CAP) arr.remove(0)
-        p.b1cJournal = arr.toString()
+    private fun acquireSymbol(symbol: String): Boolean {
+        val own = positions.any { it.symbol == symbol }
+        if (own) return false
+        val h1 = CapsuleExposure.holder(symbol, true)
+        val h2 = CapsuleExposure.holder(symbol, false)
+        if (h1 != null || h2 != null) return false
+        if (!CapsuleExposure.tryAcquire("B1", symbol, true)) return false
+        if (!CapsuleExposure.tryAcquire("B1", symbol, false)) {
+            CapsuleExposure.release("B1", symbol, true)
+            return false
+        }
+        return true
+    }
+
+    private fun releaseSymbol(symbol: String) {
+        CapsuleExposure.release("B1", symbol, true)
+        CapsuleExposure.release("B1", symbol, false)
+    }
+
+    // ================= UI / API =================
+
+    fun panelExtra(): JSONObject {
+        val p = prefs ?: Platform.prefs()
+        val root = JSONObject()
+        root.put("algorithm", B1PumpDumpLogic.ALGORITHM)
+        root.put("maxOpen", p.b1cMaxOpen)
+        root.put("riskPct", p.b1cPumpRiskPct)
+        root.put("freeSlots", freeSlots())
+        root.put("scanText", lastPassInfo)
+        root.put("lastScanMs", lastScanMs)
+        root.put("nextScanMs", nextScanMs)
+        val ca = JSONArray()
+        val active = candidates.sortedWith(compareByDescending<Candidate> { it.detection.strong }
+            .thenByDescending { it.detection.volRatio }).map { c ->
+            JSONObject().put("symbol", c.detection.symbol).put("type", c.detection.typeRu)
+                .put("movePct", c.detection.movePct).put("volRatio", c.detection.volRatio)
+                .put("rsi", c.detection.rsi).put("stage", c.stage).put("reason", c.reason)
+                .put("strong", c.detection.strong)
+        }
+        val watch = watches.map { d -> JSONObject().put("symbol", d.symbol).put("type", d.typeRu)
+            .put("movePct", d.movePct).put("volRatio", d.volRatio).put("rsi", d.rsi)
+            .put("stage", "WATCH").put("reason", "только наблюдение").put("strong", false) }
+        (active + watch).take(UI_CANDIDATES_CAP).forEach { ca.put(it) }
+        root.put("candidateList", ca)
+        val pa = JSONArray()
+        positions.forEach { pos ->
+            val price = lastPrices[pos.symbol] ?: pos.entry
+            pa.put(JSONObject().put("symbol", pos.symbol)
+                .put("side", if (pos.longSide) "LONG" else "SHORT")
+                .put("strong", pos.strong).put("entry", pos.entry).put("stop", pos.stop)
+                .put("tp1", pos.tp1).put("tp2", pos.tp2).put("qty", pos.qty)
+                .put("r", B1PumpDumpLogic.mfeR(pos.longSide, pos.entry, pos.riskAbs, price))
+                .put("trail", pos.trailActive).put("stage", pos.stage))
+        }
+        root.put("openList", pa)
+        return root
     }
 
     fun journal(): List<String> {
         val p = prefs ?: return emptyList()
-        val arr = runCatching { JSONArray(p.b1cJournal) }.getOrElse { return emptyList() }
+        val arr = runCatching { JSONArray(p.b1cPumpJournal) }.getOrElse { JSONArray() }
         val out = ArrayList<String>()
         val f = java.text.SimpleDateFormat("dd.MM HH:mm:ss", java.util.Locale.US)
         for (i in arr.length() - 1 downTo 0) {
@@ -599,48 +533,121 @@ object B1Capsule {
         return out
     }
 
-    // ================= СТОЙКОСТЬ =================
+    private fun logSkip(c: Candidate, text: String) {
+        log("ПРОПУСК", c.detection.symbol, text)
+    }
 
-    private fun persist() {
+    private fun logErrorThrottled(where: String, error: Throwable) {
+        val now = System.currentTimeMillis()
+        if (now - lastErrorLogMs < 5L * 60_000L) return
+        lastErrorLogMs = now
+        log("ОШИБКА", "—", "$where: ${error.javaClass.simpleName}: ${error.message}")
+    }
+
+    private fun log(kind: String, symbol: String, text: String) {
         val p = prefs ?: return
-        val arr = JSONArray()
-        for (x in positions) {
-            val o = JSONObject()
-            o.put("id", x.id); o.put("s", x.symbol); o.put("e", x.entry)
-            o.put("sl", x.sl); o.put("tp1", x.tp1); o.put("tp2", x.tp2)
-            o.put("q", x.qty); o.put("fl", x.fracLeft); o.put("st", x.stage)
-            o.put("b", x.bornMs); o.put("lv", x.level); o.put("rp", x.riskPct)
-            o.put("rz", x.realized); o.put("ln", x.long)   // Б1-4: сторона
-            arr.put(o)
+        synchronized(logLock) {
+            val arr = runCatching { JSONArray(p.b1cPumpJournal) }.getOrElse { JSONArray() }
+            arr.put(JSONObject().put("ts", System.currentTimeMillis()).put("k", kind)
+                .put("s", symbol).put("t", text))
+            while (arr.length() > JOURNAL_CAP) arr.remove(0)
+            p.b1cPumpJournal = arr.toString()
         }
-        p.b1cPositions = arr.toString()
-        p.b1cTodayNet = todayNet
-        p.b1cClosedToday = closedToday
+    }
+
+    // ================= СТОЙКОСТЬ НОВОЙ ЭПОХИ =================
+
+    private suspend fun persist() {
+        val p = prefs ?: return
+        diskLock.withLock {
+            val root = JSONObject().put("version", STATE_VERSION)
+                .put("algorithm", B1PumpDumpLogic.ALGORITHM).put("day", dayKey)
+                .put("todayNet", todayNet).put("closedToday", closedToday)
+            val pa = JSONArray()
+            positions.forEach { x ->
+                pa.put(JSONObject().put("id", x.id).put("s", x.symbol).put("ln", x.longSide)
+                    .put("strong", x.strong).put("event", x.eventId).put("e", x.entry)
+                    .put("is", x.initialStop).put("sl", x.stop).put("t1", x.tp1).put("t2", x.tp2)
+                    .put("q", x.qty).put("iq", x.initQty).put("ra", x.riskAbs).put("st", x.stage)
+                    .put("ta", x.trailActive).put("pk", x.peak).put("tr", x.trough)
+                    .put("rz", x.realizedNet).put("fn", x.fundingNet).put("mfe", x.mfeR).put("mae", x.maeR)
+                    .put("b", x.bornMs).put("lp", x.lastProgressMs).put("nf", x.nextFundingMs)
+                    .put("lf", x.lastFundingMs).put("mp", x.movePct).put("vr", x.volRatio).put("rsi", x.rsi))
+            }
+            root.put("positions", pa)
+            val ca = JSONArray()
+            candidates.forEach { x ->
+                val d = x.detection
+                ca.put(JSONObject().put("kind", d.kind.name).put("s", d.symbol).put("sb", d.signalBarMs)
+                    .put("price", d.price).put("rsi", d.rsi).put("vr", d.volRatio).put("mp", d.movePct)
+                    .put("atr", d.atr15).put("eh", x.eventHigh).put("el", x.eventLow)
+                    .put("created", x.createdMs).put("expires", x.expiresMs).put("last5", x.last5BarMs)
+                    .put("cc", x.confirmationClose).put("cm", x.confirmationMs)
+                    .put("stage", x.stage).put("reason", x.reason))
+            }
+            root.put("candidates", ca)
+            root.put("seen", JSONObject(seenEvents))
+            root.put("cooldown", JSONObject(cooldownUntil))
+            p.b1cPumpState = root.toString()
+            p.b1cPumpTodayNet = todayNet
+            p.b1cPumpClosedToday = closedToday
+        }
     }
 
     private fun restore() {
         val p = prefs ?: return
-        val arr = runCatching { JSONArray(p.b1cPositions) }.getOrElse { JSONArray() }
-        val out = ArrayList<Position>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            out += Position(o.optString("id"), o.optString("s"), o.optDouble("e"),
-                o.optDouble("sl"), o.optDouble("tp1"), o.optDouble("tp2"),
-                o.optDouble("q"), o.optDouble("fl", 1.0), o.optInt("st"),
-                o.optLong("b"), o.optDouble("lv"), o.optDouble("rp"), o.optDouble("rz"),
-                o.optBoolean("ln", true))
+        val root = runCatching { JSONObject(p.b1cPumpState) }.getOrElse { return }
+        if (root.optString("algorithm") != B1PumpDumpLogic.ALGORITHM) return
+        dayKey = root.optString("day")
+        todayNet = root.optDouble("todayNet", 0.0)
+        closedToday = root.optInt("closedToday", 0)
+        val restored = ArrayList<Position>()
+        val pa = root.optJSONArray("positions") ?: JSONArray()
+        for (i in 0 until pa.length()) {
+            val o = pa.optJSONObject(i) ?: continue
+            val pos = Position(o.optString("id"), o.optString("s"), o.optBoolean("ln"),
+                o.optBoolean("strong"), o.optString("event"), o.optDouble("e"), o.optDouble("is"),
+                o.optDouble("sl"), o.optDouble("t1"), o.optDouble("t2"), o.optDouble("q"),
+                o.optDouble("iq"), o.optDouble("ra"), o.optInt("st"), o.optBoolean("ta"),
+                o.optDouble("pk", o.optDouble("e")), o.optDouble("tr", o.optDouble("e")),
+                o.optDouble("rz"), o.optDouble("fn"), o.optDouble("mfe"), o.optDouble("mae"),
+                o.optLong("b"), o.optLong("lp", o.optLong("b")), o.optLong("nf"), o.optLong("lf"),
+                o.optDouble("mp"), o.optDouble("vr"), o.optDouble("rsi"))
+            if (pos.entry > 0.0 && pos.stop > 0.0 && pos.qty > 0.0 && pos.riskAbs > 0.0) restored += pos
         }
-        positions = out
-        todayNet = p.b1cTodayNet
-        closedToday = p.b1cClosedToday
-        // R391: перерегистрация занятых слотов после рестарта
-        out.forEach { CapsuleExposure.rehydrate("B1", it.symbol, it.long) }
+        positions = restored
+        restored.forEach { CapsuleExposure.rehydrate("B1", it.symbol, true); CapsuleExposure.rehydrate("B1", it.symbol, false) }
+        val restoredCandidates = ArrayList<Candidate>()
+        val ca = root.optJSONArray("candidates") ?: JSONArray()
+        for (i in 0 until ca.length()) {
+            val o = ca.optJSONObject(i) ?: continue
+            val kind = runCatching { B1PumpDumpLogic.Kind.valueOf(o.optString("kind")) }.getOrNull() ?: continue
+            val d = B1PumpDumpLogic.Detection(o.optString("s"), kind, o.optLong("sb"),
+                o.optDouble("price"), o.optDouble("rsi"), o.optDouble("vr"), o.optDouble("mp"),
+                o.optDouble("atr"), o.optDouble("eh"), o.optDouble("el"))
+            if (d.symbol.isBlank() || d.atr15 <= 0.0) continue
+            restoredCandidates += Candidate(d, o.optLong("created"), o.optLong("expires"),
+                o.optDouble("eh"), o.optDouble("el"), o.optLong("last5"), o.optDouble("cc"),
+                o.optLong("cm"), o.optString("stage", "WAIT_5M"), o.optString("reason"))
+        }
+        candidates = restoredCandidates
+        seenEvents = jsonLongMap(root.optJSONObject("seen"))
+        cooldownUntil = jsonLongMap(root.optJSONObject("cooldown"))
+        rollDay(System.currentTimeMillis())
+    }
+
+    private fun jsonLongMap(o: JSONObject?): Map<String, Long> {
+        if (o == null) return emptyMap()
+        val out = HashMap<String, Long>()
+        o.keys().forEach { k -> out[k] = o.optLong(k, 0L) }
+        return out
     }
 
     private fun fmt(v: Double): String {
         val a = abs(v)
         val d = when { a >= 100 -> 2; a >= 1 -> 4; a >= 0.01 -> 6; else -> 8 }
-        return "%.${d}f".format(v)
+        return String.format(java.util.Locale.US, "%.${d}f", v)
     }
-    private fun fmtS(v: Double): String = (if (v >= 0) "+" else "") + "%.2f".format(v)
+    private fun fmt2(v: Double): String = String.format(java.util.Locale.US, "%.2f", v)
+    private fun signed(v: Double): String = (if (v >= 0) "+" else "") + fmt2(v)
 }
