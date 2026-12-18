@@ -12,8 +12,8 @@ android {
         applicationId = "com.cryptobot.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 435
-        versionName = "7.18.26"
+        versionCode = 436
+        versionName = "7.18.27"
         // Единственное боевое ABI устройства Ali. Исходная viewer-зачистка
         // сохранена; оптимизация байткода временно отключена до device smoke-test.
         ndk { abiFilters += "arm64-v8a" }

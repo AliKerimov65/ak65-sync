@@ -1189,10 +1189,36 @@ class Prefs(
         get() = plain.getBoolean("b3c_enabled", true)
         set(v) = plain.edit().putBoolean("b3c_enabled", v).apply()
 
-    /** Лимит одновременно открытых монет капсулы Б3 (ручной 1–5, дефолт 2 — §8.2). */
+    /** AEGIS: одновременно открытых скальпов (ручной 1–2, дефолт 2). */
     var b3cMaxOpen: Int
-        get() = plain.getInt("b3c_max_open", 2)
-        set(v) = plain.edit().putInt("b3c_max_open", v.coerceIn(1, 5)).apply()
+        get() = plain.getInt("b3c_max_open", 2).coerceIn(1, 2)
+        set(v) = plain.edit().putInt("b3c_max_open", v.coerceIn(1, 2)).apply()
+
+    /** Риск на скальп, доля equity: 0.003 = 0,3%. */
+    var b3cRiskPct: Double
+        get() = java.lang.Double.longBitsToDouble(
+            plain.getLong("b3c_aegis_risk", java.lang.Double.doubleToLongBits(0.003)))
+        set(v) = plain.edit().putLong("b3c_aegis_risk",
+            java.lang.Double.doubleToRawLongBits(v.coerceIn(0.0015, 0.008))).apply()
+
+    /** Ручной потолок эффективного плеча; перед ENTRY сверяется с лимитом инструмента Bybit. */
+    var b3cMaxLeverage: Double
+        get() = java.lang.Double.longBitsToDouble(
+            plain.getLong("b3c_max_leverage", java.lang.Double.doubleToLongBits(4.0)))
+        set(v) = plain.edit().putLong("b3c_max_leverage",
+            java.lang.Double.doubleToRawLongBits(v.coerceIn(1.0, 100.0))).apply()
+
+    /** Дневной стоп AEGIS, доля стартового equity: 0.015 = 1,5%. */
+    var b3cDailyLossPct: Double
+        get() = java.lang.Double.longBitsToDouble(
+            plain.getLong("b3c_daily_loss", java.lang.Double.doubleToLongBits(0.015)))
+        set(v) = plain.edit().putLong("b3c_daily_loss",
+            java.lang.Double.doubleToRawLongBits(v)).apply()
+
+    /** Паузы после стопа и маркер алгоритма, переживающие restart. */
+    var b3cRiskState: String
+        get() = plain.getString("b3c_risk_state", "{}") ?: "{}"
+        set(v) = plain.edit().putString("b3c_risk_state", v).apply()
 
     /** true — лимит депозита капсулы Б3 авто (кошелёк Bybit через WalletMirror);
      *  false — ручной [b3cDepositManualUsdt]. */

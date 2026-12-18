@@ -50,13 +50,13 @@ private fun rcColor(v: Double): Color = if (v >= 0) RcGreen else RcRed
 private fun rcLabel(id: String): String = when (id) {
     "b1" -> "Б1 · Pump/Dump Reversal"
     "b2" -> "Б2 · VWAP/EMA Pullback"
-    "b3" -> "Б3 · Свип-снайпер"
+    "b3" -> "Б3 · AEGIS Scalper"
     else -> "Б4 · Лимитник"
 }
 private fun rcChip(id: String): String = when (id) {
     "b1" -> "Б1 · Pump/Dump"
     "b2" -> "Б2 · VWAP/EMA Pullback"
-    "b3" -> "Б3 · Свип-снайпер"
+    "b3" -> "Б3 · AEGIS Scalper"
     else -> "Б4 · Лимитник"
 }
 private fun rcStrings(a: JSONArray?): List<String> {
@@ -191,6 +191,7 @@ private fun RemoteCapsuleSection(c: JSONObject, id: String, onToggle: (String, B
             color = RcMuted, style = MaterialTheme.typography.bodySmall)
         if (id == "b1") B1PumpDumpControls(c)
         if (id == "b2") B2VwapEmaControls(c)
+        if (id == "b3") B3AegisControls(c)
         Spacer(Modifier.height(8.dp))
         Text("📒 Журнал капсулы", color = RcBlue, fontWeight = FontWeight.Bold,
             style = MaterialTheme.typography.bodySmall)
@@ -424,6 +425,140 @@ private fun B2VwapEmaControls(c: JSONObject) {
                         scope.launch {
                             closingId = id
                             val result = RemotePanel.post("/api/b2", mapOf("action" to "close", "id" to id))
+                            messageError = result.isFailure
+                            message = if (result.isFailure) result.exceptionOrNull()?.message ?: "Ошибка закрытия"
+                            else "${o.optString("symbol")}: команда закрытия выполнена на VPS"
+                            closingId = ""
+                        }
+                    }, enabled = closingId.isBlank(), modifier = Modifier.fillMaxWidth()) {
+                        Text(if (closingId == id) "Закрытие на VPS…" else "Закрыть монету на VPS")
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+/** Б3 AEGIS: настройки хранятся на VPS; открытый qty и фактическое плечо задним числом не меняются. */
+@Composable
+private fun B3AegisControls(c: JSONObject) {
+    val scope = rememberCoroutineScope()
+    var slots by remember { mutableStateOf(c.optInt("maxOpen", 2).coerceIn(1, 2)) }
+    var equity by remember { mutableStateOf(rcInput(c.optDouble("equityManual", 10000.0))) }
+    var risk by remember { mutableStateOf(rcInput(c.optDouble("riskPct", 0.3))) }
+    var leverage by remember { mutableStateOf(rcInput(c.optDouble("maxLeverage", 4.0))) }
+    var dailyLoss by remember { mutableStateOf(c.optDouble("dailyLossPct", 1.5)) }
+    var message by remember { mutableStateOf("") }
+    var messageError by remember { mutableStateOf(false) }
+    var closingId by remember { mutableStateOf("") }
+    androidx.compose.runtime.LaunchedEffect(c.optInt("maxOpen", 2)) { slots = c.optInt("maxOpen", 2).coerceIn(1, 2) }
+    androidx.compose.runtime.LaunchedEffect(c.optDouble("equityManual", 10000.0)) { equity = rcInput(c.optDouble("equityManual", 10000.0)) }
+    androidx.compose.runtime.LaunchedEffect(c.optDouble("riskPct", 0.3)) { risk = rcInput(c.optDouble("riskPct", 0.3)) }
+    androidx.compose.runtime.LaunchedEffect(c.optDouble("maxLeverage", 4.0)) { leverage = rcInput(c.optDouble("maxLeverage", 4.0)) }
+    androidx.compose.runtime.LaunchedEffect(c.optDouble("dailyLossPct", 1.5)) { dailyLoss = c.optDouble("dailyLossPct", 1.5) }
+
+    Spacer(Modifier.height(8.dp))
+    Text(c.optString("strategy", "AEGIS · sweep + EMA pullback"), color = RcBlue,
+        fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+    Text(c.optString("scanText", "Сканер ожидает первый проход"), color = RcMuted,
+        style = MaterialTheme.typography.labelSmall)
+    Text("Эквити сейчас: ${rcFmt(c.optDouble("equityCurrent"))} USDT · день ${rcSigned(c.optDouble("todayNet"))} USDT · " +
+        "лимит ${rcFmt(c.optDouble("dailyLossLimit"))} USDT", color = RcMuted,
+        style = MaterialTheme.typography.bodySmall)
+    Text("Вход по ask/bid с taker-моделью · полный TP 1,4R · cooldown после стопа 8 минут. " +
+        "Плечо ограничивает номинал, но не умножает прибыль при неизменном qty.",
+        color = RcMuted, style = MaterialTheme.typography.labelSmall)
+    if (c.optBoolean("dailyHalt")) Text("Дневной стоп активен: новые входы закрыты, MANAGE продолжается.",
+        color = RcRed, style = MaterialTheme.typography.bodySmall)
+
+    Text("Слоты · ${c.optInt("freeSlots")} свободно из $slots", color = RcMuted,
+        style = MaterialTheme.typography.labelSmall)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        (1..2).forEach { n -> FilterChip(selected = slots == n, onClick = { slots = n },
+            modifier = Modifier.weight(1f), label = { Text("$n") }) }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(value = equity, onValueChange = { equity = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+            modifier = Modifier.weight(1f), singleLine = true, label = { Text("SIM-эквити, USDT") })
+        OutlinedTextField(value = risk, onValueChange = { risk = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+            modifier = Modifier.weight(1f), singleLine = true, label = { Text("Риск, %") })
+    }
+    OutlinedTextField(value = leverage, onValueChange = { leverage = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+        modifier = Modifier.fillMaxWidth(), singleLine = true,
+        label = { Text("Потолок плеча, × (лимит Bybit проверяется)") })
+    Text("Дневной стоп", color = RcMuted, style = MaterialTheme.typography.labelSmall)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf(1.0 to "−1%", 1.5 to "−1,5%", 2.0 to "−2%").forEach { (value, label) ->
+            FilterChip(selected = kotlin.math.abs(dailyLoss - value) < 0.01, onClick = { dailyLoss = value },
+                modifier = Modifier.weight(1f), label = { Text(label) })
+        }
+    }
+    Button(onClick = {
+        val eq = equity.replace(',', '.').toDoubleOrNull()
+        val rp = risk.replace(',', '.').toDoubleOrNull()
+        val lev = leverage.replace(',', '.').toDoubleOrNull()
+        when {
+            eq == null || !eq.isFinite() || eq <= 0.0 -> { message = "Эквити должен быть больше нуля"; messageError = true }
+            rp == null || !rp.isFinite() || rp < 0.15 || rp > 0.8 -> { message = "Риск должен быть 0,15–0,80%"; messageError = true }
+            lev == null || !lev.isFinite() || lev < 1.0 || lev > 100.0 -> { message = "Плечо должно быть 1–100×"; messageError = true }
+            else -> scope.launch {
+                val result = RemotePanel.post("/api/b3", mapOf("action" to "set", "equity" to eq.toString(),
+                    "risk" to rp.toString(), "leverage" to lev.toString(),
+                    "dailyLoss" to dailyLoss.toString(), "slots" to slots.toString()))
+                messageError = result.isFailure
+                message = if (result.isFailure) result.exceptionOrNull()?.message ?: "Ошибка сохранения"
+                else "Настройки AEGIS сохранены на VPS"
+            }
+        }
+    }, modifier = Modifier.fillMaxWidth()) { Text("Сохранить настройки Б3 на VPS") }
+    if (message.isNotBlank()) Text(message, color = if (messageError) RcRed else RcGreen,
+        style = MaterialTheme.typography.labelSmall)
+
+    Spacer(Modifier.height(8.dp))
+    Text("Открытые монеты · ${c.optJSONArray("openList")?.length() ?: 0}", color = RcBlue,
+        fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+    val open = c.optJSONArray("openList")
+    if (open == null || open.length() == 0) {
+        Text("Открытых монет нет. Фильтр не создаёт сделку без закрытого sweep/pullback.",
+            color = RcMuted, style = MaterialTheme.typography.labelSmall)
+    } else {
+        for (i in 0 until open.length()) {
+            val o = open.optJSONObject(i) ?: continue
+            val id = o.optString("id"); val side = o.optString("side"); val net = o.optDouble("net")
+            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(o.optString("symbol"), modifier = Modifier.weight(1f),
+                            fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                        Text("$side · ${o.optString("setup")}", color = if (side == "LONG") RcGreen else RcRed,
+                            fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("Нетто с оценкой выхода: ${rcSigned(net)} USDT", color = rcColor(net),
+                        fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                    Row {
+                        Text("Вход ${rcPrice(o.optDouble("entry"))}", modifier = Modifier.weight(1f),
+                            color = RcMuted, style = MaterialTheme.typography.labelSmall)
+                        Text("Сейчас ${rcPrice(o.optDouble("price"))}", color = RcMuted,
+                            style = MaterialTheme.typography.labelSmall)
+                    }
+                    Row {
+                        Text("SL ${rcPrice(o.optDouble("sl"))}", modifier = Modifier.weight(1f),
+                            color = RcRed, style = MaterialTheme.typography.labelSmall)
+                        Text("TP ${rcPrice(o.optDouble("tp"))}", color = RcGreen,
+                            style = MaterialTheme.typography.labelSmall)
+                    }
+                    Text("Qty ${rcPrice(o.optDouble("qty"))} · номинал ${rcFmt(o.optDouble("notional"))} USDT · " +
+                        "маржа ${rcFmt(o.optDouble("margin"))} USDT · плечо ${rcFmt(o.optDouble("leverage"))}×",
+                        color = RcMuted, style = MaterialTheme.typography.labelSmall)
+                    Text("MFE ${rcFmt(o.optDouble("mfeR"))}R · MAE ${rcFmt(o.optDouble("maeR"))}R · " +
+                        "шум ${o.optInt("score")} · time-stop ${rcDuration(o.optLong("timeLeftSec"))} · " +
+                        "цена ${o.optLong("priceAgeSec")} с назад", color = RcMuted,
+                        style = MaterialTheme.typography.labelSmall)
+                    Button(onClick = {
+                        scope.launch {
+                            closingId = id
+                            val result = RemotePanel.post("/api/b3", mapOf("action" to "close", "id" to id))
                             messageError = result.isFailure
                             message = if (result.isFailure) result.exceptionOrNull()?.message ?: "Ошибка закрытия"
                             else "${o.optString("symbol")}: команда закрытия выполнена на VPS"

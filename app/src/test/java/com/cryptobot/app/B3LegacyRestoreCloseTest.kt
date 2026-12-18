@@ -7,6 +7,7 @@ import com.cryptobot.app.scanner.ScannerTfStats
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Proxy
@@ -106,7 +107,8 @@ class B3LegacyRestoreCloseTest {
                 .apply { isAccessible = true }.invoke(B3Capsule)
             val pos = B3Capsule.positions.single()
             assertEquals(1.2, pos.riskPct0, 1e-9)
-            assertEquals(15, pos.tfMin)
+            assertEquals(1, pos.tfMin)
+            assertTrue(pos.legacy)
             assertEquals("R398-DOGE", pos.eventId)
             assertEquals(0.0, pos.mfeR, 0.0)
             assertEquals(0.0, pos.maeR, 0.0)
@@ -121,7 +123,10 @@ class B3LegacyRestoreCloseTest {
             listOf("rp", "mfe", "mae", "fund", "fees").forEach {
                 assertTrue(saved.getDouble(it).isFinite())
             }
+            assertEquals("AEGIS_SCALP", JSONObject(p.b3cRiskState).getString("strategy"))
+            assertEquals("[]", p.b3cCandidates)
             assertTrue(B3Capsule.manualCloseAt(p, pos.id, 101.0, 20_000L))
+            assertFalse(B3Capsule.manualCloseAt(p, pos.id, 101.0, 20_001L))
             assertTrue(B3Capsule.positions.isEmpty())
             assertEquals(1, B3Capsule.closedToday)
             assertTrue(B3Capsule.todayNet.isFinite())
@@ -130,17 +135,15 @@ class B3LegacyRestoreCloseTest {
                 assertTrue(trade.getDouble(it).isFinite())
             }
             assertEquals("R398-DOGE", trade.getString("event"))
-            assertEquals(15, trade.getInt("tf"))
+            assertEquals(1, trade.getInt("tf"))
             assertEquals("РУЧНОЕ", trade.getString("reason"))
-            val tfStat = ScannerTfStats.fromJson(p.scannerTfStatsJson)["B3|15"]!!
+            val tfStat = ScannerTfStats.fromJson(p.scannerTfStatsJson)["B3|1"]!!
             assertEquals(1, tfStat.closed)
             assertEquals(if (trade.getDouble("net") > 0.0) 1 else 0, tfStat.wins)
             assertEquals(trade.getDouble("net"), tfStat.pnl, 1e-9)
         } finally {
             B3Capsule::class.java.getDeclaredField("positions").apply { isAccessible = true }
                 .set(B3Capsule, emptyList<B3Capsule.Position>())
-            B3Capsule::class.java.getDeclaredField("activeCandidates").apply { isAccessible = true }
-                .set(B3Capsule, emptyList<B3Capsule.Candidate>())
             val handled = B3Capsule::class.java.getDeclaredField("handledEvents")
                 .apply { isAccessible = true }.get(B3Capsule) as MutableSet<String>
             handled.clear()

@@ -19,6 +19,9 @@ data class Ticker(
     val markPrice: Double = 0.0,
     val indexPrice: Double = 0.0,
     val openInterestValue: Double = 0.0,
+    val openInterest: Double = 0.0,
+    val bid1Size: Double = 0.0,
+    val ask1Size: Double = 0.0,
 ) {
     /** Спред стакана, % от середины (0 — нет данных). */
     val spreadPct: Double

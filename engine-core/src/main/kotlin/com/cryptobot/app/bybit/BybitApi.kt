@@ -309,6 +309,9 @@ class BybitApi(
                 markPrice = bybitFiniteDouble(o.optString("markPrice", "0")),
                 indexPrice = bybitFiniteDouble(o.optString("indexPrice", "0")),
                 openInterestValue = bybitFiniteDouble(o.optString("openInterestValue", "0")),
+                openInterest = bybitFiniteDouble(o.optString("openInterest", "0")),
+                bid1Size = bybitFiniteDouble(o.optString("bid1Size", "0")),
+                ask1Size = bybitFiniteDouble(o.optString("ask1Size", "0")),
             )
         }.filter { it.lastPrice > 0 }
     }
@@ -351,6 +354,39 @@ class BybitApi(
             out += o.optString("openInterest", "0").toDoubleOrNull() ?: 0.0
         }
         return out  // Bybit отдаёт от новых к старым — не переворачиваем
+    }
+
+    data class OpenInterestPoint(val timeMs: Long, val openInterest: Double)
+    data class TradeTick(val timeMs: Long, val price: Double, val qty: Double, val buy: Boolean)
+
+    /** Б3 AEGIS: временные точки OI для каскада ликвидаций и OI-trap. */
+    suspend fun openInterestPoints(symbol: String, intervalTime: String = "5min", limit: Int = 24,
+                                   category: String = "linear"): List<OpenInterestPoint> {
+        val result = get("/v5/market/open-interest", mapOf(
+            "category" to category, "symbol" to symbol,
+            "intervalTime" to intervalTime, "limit" to limit.coerceIn(1, 200).toString()))
+        val list = result.optJSONArray("list") ?: return emptyList()
+        return (0 until list.length()).mapNotNull { i ->
+            val o = list.optJSONObject(i) ?: return@mapNotNull null
+            val ts = o.optString("timestamp", "0").toLongOrNull() ?: 0L
+            val oi = bybitFiniteDouble(o.optString("openInterest", "0"))
+            if (ts > 0L && oi > 0.0) OpenInterestPoint(ts, oi) else null
+        }.sortedBy { it.timeMs }
+    }
+
+    /** Б3 AEGIS: публичная лента тейкер-сделок Bybit, без WS и без другой биржи. */
+    suspend fun recentTrades(symbol: String, limit: Int = 60, category: String = "linear"): List<TradeTick> {
+        val result = get("/v5/market/recent-trade", mapOf(
+            "category" to category, "symbol" to symbol, "limit" to limit.coerceIn(1, 1000).toString()))
+        val list = result.optJSONArray("list") ?: return emptyList()
+        return (0 until list.length()).mapNotNull { i ->
+            val o = list.optJSONObject(i) ?: return@mapNotNull null
+            val ts = o.optString("time", "0").toLongOrNull() ?: 0L
+            val price = bybitFiniteDouble(o.optString("price", "0"))
+            val qty = bybitFiniteDouble(o.optString("size", "0"))
+            if (ts > 0L && price > 0.0 && qty > 0.0)
+                TradeTick(ts, price, qty, o.optString("side").equals("Buy", ignoreCase = true)) else null
+        }.sortedBy { it.timeMs }
     }
 
     /**
@@ -497,6 +533,7 @@ class BybitApi(
         val maxMktOrderQty: Double,  // максимальный объём РЫНОЧНОГО ордера (lotSizeFilter.maxMktOrderQty)
         val qtyStep: Double,         // шаг объёма (lotSizeFilter.qtyStep)
         val minNotionalValue: Double,// минимальный номинал ордера, USDT (lotSizeFilter.minNotionalValue)
+        val fundingIntervalMinutes: Int = 0, // fundingInterval, минуты; 0 — не указано
     )
 
     /**
@@ -531,6 +568,7 @@ class BybitApi(
             maxMktOrderQty = minOf(maxMkt, maxQty),
             qtyStep = qtyStep,
             minNotionalValue = num(lf, "minNotionalValue") ?: 0.0,
+            fundingIntervalMinutes = o.optInt("fundingInterval", 0),
         )
     }
 

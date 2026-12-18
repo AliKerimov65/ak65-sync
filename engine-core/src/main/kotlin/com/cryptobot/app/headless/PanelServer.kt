@@ -62,6 +62,7 @@ object PanelServer {
         srv.createContext("/api/toggle") { ex -> guarded(ex) { handleToggle(ex) } }
         srv.createContext("/api/b1") { ex -> guarded(ex) { handleB1(ex) } }
         srv.createContext("/api/b2") { ex -> guarded(ex) { handleB2(ex) } }
+        srv.createContext("/api/b3") { ex -> guarded(ex) { handleB3(ex) } }
         srv.createContext("/api/import") { ex -> guarded(ex) { handleImport(ex) } }
         srv.createContext("/api/restart") { ex -> guarded(ex) { handleRestart(ex) } }
         srv.createContext("/api/ihg") { ex -> guarded(ex) { handleIhg(ex) } }
@@ -184,6 +185,47 @@ object PanelServer {
                     ?: run { jsonError(ex, 400, "position id required"); return }
                 val closed = runCatching {
                     runBlocking { withTimeoutOrNull(15_000) { B2Capsule.manualClose(p, id) } }
+                }.getOrNull() == true
+                if (!closed) { jsonError(ex, 409, "Позиция уже закрыта или свежая MAINNET-цена недоступна"); return }
+                respond(ex, 200, JSONObject().put("ok", true).put("closed", id).toString(),
+                    "application/json; charset=utf-8")
+            }
+            else -> jsonError(ex, 400, "unknown action")
+        }
+    }
+
+    // ---------------- Б3 AEGIS: equity, риск, плечо, дневной стоп, слоты ----------------
+
+    private fun handleB3(ex: HttpExchange) {
+        if (ex.requestMethod != "POST") { jsonError(ex, 405, "method"); return }
+        val p = Platform.prefs()
+        when (queryParam(ex, "action") ?: "set") {
+            "set" -> {
+                queryParam(ex, "equity")?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let {
+                    p.b3cDepositManualUsdt = it.coerceAtMost(1_000_000_000.0); p.b3cDepositAuto = false
+                }
+                queryParam(ex, "risk")?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let {
+                    p.b3cRiskPct = (it / 100.0).coerceIn(0.0015, 0.008)
+                }
+                queryParam(ex, "leverage")?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let {
+                    p.b3cMaxLeverage = it.coerceIn(1.0, 100.0)
+                }
+                queryParam(ex, "dailyLoss")?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let {
+                    p.b3cDailyLossPct = when {
+                        it <= 1.25 -> 0.01; it <= 1.75 -> 0.015; else -> 0.02
+                    }
+                }
+                queryParam(ex, "slots")?.toIntOrNull()?.let { p.b3cMaxOpen = it.coerceIn(1, 2) }
+                respond(ex, 200, JSONObject().put("ok", true)
+                    .put("equityManual", p.b3cDepositManualUsdt).put("riskPct", p.b3cRiskPct * 100.0)
+                    .put("maxLeverage", p.b3cMaxLeverage).put("dailyLossPct", p.b3cDailyLossPct * 100.0)
+                    .put("maxOpen", p.b3cMaxOpen).toString(), "application/json; charset=utf-8")
+            }
+            "close" -> {
+                val id = queryParam(ex, "id")?.takeIf { it.isNotBlank() }
+                    ?: run { jsonError(ex, 400, "position id required"); return }
+                val closed = runCatching {
+                    runBlocking { withTimeoutOrNull(15_000) { B3Capsule.manualClose(p, id) } }
                 }.getOrNull() == true
                 if (!closed) { jsonError(ex, 409, "Позиция уже закрыта или свежая MAINNET-цена недоступна"); return }
                 respond(ex, 200, JSONObject().put("ok", true).put("closed", id).toString(),
@@ -507,8 +549,9 @@ object PanelServer {
         capsuleJson(sb, "b2", "Б2 · VWAP/EMA Pullback", prefs.b2cEnabled,
             B2Capsule.todayNet, B2Capsule.closedToday, B2Capsule.positions.size, B2Capsule.journal(),
             B2Capsule.panelExtra()).append(',')
-        capsuleJson(sb, "b3", "Б3 · Капсула", prefs.b3cEnabled,
-            B3Capsule.todayNet, B3Capsule.closedToday, B3Capsule.positions.size, B3Capsule.journal()).append(',')
+        capsuleJson(sb, "b3", "Б3 · AEGIS Scalper", prefs.b3cEnabled,
+            B3Capsule.todayNet, B3Capsule.closedToday, B3Capsule.positions.size, B3Capsule.journal(),
+            B3Capsule.panelExtra()).append(',')
         capsuleJson(sb, "b4", "Б4 · Капсула", prefs.b4cEnabled,
             B4Capsule.todayNet, B4Capsule.closedToday, B4Capsule.positions.size, B4Capsule.journal()).append(',')
         ihgJson(sb).append(',')
