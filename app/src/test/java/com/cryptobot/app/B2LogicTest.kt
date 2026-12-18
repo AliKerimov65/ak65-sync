@@ -50,14 +50,16 @@ class B2LogicTest {
     @Test fun `LONG и SHORT соответствуют VWAP EMA pullback на закрытых 1m`() {
         val long = B2Logic.detect(ticker(), signalBars(true))
         assertEquals(long.reason, "ACCEPTED", long.stage)
-        assertTrue(long.signal!!.longSide)
-        assertEquals("TESTUSDT|L|${109 * 60_000L}", long.signal.eventId)
-        assertEquals(109 * 60_000L, long.signal.signalBarMs)
+        val longSignal = long.signal!!
+        assertTrue(longSignal.longSide)
+        assertEquals("TESTUSDT|L|${109 * 60_000L}", longSignal.eventId)
+        assertEquals(109 * 60_000L, longSignal.signalBarMs)
 
         val short = B2Logic.detect(ticker(), signalBars(false))
         assertEquals(short.reason, "ACCEPTED", short.stage)
-        assertFalse(short.signal!!.longSide)
-        assertEquals("TESTUSDT|S|${109 * 60_000L}", short.signal.eventId)
+        val shortSignal = short.signal!!
+        assertFalse(shortSignal.longSide)
+        assertEquals("TESTUSDT|S|${109 * 60_000L}", shortSignal.eventId)
     }
 
     @Test fun `объем ниже 1_2 и отсутствие RSI кросса не создают сигнал`() {

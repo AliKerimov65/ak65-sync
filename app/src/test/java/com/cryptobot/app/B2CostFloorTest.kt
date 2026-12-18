@@ -15,7 +15,8 @@ class B2CostFloorTest {
     @Test fun `TP 1_8 ATR выше пола 0_30 проходит`() {
         val d = B2Logic.prepareEntry(signal(0.20), 100.0, 1000.0, rules)
         assertNotNull(d.reason, d.plan)
-        assertTrue((d.plan!!.tp - d.plan.entry) / d.plan.entry >= 0.0030 - 0.00011)
+        val p = d.plan!!
+        assertTrue((p.tp - p.entry) / p.entry >= 0.0030 - 0.00011)
     }
 
     @Test fun `TP ниже 0_30 отклоняется до обращения к стакану`() {
