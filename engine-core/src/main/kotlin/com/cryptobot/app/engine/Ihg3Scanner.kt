@@ -27,6 +27,7 @@ class Ihg3Scanner private constructor() {
     private val nextBook = ConcurrentHashMap<String, Long>()
     private val nextTf = ConcurrentHashMap<String, Long>()
     private val revisions = ConcurrentHashMap<String, Long>()
+    private val instrumentRules = ConcurrentHashMap<String, Ihg3Rules>()
     private val _status = MutableStateFlow(Ihg3ScannerStatus())
     val status: StateFlow<Ihg3ScannerStatus> = _status
     private var started = false
@@ -81,7 +82,7 @@ class Ihg3Scanner private constructor() {
     fun removeTask(botId: String) {
         tasks.remove(botId); statuses.remove(botId)
         nextPrice.remove(botId); next1m.remove(botId); nextBook.remove(botId); nextTf.remove(botId)
-        flows[botId]?.value = null; locks.remove(botId); revisions.remove(botId)
+        flows[botId]?.value = null; locks.remove(botId); revisions.remove(botId); instrumentRules.remove(botId)
         publishStatus()
     }
 
@@ -115,11 +116,22 @@ class Ihg3Scanner private constructor() {
             var requests = 0L
             var changed = false
             try {
+                if (!instrumentRules.containsKey(task.botId)) {
+                    val r = api.instrumentRules(task.symbol, requireUsdtPerpetual = true)
+                    requests++
+                    check(r != null) { "Bybit не вернул правила USDT-перпа ${task.symbol}" }
+                    instrumentRules[task.botId] = Ihg3Rules(
+                        tickSize = r.tickSize, qtyStep = r.qtyStep,
+                        minQty = r.minOrderQty, minNotional = r.minNotionalValue,
+                    )
+                }
+                snapshot = snapshot.copy(rules = instrumentRules[task.botId])
                 if (force || now >= (nextPrice[task.botId] ?: 0L)) {
                     val ticker = api.tickers(symbol = task.symbol).firstOrNull()
                     requests++
                     if (ticker != null && ticker.lastPrice > 0) {
                         snapshot = snapshot.copy(price = ticker.lastPrice, priceAtMs = System.currentTimeMillis(),
+                            markPrice = ticker.markPrice.takeIf { it > 0 } ?: ticker.lastPrice,
                             fundingRate8h = ticker.fundingRate8hOrZero(), nextFundingMs = ticker.nextFundingTime,
                             turnover24h = ticker.turnover24h,
                             bid = if (snapshot.bookAtMs == 0L) ticker.bid1Price else snapshot.bid,

@@ -21,7 +21,7 @@ object Ihg3ScenarioLibrary {
         Template(Ihg3ScenarioCode.THIN_LIQUIDITY, "THIN_LIQUIDITY", listOf("спред/глубина/оборот проверены", "тонкий рынок запрещает вход", "не догонять цену")),
         Template(Ihg3ScenarioCode.FUNDING_EXTREME, "FUNDING_EXTREME", listOf("платящая сторона определена", "окно funding 15 минут", "funding входит в all-in BE")),
         Template(Ihg3ScenarioCode.GAP_DISASTER, "GAP / DISASTER", listOf("защита исполняется до fills", "сначала отмена pending", "taker close противоположной стороной")),
-        Template(Ihg3ScenarioCode.RESTORE_RECOVERY, "RESTORE / RECOVERY", listOf("не достраивать сделки по одному ticker", "восстановить grid TP и runner stop", "принимать только состояние BOUNDED_GRID_3_1_ADVISOR")),
+        Template(Ihg3ScenarioCode.RESTORE_RECOVERY, "RESTORE / RECOVERY", listOf("не достраивать сделки по одному ticker", "восстановить grid TP и hedge lock", "принимать только состояние FIXED_HEDGE_GRID_LOCK")),
         Template(Ihg3ScenarioCode.STAGNATION_TIMEOUT, "STAGNATION / TIMEOUT", listOf("возраст корзины проверен", "timeout закрывает всю сторону", "новый цикл только после пересчёта риска")),
         Template(Ihg3ScenarioCode.EXPOSURE_HEDGE_LIMIT, "EXPOSURE / HEDGE_LIMIT", listOf("gross и net рассчитаны", "маржа проверена перед добором", "равный убыточный lock запрещён")),
         Template(Ihg3ScenarioCode.ORDER_REJECTION, "POSTONLY / ORDER_REJECTION", listOf("ошибка ордера видна оператору", "не считать rejection исполнением", "версионный cancel/replace TP")),

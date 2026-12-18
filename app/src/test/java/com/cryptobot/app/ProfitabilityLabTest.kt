@@ -79,10 +79,12 @@ class ProfitabilityLabTest {
     }
 
     @Test
-    fun `сумма риска трёх grid ног равна плановому риску кампании`() {
+    fun `фиксированная grid нога сохраняет риск и TP на предыдущем уровне`() {
         val rules = Ihg3Rules(tickSize = 0.01, qtyStep = 0.001)
-        val legs = Ihg3Grid.plan("b", "1", Ihg3Side.LONG, 100.0, 1.0, 0.1, 1, t0, rules)
-        assertEquals(3, legs.size)
-        assertEquals(Ihg3Grid.maxPlannedLoss(100.0, 1.0, 0.1), legs.sumOf { it.riskUsdt }, 1e-12)
+        val leg = Ihg3Grid.entry("b", "1", Ihg3Side.LONG, 0, 100.0, 0.5, 0.1, t0, rules)!!
+        assertEquals(99.5, leg.limitPrice, 1e-12)
+        assertEquals(100.0, leg.tpPrice, 1e-12)
+        assertTrue(leg.riskUsdt > 0)
+        assertEquals(0.05, Ihg3Grid.maxBoundaryLoss(100.0, 0.1, 2, 0.5), 1e-12)
     }
 }

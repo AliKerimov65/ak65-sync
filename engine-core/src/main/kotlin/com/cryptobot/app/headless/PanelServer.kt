@@ -348,7 +348,9 @@ object PanelServer {
                     symbol = sym, paperMode = true,
                     paperEquityUsdt = o.optDouble("paperEquityUsdt", 1000.0),
                     leverage = o.optInt("leverage", 5),
-                    levels = Ihg3Grid.GRID_LEVELS, legEquityPct = 0.25,
+                    levels = o.optInt("levels", Ihg3Grid.DEFAULT_LEVELS), legEquityPct = 0.25,
+                    gridStepPct = o.optDouble("gridStepPct", 0.5),
+                    basketTargetPct = o.optDouble("basketTargetPct", 0.5),
                     stepAtrMult = o.optDouble("stepAtrMult", 0.5),
                     stopAtrMult = o.optDouble("stopAtrMult", 1.5),
                     tpAtrMult = o.optDouble("tpAtrMult", 1.0),
@@ -389,6 +391,22 @@ object PanelServer {
             "stop" -> {
                 mgr.stopBot(queryParam(ex, "id") ?: "")
                 respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+            }
+            "close" -> {
+                val id = queryParam(ex, "id") ?: ""
+                val cfg = mgr.bots.value.firstOrNull { it.id == id }
+                    ?: run { jsonError(ex, 404, "бот не найден"); return }
+                val price = runCatching {
+                    runBlocking {
+                        withTimeoutOrNull(15_000) {
+                            BybitApi("", "", BybitEnv.MAINNET).tickers(symbol = cfg.symbol)
+                                .firstOrNull()?.lastPrice?.takeIf { it > 0 }
+                        }
+                    }
+                }.getOrNull()
+                if (price == null) { jsonError(ex, 409, "нет свежей MAINNET-цены; корзина не изменена"); return }
+                if (mgr.manualClose(id, price)) respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+                else jsonError(ex, 409, "нет открытой корзины или входных ордеров")
             }
             "refresh" -> {
                 val id = queryParam(ex, "id") ?: ""

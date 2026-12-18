@@ -1,114 +1,84 @@
 package com.cryptobot.app.engine
 
-import kotlin.math.ceil
 import kotlin.math.floor
-import kotlin.math.max
+import kotlin.math.round
 
-/** BOUNDED GRID 3+1: три mean-reversion ноги и жёсткая внешняя граница. */
+/** Фиксированная двусторонняя сетка из bybit_hedge_grid.py: L_k=P0*(1+k*step). */
 object Ihg3Grid {
-    const val GRID_LEVELS = 3
-    const val BREAKOUT_BUFFER_STEPS = 0.5
-    const val WORST_LOSS_STEPS = 4.5
-
-    fun cycleCostRate(): Double =
-        IHG3_MAKER + IHG3_TAKER + SimFillModel.TAKER_SLIPPAGE_PCT / 100.0
-
-    fun step(anchor: Double, atr: Double, config: Ihg3Config, spread: Double = 0.0): Double = max(
-        atr * config.stepAtrMult,
-        max(anchor * 4.0 * cycleCostRate(), spread * 4.0),
-    )
+    const val DEFAULT_LEVELS = 8
+    const val LOCK_LEVEL = 10_000
+    const val MIN_STEP_PCT = 0.3
+    const val MAX_LOSS_FRAC = 0.50
+    const val BREACH_EXTRA_STEPS = 0.5
+    const val LOCK_ARM = 0.005
+    const val LOCK_RELEASE = 0.003
+    const val LOCK_MIN_PROFIT = 0.0010
 
     fun roundDown(value: Double, quantum: Double): Double =
         if (quantum <= 0) value else floor(value / quantum + 1e-9) * quantum
 
+    fun roundPrice(value: Double, tick: Double): Double =
+        if (tick <= 0) value else round(value / tick) * tick
+
+    fun level(anchor: Double, stepPct: Double, k: Int, tick: Double): Double =
+        roundPrice(anchor * (1.0 + k * stepPct / 100.0), tick)
+
+    fun boundary(anchor: Double, stepPct: Double, levels: Int, upper: Boolean): Double =
+        anchor * (1.0 + (if (upper) 1 else -1) * (levels + BREACH_EXTRA_STEPS) * stepPct / 100.0)
+
     data class Sizing(
         val qty: Double,
-        val riskQty: Double,
-        val targetQty: Double,
-        val gridRiskBudget: Double,
-        val requiredGridRisk: Double,
-        val requiredCampaignRiskPct: Double,
-    ) {
-        val targetFitsRisk: Boolean get() = requiredGridRisk <= gridRiskBudget + 1e-9
+        val maxBoundaryLoss: Double,
+        val block: String = "",
+    )
+
+    /** N ног + N ног потенциального лока = полный номинал margin*leverage. */
+    fun sizing(anchor: Double, config: Ihg3Config, rules: Ihg3Rules): Sizing {
+        if (anchor <= 0 || config.paperEquityUsdt <= 0 || config.leverage < 1)
+            return Sizing(0.0, 0.0, "SESSION: невалидные цена, маржа или плечо")
+        val n = config.levels
+        val lotUsdt = config.paperEquityUsdt * config.leverage / (2.0 * n)
+        val qty = roundDown(lotUsdt / anchor, rules.qtyStep)
+        if (qty < rules.minQty || qty * anchor < rules.minNotional)
+            return Sizing(qty, 0.0, "SESSION: нога ниже minQty/minNotional; увеличь маржу/плечо или уменьши N")
+        val loss = maxBoundaryLoss(anchor, qty, config.levels, config.gridStepPct)
+        if (loss > MAX_LOSS_FRAC * config.paperEquityUsdt)
+            return Sizing(qty, loss, "SESSION: плавающий минус на границе ${"%.2f".format(loss)} USDT > 50% маржи")
+        return Sizing(qty, loss)
     }
 
-    fun roundUp(value: Double, quantum: Double): Double =
-        if (quantum <= 0) value else ceil(value / quantum - 1e-9) * quantum
+    fun maxBoundaryLoss(anchor: Double, qty: Double, levels: Int, stepPct: Double): Double =
+        qty * anchor * stepPct / 100.0 * levels * (levels - 1) / 2.0
 
-    /**
-     * Равный объём трёх ног. В target-режиме берём худший чистый TP на единицу среди
-     * всех LONG/SHORT уровней после округления цен, поэтому каждая нога достигает цели.
-     */
-    fun sizing(anchor: Double, step: Double, equity: Double, config: Ihg3Config, rules: Ihg3Rules): Sizing {
-        if (anchor <= 0 || step <= 0 || equity <= 0)
-            return Sizing(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-        val gridRisk = equity * config.campaignRiskPct / 100.0 * (1.0 - config.runnerRiskShare)
-        val lossPerUnit = WORST_LOSS_STEPS * step + GRID_LEVELS * anchor * cycleCostRate()
-        val riskQty = roundDown(gridRisk / lossPerUnit, rules.qtyStep)
-        var targetQty = 0.0
-        if (config.gridTargetNetTpUsdt > 0) {
-            var worstUnitNet = Double.POSITIVE_INFINITY
-            Ihg3Side.entries.forEach { side ->
-                for (level in 0 until GRID_LEVELS) {
-                    val rawEntry = if (side == Ihg3Side.LONG) anchor - step * (level + 1)
-                        else anchor + step * (level + 1)
-                    val rawTp = if (side == Ihg3Side.LONG) anchor - step * level
-                        else anchor + step * level
-                    val entry = roundDown(rawEntry, rules.tickSize)
-                    val tp = roundDown(rawTp, rules.tickSize)
-                    if (entry <= 0 || tp <= 0) return Sizing(0.0, riskQty, 0.0, gridRisk,
-                        Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY)
-                    worstUnitNet = minOf(worstUnitNet, economicRoundNet(side, entry, tp, 1.0))
-                }
-            }
-            if (worstUnitNet > 0 && worstUnitNet.isFinite())
-                targetQty = roundUp(config.gridTargetNetTpUsdt / worstUnitNet, rules.qtyStep)
-        }
-        val qty = if (config.gridTargetNetTpUsdt > 0) targetQty else riskQty
-        val requiredRisk = if (qty > 0) maxPlannedLoss(anchor, step, qty) else Double.POSITIVE_INFINITY
-        val requiredCampaignPct = requiredRisk / (equity * (1.0 - config.runnerRiskShare)) * 100.0
-        return Sizing(qty, riskQty, targetQty, gridRisk, requiredRisk, requiredCampaignPct)
-    }
-
-    /** Совместимость replay и старых вызовов; новый цикл использует sizing() с явным отказом. */
-    fun qty(anchor: Double, step: Double, equity: Double, config: Ihg3Config, rules: Ihg3Rules): Double =
-        sizing(anchor, step, equity, config, rules).qty
-
-    fun maxPlannedLoss(anchor: Double, step: Double, qty: Double): Double =
-        qty * (WORST_LOSS_STEPS * step + GRID_LEVELS * anchor * cycleCostRate())
-
-    fun disaster(side: Ihg3Side, anchor: Double, step: Double): Double {
-        val distance = (GRID_LEVELS + BREAKOUT_BUFFER_STEPS) * step
-        return if (side == Ihg3Side.LONG) anchor - distance else anchor + distance
-    }
-
-    fun plan(
+    /** Только одна следующая нога вперёд на каждую сторону. levelIndex=0 → L±1. */
+    fun entry(
         botId: String,
         cycleId: String,
         side: Ihg3Side,
+        levelIndex: Int,
         anchor: Double,
-        step: Double,
+        stepPct: Double,
         qty: Double,
-        generation: Long,
         nowMs: Long,
         rules: Ihg3Rules,
-    ): List<Ihg3Leg> {
-        if (anchor <= 0 || step <= 0 || qty <= 0) return emptyList()
-        val legRisk = maxPlannedLoss(anchor, step, qty) / GRID_LEVELS
-        return (0 until GRID_LEVELS).mapNotNull { level ->
-            val rawEntry = if (side == Ihg3Side.LONG) anchor - step * (level + 1)
-                else anchor + step * (level + 1)
-            val rawTp = if (side == Ihg3Side.LONG) anchor - step * level else anchor + step * level
-            val entry = roundDown(rawEntry, rules.tickSize)
-            val tp = roundDown(rawTp, rules.tickSize)
-            if (entry <= 0 || tp <= 0 || qty * entry < rules.minNotional) return@mapNotNull null
-            val id = "$botId-$cycleId-${side.name}-GRID-$level-$generation"
-            Ihg3Leg(
-                id = id, cycleId = cycleId, side = side, level = level, generation = generation.toInt(),
-                qty = qty, limitPrice = entry, tpPrice = tp, status = Ihg3LegStatus.PLACED,
-                createdMs = nowMs, clientOrderId = id.take(36), riskUsdt = legRisk,
-            )
-        }
+    ): Ihg3Leg? {
+        val sign = if (side == Ihg3Side.SHORT) 1 else -1
+        val limit = level(anchor, stepPct, sign * (levelIndex + 1), rules.tickSize)
+        val tp = level(anchor, stepPct, sign * levelIndex, rules.tickSize)
+        if (limit <= 0 || tp <= 0 || qty <= 0) return null
+        val id = "$botId-$cycleId-${side.name}-G${levelIndex + 1}-$nowMs"
+        return Ihg3Leg(
+            id = id, cycleId = cycleId, side = side, level = levelIndex,
+            generation = cycleId.toLongOrNull()?.toInt() ?: 0, qty = qty,
+            limitPrice = limit, tpPrice = tp, status = Ihg3LegStatus.PLACED,
+            createdMs = nowMs, clientOrderId = id.take(36),
+            riskUsdt = maxBoundaryLoss(anchor, qty, levelIndex + 1, stepPct),
+        )
+    }
+
+    fun lockExit(entry: Double, side: Ihg3Side, tick: Double): Double {
+        val dir = if (side == Ihg3Side.LONG) 1 else -1
+        return roundPrice(entry * (1.0 + dir * LOCK_MIN_PROFIT), tick)
     }
 
     fun economicRoundNet(side: Ihg3Side, entry: Double, tp: Double, qty: Double): Double {

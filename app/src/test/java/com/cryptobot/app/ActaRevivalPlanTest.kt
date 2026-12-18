@@ -84,9 +84,11 @@ class ActaRevivalPlanTest {
     }
 
     @Test
-    fun `IHG-3 экономический шаг покрывает комиссии и проскальзывание`() {
-        val step = Ihg3Grid.step(100.0, 0.01, Ihg3Config("t", "BTCUSDT"))
-        assertEquals(0.42, step, 1e-9)
+    fun `IHG-3 фиксированный шаг не ниже экономического минимума 0 и 3 процента`() {
+        val cfg = Ihg3Config("t", "BTCUSDT").normalized()
+        assertTrue(cfg.gridStepPct >= Ihg3Grid.MIN_STEP_PCT)
+        assertEquals(99.5, Ihg3Grid.level(100.0, cfg.gridStepPct, -1, 0.01), 1e-9)
+        assertEquals(100.5, Ihg3Grid.level(100.0, cfg.gridStepPct, 1, 0.01), 1e-9)
     }
 
     @Test

@@ -31,9 +31,9 @@ private val GcGrid = Color(0x14FFFFFF)
 fun IhgGridChart(state: Ihg3State, config: Ihg3Config, modifier: Modifier = Modifier) {
     val candles = state.chartCandles.takeLast(96)
     Column(modifier.fillMaxWidth()) {
-        Text("1м · 3 grid-ноги с отдельным TP · границы · runner", color = GcMuted,
+        Text("1м · фиксированный P0 · PostOnly grid · отдельные TP · границы хедж-лока", color = GcMuted,
             style = MaterialTheme.typography.labelSmall)
-        Text("В — grid/runner вход · + — следующая grid-нога · TP — выход · X — отмена · D — граница/стоп · T — time-box",
+        Text("В/+ — вход ноги · TP — выход · L — хедж-лок · B — закрытие корзины · M — ручное закрытие",
             color = GcMuted, style = MaterialTheme.typography.labelSmall)
         Spacer(Modifier.height(4.dp))
         if (candles.size < 2 || state.lastPrice <= 0) {
@@ -55,10 +55,9 @@ fun IhgGridChart(state: Ihg3State, config: Ihg3Config, modifier: Modifier = Modi
         if (state.anchorS > 0) levels += state.anchorS
         if (state.disasterL > 0) levels += state.disasterL
         if (state.disasterS > 0) levels += state.disasterS
-        state.runner?.let {
-            levels += it.boundary
-            if (it.entryPrice > 0) levels += it.entryPrice
-            if (it.stopPrice > 0) levels += it.stopPrice
+        state.openLockLeg(state.lockSide ?: Ihg3Side.LONG)?.let {
+            if (it.fillPrice > 0) levels += it.fillPrice
+            if (it.tpPrice > 0) levels += it.tpPrice
         }
         markers.forEach { if (it.price > 0) levels += it.price }
         candles.forEach { levels += it.high; levels += it.low }
@@ -93,30 +92,33 @@ fun IhgGridChart(state: Ihg3State, config: Ihg3Config, modifier: Modifier = Modi
             state.legs.filter { it.activeEntry }.forEach { line(it.limitPrice,
                 if (it.side == Ihg3Side.LONG) GcGreen else GcRed, dashed = true) }
             state.legs.filter { it.openPosition && it.tpPrice > 0 }.forEach { leg ->
-                line(leg.tpPrice, if (leg.level < Ihg3Grid.GRID_LEVELS) GcGold else GcRed,
+                line(leg.tpPrice, if (leg.isLock) GcBlue else GcGold,
                     dashed = true, width = 2.2f)
             }
             line(state.anchorL, GcWhite, dashed = true, width = 1.4f)
             line(state.anchorS, GcWhite, dashed = true, width = 1.4f)
             line(state.disasterL, GcRed, width = 1.8f)
             line(state.disasterS, GcRed, width = 1.8f)
-            state.runner?.let {
-                line(it.boundary, GcWhite, dashed = true, width = 2f)
-                if (it.stopPrice > 0) line(it.stopPrice, GcRed, dashed = true, width = 2.4f)
-            }
+            state.lockEntry.takeIf { it > 0 }?.let { line(it, GcBlue, dashed = true, width = 2.2f) }
             line(state.lastPrice, GcBlue, width = 2.5f)
             markers.forEachIndexed { index, event ->
                 val nearest = candles.indices.minByOrNull { abs(candles[it].startTime - event.atMs) } ?: return@forEachIndexed
                 val x = left + slot * nearest + slot / 2f
                 val color = when (event.type) {
                     Ihg3TradeEventType.ENTRY, Ihg3TradeEventType.ADD -> if (event.side == Ihg3Side.LONG) GcGreen else GcRed
-                    Ihg3TradeEventType.BASKET_TP -> GcGold
+                    Ihg3TradeEventType.BASKET_TP, Ihg3TradeEventType.LOCK_TP,
+                    Ihg3TradeEventType.BASKET_CLOSE -> GcGold
+                    Ihg3TradeEventType.LOCK_ENTRY -> GcBlue
                     else -> GcWhite
                 }
                 val label = when (event.type) {
                     Ihg3TradeEventType.ENTRY -> "В"
                     Ihg3TradeEventType.ADD -> "+"
                     Ihg3TradeEventType.BASKET_TP -> "TP"
+                    Ihg3TradeEventType.LOCK_ENTRY -> "L"
+                    Ihg3TradeEventType.LOCK_TP -> "TP"
+                    Ihg3TradeEventType.BASKET_CLOSE -> "B"
+                    Ihg3TradeEventType.MANUAL_CLOSE -> "M"
                     Ihg3TradeEventType.INVALIDATION -> "X"
                     Ihg3TradeEventType.DISASTER -> "D"
                     Ihg3TradeEventType.TIMEOUT -> "T"

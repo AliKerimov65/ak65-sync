@@ -7,10 +7,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
 
-/** BOUNDED GRID 3+1: транспорт v2 сохранён для Android-viewer, алгоритм помечен явно. */
+/** FIXED HEDGE GRID + LOCK: двусторонняя фиксированная сетка из bybit_hedge_grid.py. */
 const val IHG3_CONFIG_SCHEMA = 1
-const val IHG3_SCHEMA = 2
-const val IHG3_ALGORITHM = "BOUNDED_GRID_3_1_ADVISOR"
+const val IHG3_SCHEMA = 3
+const val IHG3_ALGORITHM = "FIXED_HEDGE_GRID_LOCK"
 const val IHG3_MAKER = 0.0002
 const val IHG3_TAKER = 0.00055
 
@@ -20,7 +20,10 @@ enum class Ihg3Governor { TREND_LONG, TREND_SHORT, RANGE_CONFIRMED, TRANSITION }
 enum class Ihg3Phase { T0, T1, T2, T3, T4 }
 enum class Ihg3LegStatus { PLANNED, PLACED, FILLED, TP_PLACED, CLOSED, CANCELLED }
 enum class Ihg3RunnerStatus { WAIT_CLOSE, WAIT_RETEST, OPEN }
-enum class Ihg3TradeEventType { ENTRY, ADD, BASKET_TP, INVALIDATION, DISASTER, TIMEOUT }
+enum class Ihg3TradeEventType {
+    ENTRY, ADD, BASKET_TP, INVALIDATION, DISASTER, TIMEOUT,
+    LOCK_ENTRY, LOCK_TP, BASKET_CLOSE, MANUAL_CLOSE,
+}
 enum class Ihg3ScenarioCode {
     TREND_LONG, TREND_SHORT, RANGE_CONFIRMED, TRANSITION,
     LONG_TO_SHORT, SHORT_TO_LONG, STORM_CLIMAX, THIN_LIQUIDITY,
@@ -34,7 +37,7 @@ data class Ihg3Config(
     val paperMode: Boolean = true,
     val paperEquityUsdt: Double = 1000.0,
     val leverage: Int = 5,
-    val levels: Int = 3,
+    val levels: Int = Ihg3Grid.DEFAULT_LEVELS,
     // Транспортное legacy-поле для старого UI; торговый риск задан campaignRiskPct.
     val legEquityPct: Double = 0.25,
     val stepAtrMult: Double = 0.5,
@@ -48,13 +51,17 @@ data class Ihg3Config(
     val runnerRiskShare: Double = 0.30,
     /** 0 = прежний sizing по R; >0 = минимальный чистый TP каждой grid-ноги. */
     val gridTargetNetTpUsdt: Double = 0.0,
+    /** Фиксированный шаг сетки в процентах от P0; минимум как в Python — 0,3%. */
+    val gridStepPct: Double = 0.5,
+    /** Цель положительного закрытия всей корзины, % от выделенной маржи. */
+    val basketTargetPct: Double = 0.5,
     val algorithm: String = IHG3_ALGORITHM,
 ) {
     fun normalized(): Ihg3Config = copy(
         symbol = symbol.trim().uppercase(),
         paperEquityUsdt = paperEquityUsdt.coerceIn(100.0, 10_000_000.0),
         // Внутреннего потолка 25x больше нет: PanelServer сверяет leverageFilter Bybit.
-        leverage = leverage.coerceAtLeast(1), levels = Ihg3Grid.GRID_LEVELS,
+        leverage = leverage.coerceAtLeast(1), levels = levels.coerceIn(2, 20),
         legEquityPct = legEquityPct.coerceIn(0.1, 10.0),
         stepAtrMult = stepAtrMult.coerceIn(0.2, 5.0),
         stopAtrMult = stopAtrMult.coerceIn(0.5, 10.0),
@@ -66,6 +73,8 @@ data class Ihg3Config(
         campaignRiskPct = campaignRiskPct.coerceIn(0.05, 100.0),
         runnerRiskShare = runnerRiskShare.coerceIn(0.1, 0.5),
         gridTargetNetTpUsdt = gridTargetNetTpUsdt.coerceIn(0.0, 1_000_000.0),
+        gridStepPct = gridStepPct.coerceIn(0.3, 20.0),
+        basketTargetPct = basketTargetPct.coerceIn(0.01, 20.0),
     )
 }
 
@@ -89,6 +98,8 @@ data class Ihg3Snapshot(
     val symbol: String,
     val price: Double = 0.0,
     val priceAtMs: Long = 0L,
+    val markPrice: Double = 0.0,
+    val rules: Ihg3Rules? = null,
     val fundingRate8h: Double = 0.0,
     val nextFundingMs: Long = 0L,
     val turnover24h: Double = 0.0,
@@ -104,7 +115,8 @@ data class Ihg3Snapshot(
 
 /** Числовая граница ядра: повреждённый REST-снимок не должен менять торговое состояние. */
 fun Ihg3Snapshot.hasFiniteMarketData(): Boolean {
-    if (!listOf(price, fundingRate8h, turnover24h, bid, ask, bookDepthUsdt).all { it.isFinite() }) return false
+    if (!listOf(price, markPrice, fundingRate8h, turnover24h, bid, ask, bookDepthUsdt).all { it.isFinite() }) return false
+    if (rules?.let { it.tickSize <= 0 || it.qtyStep <= 0 || it.minQty <= 0 } == true) return false
     return listOf(candles1m, candles15m, candles1h, candles4h).all { series ->
         series.all { c -> listOf(c.open, c.high, c.low, c.close, c.volume).all { it.isFinite() } }
     }
@@ -112,6 +124,10 @@ fun Ihg3Snapshot.hasFiniteMarketData(): Boolean {
 
 fun ihg3SnapshotToJson(s: Ihg3Snapshot): JSONObject = JSONObject().apply {
     put("botId", s.botId); put("symbol", s.symbol); put("price", s.price); put("priceAtMs", s.priceAtMs)
+    put("markPrice", s.markPrice)
+    s.rules?.let { r -> put("rules", JSONObject().apply {
+        put("tickSize", r.tickSize); put("qtyStep", r.qtyStep); put("minQty", r.minQty); put("minNotional", r.minNotional)
+    }) }
     put("fundingRate8h", s.fundingRate8h); put("nextFundingMs", s.nextFundingMs)
     put("turnover24h", s.turnover24h); put("bid", s.bid); put("ask", s.ask)
     put("bookDepthUsdt", s.bookDepthUsdt); put("bookAtMs", s.bookAtMs)
@@ -122,6 +138,10 @@ fun ihg3SnapshotToJson(s: Ihg3Snapshot): JSONObject = JSONObject().apply {
 fun ihg3SnapshotFromJson(o: JSONObject): Ihg3Snapshot = Ihg3Snapshot(
     botId = o.getString("botId"), symbol = o.getString("symbol"),
     price = o.optDouble("price"), priceAtMs = o.optLong("priceAtMs"),
+    markPrice = o.finiteDouble("markPrice"),
+    rules = o.optJSONObject("rules")?.let { r -> Ihg3Rules(
+        tickSize = r.finiteDouble("tickSize"), qtyStep = r.finiteDouble("qtyStep"),
+        minQty = r.finiteDouble("minQty"), minNotional = r.finiteDouble("minNotional")) },
     fundingRate8h = o.optDouble("fundingRate8h"), nextFundingMs = o.optLong("nextFundingMs"),
     turnover24h = o.optDouble("turnover24h"), bid = o.optDouble("bid"), ask = o.optDouble("ask"),
     bookDepthUsdt = o.optDouble("bookDepthUsdt"), bookAtMs = o.optLong("bookAtMs"),
@@ -137,16 +157,14 @@ data class Ihg3ScanTask(
     val phase: Ihg3Phase,
     val revision: Long = 1L,
 ) {
-    val pricePeriodMs: Long get() = if (phase == Ihg3Phase.T3) 15_000L else 5_000L
-    val candle1mPeriodMs: Long get() = if (phase == Ihg3Phase.T1 || phase == Ihg3Phase.T2) 10_000L else 0L
+    val pricePeriodMs: Long get() = if (phase == Ihg3Phase.T4) 0L else 2_000L
+    val candle1mPeriodMs: Long get() = if (phase == Ihg3Phase.T4) 0L else 10_000L
     val bookPeriodMs: Long get() = when (phase) {
         Ihg3Phase.T0 -> 15_000L; Ihg3Phase.T1 -> 30_000L; Ihg3Phase.T2 -> 60_000L; else -> 0L
     }
     val description: String get() = when (phase) {
-        Ihg3Phase.T0 -> "тикер 5с · 15м/1ч/4ч по закрытию · стакан 15с"
-        Ihg3Phase.T1 -> "тикер 5с · 1м 10с · стакан 30с · 15м/1ч/4ч по закрытию"
-        Ihg3Phase.T2 -> "тикер 5с · 1м 10с · стакан 60с · 15м/1ч/4ч по закрытию"
-        Ihg3Phase.T3 -> "тикер 15с · 15м/1ч/4ч по закрытию · стакан выключен"
+        Ihg3Phase.T0, Ihg3Phase.T1, Ihg3Phase.T2, Ihg3Phase.T3 ->
+            "тикер last/mark 2с · 1м 10с · правила инструмента · старшие ТФ по закрытию"
         Ihg3Phase.T4 -> "задание удалено · трафик 0"
     }
 }
@@ -204,6 +222,7 @@ data class Ihg3Leg(
 ) {
     val activeEntry: Boolean get() = status == Ihg3LegStatus.PLANNED || status == Ihg3LegStatus.PLACED
     val openPosition: Boolean get() = status == Ihg3LegStatus.FILLED || status == Ihg3LegStatus.TP_PLACED
+    val isLock: Boolean get() = level == Ihg3Grid.LOCK_LEVEL
 }
 
 /** Атрибуция результата — завершённая корзина, а не отдельная нога. */
@@ -328,11 +347,29 @@ data class Ihg3State(
     val advisorBull: Int = 0,
     val advisorBear: Int = 0,
     val runner: Ihg3Runner? = null,
+    // Параметры сессии фиксируются при P0 и не пересчитываются на открытом риске.
+    val sessionQty: Double = 0.0,
+    val sessionLevels: Int = 0,
+    val sessionStepPct: Double = 0.0,
+    val sessionMargin: Double = 0.0,
+    val sessionLeverage: Int = 0,
+    val sessionStartedMs: Long = 0L,
+    val basketBaseRealized: Double = 0.0,
+    val knifeUntilMs: Long = 0L,
+    val breachSinceMs: Long = 0L,
+    val lockSide: Ihg3Side? = null,
+    val lockEntry: Double = 0.0,
+    val lockPeakPct: Double = 0.0,
+    val lockArmed: Boolean = false,
 ) {
     fun legsOf(side: Ihg3Side) = legs.filter { it.side == side }
     fun activeLegs(side: Ihg3Side) = legsOf(side).filter { it.activeEntry || it.openPosition }
     fun openLegs(side: Ihg3Side) = legsOf(side).filter { it.openPosition }
+    fun openGridLegs(side: Ihg3Side) = openLegs(side).filter { !it.isLock }
+    fun openLockLeg(side: Ihg3Side) = openLegs(side).firstOrNull { it.isLock }
     fun qty(side: Ihg3Side) = openLegs(side).sumOf { it.qty }
+    fun gridQty(side: Ihg3Side) = openGridLegs(side).sumOf { it.qty }
+    fun basketRealized(): Double = realizedPnl - basketBaseRealized
 
     /** vc417 (п.3): доля времени TRANSITION (стазис) за наблюдаемое окно, 0..1. */
     fun stasisRatio(nowMs: Long): Double {
@@ -379,6 +416,7 @@ fun ihg3ConfigToJson(c: Ihg3Config): JSONObject = JSONObject().apply {
     put("grossMarginPct", c.grossMarginPct); put("symbolMarginPct", c.symbolMarginPct)
     put("campaignRiskPct", c.campaignRiskPct); put("runnerRiskShare", c.runnerRiskShare)
     put("gridTargetNetTpUsdt", c.gridTargetNetTpUsdt)
+    put("gridStepPct", c.gridStepPct); put("basketTargetPct", c.basketTargetPct)
     put("algorithm", c.algorithm)
 }
 
@@ -396,6 +434,8 @@ fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
         campaignRiskPct = o.finiteDouble("campaignRiskPct", 0.25),
         runnerRiskShare = o.finiteDouble("runnerRiskShare", 0.30),
         gridTargetNetTpUsdt = o.finiteDouble("gridTargetNetTpUsdt", 0.0),
+        gridStepPct = o.finiteDouble("gridStepPct", 0.5),
+        basketTargetPct = o.finiteDouble("basketTargetPct", 0.5),
         algorithm = o.optString("algorithm", ""),
     ).normalized()
 }
@@ -490,6 +530,12 @@ fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("persistError", s.persistError)
     put("algorithm", s.algorithm); put("advisorScore", s.advisorScore); put("advisorAdx", s.advisorAdx)
     put("advisorBull", s.advisorBull); put("advisorBear", s.advisorBear)
+    put("sessionQty", s.sessionQty); put("sessionLevels", s.sessionLevels)
+    put("sessionStepPct", s.sessionStepPct); put("sessionMargin", s.sessionMargin)
+    put("sessionLeverage", s.sessionLeverage); put("sessionStartedMs", s.sessionStartedMs)
+    put("basketBaseRealized", s.basketBaseRealized); put("knifeUntilMs", s.knifeUntilMs)
+    put("breachSinceMs", s.breachSinceMs); put("lockSide", s.lockSide?.name ?: JSONObject.NULL)
+    put("lockEntry", s.lockEntry); put("lockPeakPct", s.lockPeakPct); put("lockArmed", s.lockArmed)
     put("runner", s.runner?.toJson() ?: JSONObject.NULL)
 }.toString()
 
@@ -554,6 +600,14 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
         algorithm = o.optString("algorithm", ""),
         advisorScore = o.optInt("advisorScore"), advisorAdx = o.finiteDouble("advisorAdx"),
         advisorBull = o.optInt("advisorBull"), advisorBear = o.optInt("advisorBear"),
+        sessionQty = o.finiteDouble("sessionQty"), sessionLevels = o.optInt("sessionLevels"),
+        sessionStepPct = o.finiteDouble("sessionStepPct"), sessionMargin = o.finiteDouble("sessionMargin"),
+        sessionLeverage = o.optInt("sessionLeverage"), sessionStartedMs = o.optLong("sessionStartedMs"),
+        basketBaseRealized = o.finiteDouble("basketBaseRealized"), knifeUntilMs = o.optLong("knifeUntilMs"),
+        breachSinceMs = o.optLong("breachSinceMs"),
+        lockSide = o.optString("lockSide", "").let { v -> runCatching { Ihg3Side.valueOf(v) }.getOrNull() },
+        lockEntry = o.finiteDouble("lockEntry"), lockPeakPct = o.finiteDouble("lockPeakPct"),
+        lockArmed = o.optBoolean("lockArmed"),
         runner = ihg3RunnerFromJson(o.optJSONObject("runner")),
     )
     return parsed

@@ -23,14 +23,14 @@ data class Ihg3Portfolio(
     val tsMs: Long = 0L,
 )
 
-/** Единая граница конфигурации: legacy сбрасывается один раз, актуальные настройки сохраняются. */
-fun boundedIhgConfig(source: Ihg3Config, resetParameters: Boolean = false): Ihg3Config {
+/** Единая граница конфигурации fixed hedge grid: legacy сбрасывается один раз. */
+fun hedgeGridIhgConfig(source: Ihg3Config, resetParameters: Boolean = false): Ihg3Config {
     val base = if (resetParameters) Ihg3Config(
         id = source.id, symbol = source.symbol, paperEquityUsdt = source.paperEquityUsdt,
     ) else source
     return base.copy(
         paperMode = true,
-        levels = Ihg3Grid.GRID_LEVELS,
+        levels = source.levels.coerceIn(2, 20),
         legEquityPct = 0.25,
         algorithm = IHG3_ALGORITHM,
     ).normalized()
@@ -63,7 +63,7 @@ class Ihg3Manager private constructor() {
                 val previous = persister.load(old)
                 val wasRunning = previous?.running == true
                 val replace = old.algorithm != IHG3_ALGORITHM || previous?.algorithm != IHG3_ALGORITHM
-                val config = boundedIhgConfig(old, resetParameters = replace)
+                val config = hedgeGridIhgConfig(old, resetParameters = replace)
                 if (replace) {
                     // Одноразовая жёсткая смена алгоритма: старый риск и статистика не мигрируют.
                     persister.delete(old.id)
@@ -88,24 +88,24 @@ class Ihg3Manager private constructor() {
 
     fun addBot(config: Ihg3Config): Boolean {
         if (Platform.serverViewerMode) return false
-        val c = boundedIhgConfig(config)
+        val c = hedgeGridIhgConfig(config)
         if (c.symbol.isBlank() || !c.symbol.endsWith("USDT") || _bots.value.any { it.symbol == c.symbol }) return false
         _bots.value = _bots.value + c
         engines[c.id] = Ihg3Engine(c)
         prefs.saveIhgBots(_bots.value)
-        pushEvent(c.id, "BOUNDED GRID 3+1 создан · SIM · задание появится после ручного старта")
+        pushEvent(c.id, "FIXED HEDGE GRID создан · SIM · задание появится после ручного старта")
         return true
     }
 
     fun updateBot(config: Ihg3Config): Boolean {
         if (Platform.serverViewerMode) return false
-        val c = boundedIhgConfig(config)
+        val c = hedgeGridIhgConfig(config)
         val engine = engines[c.id] ?: return false
         if (_bots.value.none { it.id == c.id }) return false
         _bots.value = _bots.value.map { if (it.id == c.id) c else it }
         engine.updateConfig(c)
         prefs.saveIhgBots(_bots.value)
-        pushEvent(c.id, "Доктрина BOUNDED GRID 3+1 подтверждена · новое состояние и история сохранены")
+        pushEvent(c.id, "Доктрина FIXED HEDGE GRID подтверждена · новое состояние и история сохранены")
         return true
     }
 
@@ -167,6 +167,20 @@ class Ihg3Manager private constructor() {
         updatePortfolio()
     }
 
+    /** Ручное закрытие всей корзины по свежей MAINNET-цене, включая возможный убыток. */
+    fun manualClose(id: String, price: Double, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (Platform.serverViewerMode) return false
+        val engine = engines[id] ?: return false
+        if (!engine.manualClose(price, nowMs)) return false
+        jobs.remove(id)?.cancel()
+        scanner.removeTask(id)
+        persister.save(engine.state.value)
+        prefs.gridBotsWereRunning = engines.values.any { it.state.value.running }
+        pushEvent(id, "Ручное закрытие корзины выполнено · новая сессия не запущена")
+        updatePortfolio()
+        return true
+    }
+
     fun removeBot(id: String): Boolean {
         if (Platform.serverViewerMode) return false
         val state = engines[id]?.state?.value ?: return false
@@ -211,27 +225,28 @@ class Ihg3Manager private constructor() {
     }
 
     private fun journalLegChanges(config: Ihg3Config, before: Ihg3State, after: Ihg3State) {
-        // Ledger уже персистнут: после restore старые события не журналируются повторно.
         after.tradeEvents.drop(before.tradeEvents.size).forEach { event ->
-            val legTp = after.legs.firstOrNull {
-                it.side == event.side && it.level == event.level && it.openPosition
-            }?.tpPrice ?: 0.0
+            val net = "%+.4f".format(Locale.US, event.netPnl)
             val text = when (event.type) {
-                Ihg3TradeEventType.ENTRY -> if (event.level >= Ihg3Grid.GRID_LEVELS)
-                    "${event.side} RUNNER ${fmt(event.price)} · qty ${event.qty} · trailing armed"
-                    else "${event.side} GRID L${event.level + 1} вход ${fmt(event.price)} · qty ${event.qty} · отдельный TP ${fmt(legTp)}"
-                Ihg3TradeEventType.ADD -> "${event.side} GRID L${event.level + 1} вход ${fmt(event.price)} · qty ${event.qty} · отдельный TP ${fmt(legTp)}"
-                Ihg3TradeEventType.BASKET_TP -> "${event.side} TP ${fmt(event.price)} · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
-                Ihg3TradeEventType.INVALIDATION -> "${event.side} инвалидация · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
-                Ihg3TradeEventType.DISASTER -> "${event.side} ГРАНИЦА/STOP · риск закрыт · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
-                Ihg3TradeEventType.TIMEOUT -> "${event.side} TIMEOUT · риск закрыт · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
+                Ihg3TradeEventType.ENTRY, Ihg3TradeEventType.ADD ->
+                    "${event.side} GRID L${event.level + 1} вход ${fmt(event.price)} · qty ${event.qty} · PostOnly"
+                Ihg3TradeEventType.BASKET_TP -> "${event.side} TP ${fmt(event.price)} · нетто $net USDT"
+                Ihg3TradeEventType.LOCK_ENTRY -> "${event.side} ХЕДЖ-ЛОК ${fmt(event.price)} · qty ${event.qty} · TP сетки заморожены"
+                Ihg3TradeEventType.LOCK_TP -> "${event.side} ЛОК закрыт в плюс ${fmt(event.price)} · нетто $net USDT"
+                Ihg3TradeEventType.BASKET_CLOSE -> "${event.side} корзина закрыта с положительным итогом · нетто $net USDT"
+                Ihg3TradeEventType.MANUAL_CLOSE -> "${event.side} ручное закрытие ${fmt(event.price)} · нетто $net USDT"
+                Ihg3TradeEventType.INVALIDATION -> "${event.side} инвалидация · нетто $net USDT"
+                Ihg3TradeEventType.DISASTER -> "${event.side} защитное закрытие · нетто $net USDT"
+                Ihg3TradeEventType.TIMEOUT -> "${event.side} TIMEOUT · нетто $net USDT"
             }
             pushEvent(config.id, text)
         }
-        if (before.anchorL > 0 && after.anchorL != before.anchorL && after.anchorL > 0)
-            pushEvent(config.id, "Новый LONG-якорь BOUNDED GRID: ${fmt(before.anchorL)} → ${fmt(after.anchorL)}")
-        if (before.anchorS > 0 && after.anchorS != before.anchorS && after.anchorS > 0)
-            pushEvent(config.id, "Новый SHORT-якорь BOUNDED GRID: ${fmt(before.anchorS)} → ${fmt(after.anchorS)}")
+        if (before.anchorL != after.anchorL && after.anchorL > 0)
+            pushEvent(config.id, "P0 FIXED HEDGE GRID зафиксирован: ${fmt(after.anchorL)} · шаг ${after.sessionStepPct}%")
+        if (before.lockSide == null && after.lockSide != null)
+            pushEvent(config.id, "Граница подтверждена 60 с · включён хедж-лок ${after.lockSide}")
+        if (before.lockSide != null && after.lockSide == null)
+            pushEvent(config.id, "Лок снят · фиксированный грид возобновлён")
     }
 
     private fun updatePortfolio() {
@@ -272,4 +287,4 @@ class Ihg3Manager private constructor() {
     }
 }
 
-fun ihg3ManagedMark(running: Boolean): String = if (running) "3+1" else ""
+fun ihg3ManagedMark(running: Boolean): String = if (running) "HG" else ""
