@@ -16,5 +16,8 @@ class Ihg3Persister() {
         runCatching { ihg3StateFromJson(raw, config.paperEquityUsdt) }.getOrNull()
     }
 
+    fun wasRunning(config: Ihg3Config): Boolean =
+        prefs.loadIhg3State(config.id)?.let(::ihg3RunningFlag) == true
+
     fun delete(botId: String) = prefs.deleteIhg3State(botId)
 }

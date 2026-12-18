@@ -258,6 +258,14 @@ class Ihg3EngineTest {
     }
 
     @Test
+    fun `legacy snapshot отдаёт running для автозапуска даже при отклонении торговой схемы`() {
+        val legacy = JSONObject().apply { put("schema", 2); put("running", true) }.toString()
+        assertTrue(ihg3RunningFlag(legacy))
+        assertFalse(ihg3RunningFlag("{\"schema\":3,\"running\":false}"))
+        assertFalse(ihg3RunningFlag("broken"))
+    }
+
+    @Test
     fun `NaN не отравляет состояние`() {
         assertEquals(0.0, bybitFiniteDouble("NaN"), 0.0)
         val engine = started()

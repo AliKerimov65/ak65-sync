@@ -539,6 +539,10 @@ fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("runner", s.runner?.toJson() ?: JSONObject.NULL)
 }.toString()
 
+/** Флаг жизненного цикла читается даже из legacy-снимка, который торговое ядро отклоняет. */
+fun ihg3RunningFlag(raw: String): Boolean =
+    runCatching { JSONObject(raw).optBoolean("running", false) }.getOrDefault(false)
+
 fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
     val o = JSONObject(raw)
     val schema = o.optInt("schema", 0)

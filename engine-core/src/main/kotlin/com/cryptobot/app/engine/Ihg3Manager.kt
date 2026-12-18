@@ -61,7 +61,7 @@ class Ihg3Manager private constructor() {
             val resumeIds = mutableListOf<String>()
             val loaded = prefs.loadIhgBots().map { old ->
                 val previous = persister.load(old)
-                val wasRunning = previous?.running == true
+                val wasRunning = persister.wasRunning(old)
                 val replace = old.algorithm != IHG3_ALGORITHM || previous?.algorithm != IHG3_ALGORITHM
                 val config = hedgeGridIhgConfig(old, resetParameters = replace)
                 if (replace) {
