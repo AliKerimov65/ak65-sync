@@ -68,7 +68,7 @@ class ProfitabilityLabTest {
             qty = 1.0, entryFees = 0.02, exitFee = 0.03, reason = "GRID_TP_L1",
             cycleId = "7", component = "GRID", openedMs = t0, grossPnl = 2.05,
             mfeUsdt = 3.0, maeUsdt = 1.0, riskUsdt = 4.0)
-        val state = Ihg3State("b", "BTCUSDT", equity = 1000.0, recentRounds = listOf(round))
+        val state = Ihg3State(botId = "b", symbol = "BTCUSDT", equity = 1000.0, recentRounds = listOf(round))
         val restored = ihg3StateFromJson(ihg3StateToJson(state)).recentRounds.single()
         assertEquals("7", restored.cycleId)
         assertEquals(t0, restored.openedMs)
