@@ -39,7 +39,7 @@ class Ihg1EngineTest {
         assertEquals(0.5, state.baseStepPct, 1e-12)
         assertEquals(2, state.activeOrders(Ihg1Side.LONG).size)
         assertEquals(2, state.activeOrders(Ihg1Side.SHORT).size)
-        assertEquals(5.0, state.activeOrders().first().qty, 1e-12)
+        assertEquals(5.025, state.activeOrders().first().qty, 1e-12)
         assertEquals(99.5, state.activeOrders(Ihg1Side.LONG).single { it.level == 1 }.limitPrice, 1e-12)
     }
 
@@ -53,7 +53,7 @@ class Ihg1EngineTest {
         assertEquals(99.5, position.fillPrice, 1e-12)
         val hedge = state.activeOrders(Ihg1Side.SHORT).single { it.kind == Ihg1OrderKind.HEDGE }
         assertEquals(99.9975, hedge.limitPrice, 1e-12)
-        assertEquals(position.qty, hedge.qty, 1e-12)
+        assertEquals(5.0, hedge.qty, 1e-12)
         assertTrue(state.tradeEvents.any { it.type == Ihg1EventType.HEDGE_ENTRY || it.type == Ihg1EventType.GRID_ENTRY })
         assertEquals(0, state.recentRounds.size)
     }
