@@ -11,7 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Proxy
 
-/** B2 v2: legacy restore → versioned persist → fresh-price close → idempotence/cooldown/event. */
+/** B2 v2: restore/persist, идемпотентный close и персистентные защитные паузы. */
 class B2RestoreCloseTest {
     private class MemoryStore {
         private val values = mutableMapOf<String, Any?>()
@@ -73,36 +73,64 @@ class B2RestoreCloseTest {
         val unsafe = unsafeClass.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
         val result = unsafeClass.getMethod("allocateInstance", Class::class.java)
             .invoke(unsafe, Prefs::class.java) as Prefs
-        Prefs::class.java.getDeclaredField("plain").apply { isAccessible = true; set(result, com.cryptobot.app.data.SharedPreferencesKvStore(store.preferences)) }
+        Prefs::class.java.getDeclaredField("plain").apply {
+            isAccessible = true; set(result, com.cryptobot.app.data.SharedPreferencesKvStore(store.preferences))
+        }
         return result
     }
 
-    @Test fun `restore persist manual close идемпотентны а cooldown и event переживают restart`() {
+    private fun field(name: String) = B2Capsule::class.java.getDeclaredField(name).apply { isAccessible = true }
+    private fun restore() = B2Capsule::class.java.getDeclaredMethod("restore")
+        .apply { isAccessible = true }.invoke(B2Capsule)
+    private fun persist(p: Prefs) = B2Capsule::class.java.getDeclaredMethod("persist", Prefs::class.java)
+        .apply { isAccessible = true }.invoke(B2Capsule, p)
+    @Suppress("UNCHECKED_CAST")
+    private fun map(name: String) = field(name).get(B2Capsule) as MutableMap<String, Long>
+
+    private fun install(p: Prefs) { field("prefs").set(B2Capsule, p) }
+
+    private fun cleanup() {
+        field("positions").set(B2Capsule, emptyList<B2Capsule.Position>())
+        map("cooldownUntil").clear(); map("blacklistUntil").clear()
+        (field("handledEvents").get(B2Capsule) as MutableMap<*, *>).clear()
+        field("lastPrices").set(B2Capsule, emptyMap<String, Double>())
+        field("lastPriceTimes").set(B2Capsule, emptyMap<String, Long>())
+        field("todayNet").setDouble(B2Capsule, 0.0)
+        field("closedToday").setInt(B2Capsule, 0); field("winsToday").setInt(B2Capsule, 0)
+        field("lossStreak").setInt(B2Capsule, 0); field("pauseUntil").setLong(B2Capsule, 0L)
+        field("dayStartEquity").setDouble(B2Capsule, 0.0); field("dailyHalt").setBoolean(B2Capsule, false)
+        field("prefs").set(B2Capsule, null)
+    }
+
+    private fun legacy(id: String, symbol: String, entry: Double = 100.0, qty: Double = 1.0,
+                       born: Long = 2_000L) = JSONObject().put("id", id).put("s", symbol).put("l", true)
+        .put("e", entry).put("sl", entry * 0.98).put("t1", entry * 1.02).put("t2", entry * 1.05)
+        .put("q", qty).put("q0", qty).put("b", born).put("rp", 2.0).put("ap", 1.0)
+
+    @Test fun `restore persist manual close идемпотентны а состояние переживает restart`() {
         val p = prefs(MemoryStore())
-        val legacy = JSONObject().put("id", "R396-DOGE").put("s", "DOGEUSDT").put("l", true)
-            .put("e", 100.0).put("sl", 98.0).put("t1", 102.0).put("t2", 105.0)
-            .put("q", 10.0).put("q0", 10.0).put("b", 2_000L).put("rp", 2.0).put("ap", 1.0)
-        p.b2cPositions = JSONArray().put(legacy).toString()
+        p.b2cPositions = JSONArray().put(legacy("R396-DOGE", "DOGEUSDT", qty = 10.0)).toString()
         p.b2cEvents = JSONObject().put("v", 1).put("items", JSONArray().put(
             JSONObject().put("id", "R396-DOGE").put("state", "ENTRY"))).toString()
+        val now = System.currentTimeMillis()
         p.b2cCooldowns = JSONObject().put("v", 1).put("items", JSONArray().put(
-            JSONObject().put("s", "BTCUSDT").put("u", System.currentTimeMillis() + 60_000L))).toString()
-        val prefsField = B2Capsule::class.java.getDeclaredField("prefs").apply { isAccessible = true }
-        prefsField.set(B2Capsule, p)
+            JSONObject().put("s", "BTCUSDT").put("u", now + 60_000L))).toString()
+        install(p)
         try {
-            B2Capsule::class.java.getDeclaredMethod("restore").apply { isAccessible = true }.invoke(B2Capsule)
+            restore()
             val pos = B2Capsule.positions.single()
             assertTrue(pos.legacy)
             assertEquals(2.0, pos.riskAbs0, 1e-9)
-            B2Capsule::class.java.getDeclaredMethod("persist", Prefs::class.java)
-                .apply { isAccessible = true }.invoke(B2Capsule, p)
+            map("blacklistUntil")["ETHUSDT"] = now + 120_000L
+            persist(p)
             val root = JSONObject(p.b2cPositions)
             assertEquals(2, root.getInt("v"))
+            assertEquals("VWAP_EMA_PULLBACK", root.getString("strategy"))
+            assertEquals("[]", p.b2cPending)
             assertTrue(root.getJSONArray("positions").getJSONObject(0).getDouble("fees").isFinite())
 
-            val closeNow = System.currentTimeMillis()
-            assertTrue(B2Capsule.manualCloseAt(p, pos.id, 101.0, closeNow))
-            assertFalse(B2Capsule.manualCloseAt(p, pos.id, 101.0, closeNow + 1L))
+            assertTrue(B2Capsule.manualCloseAt(p, pos.id, 101.0, now))
+            assertFalse(B2Capsule.manualCloseAt(p, pos.id, 101.0, now + 1L))
             assertTrue(B2Capsule.positions.isEmpty())
             assertEquals(1, B2Capsule.closedToday)
             assertEquals(1, JSONArray(p.b2cTradeLedger).length())
@@ -111,23 +139,55 @@ class B2RestoreCloseTest {
             assertTrue(trade.getDouble("fees") > 0.0)
             assertTrue(JSONObject(p.b2cEvents).getJSONArray("items").toString().contains("EXIT:РУЧНОЕ"))
             assertTrue(JSONObject(p.b2cCooldowns).getJSONArray("items").toString().contains("DOGEUSDT"))
+            assertEquals(1, JSONObject(p.b2cRiskState).getInt("lossStreak"))
 
-            B2Capsule::class.java.getDeclaredMethod("restore").apply { isAccessible = true }.invoke(B2Capsule)
-            val cds = B2Capsule::class.java.getDeclaredField("cooldownUntil").apply { isAccessible = true }
-                .get(B2Capsule) as Map<*, *>
-            val events = B2Capsule::class.java.getDeclaredField("handledEvents").apply { isAccessible = true }
-                .get(B2Capsule) as Map<*, *>
-            assertTrue(cds.containsKey("DOGEUSDT"))
-            assertTrue(cds.containsKey("BTCUSDT"))
+            restore()
+            assertTrue(map("cooldownUntil").containsKey("DOGEUSDT"))
+            assertTrue(map("cooldownUntil").containsKey("BTCUSDT"))
+            assertTrue(map("blacklistUntil").containsKey("ETHUSDT"))
+            assertEquals(1, field("lossStreak").getInt(B2Capsule))
+            val events = field("handledEvents").get(B2Capsule) as Map<*, *>
             assertEquals("EXIT:РУЧНОЕ", events["R396-DOGE"])
-        } finally {
-            B2Capsule::class.java.getDeclaredField("positions").apply { isAccessible = true }
-                .set(B2Capsule, emptyList<B2Capsule.Position>())
-            (B2Capsule::class.java.getDeclaredField("cooldownUntil").apply { isAccessible = true }
-                .get(B2Capsule) as MutableMap<*, *>).clear()
-            (B2Capsule::class.java.getDeclaredField("handledEvents").apply { isAccessible = true }
-                .get(B2Capsule) as MutableMap<*, *>).clear()
-            prefsField.set(B2Capsule, null)
-        }
+        } finally { cleanup() }
+    }
+
+    @Test fun `четыре убыточных закрытия дают персистентную паузу 30 минут`() {
+        val p = prefs(MemoryStore())
+        val items = JSONArray()
+        (0 until 4).forEach { items.put(legacy("LOSS-$it", "LOSS${it}USDT")) }
+        p.b2cPositions = items.toString()
+        install(p)
+        val now = System.currentTimeMillis()
+        try {
+            restore()
+            (0 until 4).forEach { assertTrue(B2Capsule.manualCloseAt(p, "LOSS-$it", 90.0, now + it * 1000L)) }
+            val expectedPause = now + 3_000L + B2Capsule.COOLDOWN_CLOSE_MS
+            assertEquals(expectedPause, field("pauseUntil").getLong(B2Capsule))
+            assertEquals(0, field("lossStreak").getInt(B2Capsule))
+            val allowed = B2Capsule::class.java.getDeclaredMethod("entriesAllowed", Prefs::class.java, Long::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(B2Capsule, p, now + 4_000L) as Boolean
+            assertFalse(allowed)
+            restore()
+            assertEquals(expectedPause, field("pauseUntil").getLong(B2Capsule))
+        } finally { cleanup() }
+    }
+
+    @Test fun `дневной стоп 3 процента сохраняется и блокирует только входы`() {
+        val p = prefs(MemoryStore())
+        p.b2cDepositAuto = false; p.b2cDepositManualUsdt = 100.0; p.b2cTodayNet = -4.0
+        p.b2cRiskState = JSONObject().put("dayStartEquity", 100.0).toString()
+        install(p)
+        try {
+            restore()
+            val allowed = B2Capsule::class.java.getDeclaredMethod("entriesAllowed", Prefs::class.java, Long::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(B2Capsule, p, System.currentTimeMillis()) as Boolean
+            assertFalse(allowed)
+            assertTrue(field("dailyHalt").getBoolean(B2Capsule))
+            persist(p)
+            field("dailyHalt").setBoolean(B2Capsule, false)
+            restore()
+            assertTrue(field("dailyHalt").getBoolean(B2Capsule))
+            assertTrue(B2Capsule.positions.isEmpty())
+        } finally { cleanup() }
     }
 }

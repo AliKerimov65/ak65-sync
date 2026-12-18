@@ -306,6 +306,9 @@ class BybitApi(
                 nextFundingTime = o.optString("nextFundingTime", "0").toLongOrNull() ?: 0L,
                 bid1Price = bybitFiniteDouble(o.optString("bid1Price", "0")),
                 ask1Price = bybitFiniteDouble(o.optString("ask1Price", "0")),
+                markPrice = bybitFiniteDouble(o.optString("markPrice", "0")),
+                indexPrice = bybitFiniteDouble(o.optString("indexPrice", "0")),
+                openInterestValue = bybitFiniteDouble(o.optString("openInterestValue", "0")),
             )
         }.filter { it.lastPrice > 0 }
     }
@@ -384,6 +387,25 @@ class BybitApi(
         val bid = if (bids.length() > 0) level(bids, 0).first else 0.0
         val ask = if (asks.length() > 0) level(asks, 0).first else 0.0
         return OrderbookSnapshot(bid, ask, depth / 2.0)
+    }
+
+    data class OrderbookLevel(val price: Double, val qty: Double)
+
+    /** Б2: полные уровни bids/asks для глубины ±0,3%, imbalance и VW market-fill. */
+    suspend fun orderbookLevels(symbol: String, limit: Int = 50, category: String = "linear"):
+        Pair<List<OrderbookLevel>, List<OrderbookLevel>> {
+        val result = get("/v5/market/orderbook", mapOf(
+            "category" to category, "symbol" to symbol, "limit" to limit.coerceIn(1, 200).toString()))
+        fun parse(name: String): List<OrderbookLevel> {
+            val rows = result.optJSONArray(name) ?: return emptyList()
+            return (0 until rows.length()).mapNotNull { i ->
+                val row = rows.optJSONArray(i) ?: return@mapNotNull null
+                val price = bybitFiniteDouble(row.optString(0, "0"))
+                val qty = bybitFiniteDouble(row.optString(1, "0"))
+                if (price > 0.0 && qty > 0.0) OrderbookLevel(price, qty) else null
+            }
+        }
+        return parse("b") to parse("a")
     }
 
     /**
@@ -482,12 +504,15 @@ class BybitApi(
      * ВНИМАНИЕ: объект называется lotSizeFilter (не lotFilter); у рыночных ордеров
      * свой лимит maxMktOrderQty. Невалидная/пустая спецификация = null (не дефолты!).
      */
-    suspend fun instrumentRules(symbol: String, category: String = "linear"): InstrumentRules? {
+    suspend fun instrumentRules(symbol: String, category: String = "linear",
+                                requireUsdtPerpetual: Boolean = false): InstrumentRules? {
         val result = get("/v5/market/instruments-info", mapOf("category" to category, "symbol" to symbol))
         val list = result.optJSONArray("list") ?: return null
         if (list.length() == 0) return null
         val o = list.getJSONObject(0)
         if (o.optString("status", "Trading") != "Trading") return null
+        if (requireUsdtPerpetual && (o.optString("quoteCoin") != "USDT" ||
+            o.optString("contractType") != "LinearPerpetual")) return null
         val pf = o.optJSONObject("priceFilter")
         // Фолбэк на старое имя — на случай прокси/старых сред; основное — lotSizeFilter
         val lf = o.optJSONObject("lotSizeFilter") ?: o.optJSONObject("lotFilter")

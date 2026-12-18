@@ -61,6 +61,7 @@ object PanelServer {
         srv.createContext("/api/status") { ex -> guarded(ex) { respond(ex, 200, statusJson(), "application/json; charset=utf-8") } }
         srv.createContext("/api/toggle") { ex -> guarded(ex) { handleToggle(ex) } }
         srv.createContext("/api/b1") { ex -> guarded(ex) { handleB1(ex) } }
+        srv.createContext("/api/b2") { ex -> guarded(ex) { handleB2(ex) } }
         srv.createContext("/api/import") { ex -> guarded(ex) { handleImport(ex) } }
         srv.createContext("/api/restart") { ex -> guarded(ex) { handleRestart(ex) } }
         srv.createContext("/api/ihg") { ex -> guarded(ex) { handleIhg(ex) } }
@@ -156,6 +157,40 @@ object PanelServer {
         respond(ex, 200, JSONObject().put("ok", true).put("maxOpen", p.b1cMaxOpen)
             .put("riskPct", p.b1cPumpRiskPct).put("freeSlots", B1Capsule.freeSlots()).toString(),
             "application/json; charset=utf-8")
+    }
+
+    // ---------------- Б2 VWAP/EMA: equity, маржа, слоты и ручное закрытие ----------------
+
+    private fun handleB2(ex: HttpExchange) {
+        if (ex.requestMethod != "POST") { jsonError(ex, 405, "method"); return }
+        val p = Platform.prefs()
+        when (queryParam(ex, "action") ?: "set") {
+            "set" -> {
+                queryParam(ex, "equity")?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let {
+                    p.b2cDepositManualUsdt = it.coerceAtMost(1_000_000_000.0)
+                    p.b2cDepositAuto = false
+                }
+                queryParam(ex, "margin")?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+                    p.b2cMarginManualUsdt = it.coerceAtMost(1_000_000_000.0)
+                }
+                queryParam(ex, "slots")?.toIntOrNull()?.let { p.b2cMaxOpen = it.coerceIn(1, 4) }
+                respond(ex, 200, JSONObject().put("ok", true)
+                    .put("equityManual", p.b2cDepositManualUsdt)
+                    .put("marginPerTrade", p.b2cMarginManualUsdt)
+                    .put("maxOpen", p.b2cMaxOpen).toString(), "application/json; charset=utf-8")
+            }
+            "close" -> {
+                val id = queryParam(ex, "id")?.takeIf { it.isNotBlank() }
+                    ?: run { jsonError(ex, 400, "position id required"); return }
+                val closed = runCatching {
+                    runBlocking { withTimeoutOrNull(15_000) { B2Capsule.manualClose(p, id) } }
+                }.getOrNull() == true
+                if (!closed) { jsonError(ex, 409, "Позиция уже закрыта или свежая MAINNET-цена недоступна"); return }
+                respond(ex, 200, JSONObject().put("ok", true).put("closed", id).toString(),
+                    "application/json; charset=utf-8")
+            }
+            else -> jsonError(ex, 400, "unknown action")
+        }
     }
 
     // ---------------- import / restart (перенос конфигов телефон→сервер) ----------------
@@ -469,8 +504,9 @@ object PanelServer {
         capsuleJson(sb, "b1", "Б1 · Pump/Dump Reversal", prefs.b1CapsuleEnabled,
             B1Capsule.todayNet, B1Capsule.closedToday, B1Capsule.positionsCount(), B1Capsule.journal(),
             B1Capsule.panelExtra()).append(',')
-        capsuleJson(sb, "b2", "Б2 · Капсула", prefs.b2cEnabled,
-            B2Capsule.todayNet, B2Capsule.closedToday, B2Capsule.positions.size, B2Capsule.journal()).append(',')
+        capsuleJson(sb, "b2", "Б2 · VWAP/EMA Pullback", prefs.b2cEnabled,
+            B2Capsule.todayNet, B2Capsule.closedToday, B2Capsule.positions.size, B2Capsule.journal(),
+            B2Capsule.panelExtra()).append(',')
         capsuleJson(sb, "b3", "Б3 · Капсула", prefs.b3cEnabled,
             B3Capsule.todayNet, B3Capsule.closedToday, B3Capsule.positions.size, B3Capsule.journal()).append(',')
         capsuleJson(sb, "b4", "Б4 · Капсула", prefs.b4cEnabled,

@@ -15,6 +15,10 @@ data class Ticker(
     // R92 («Оценка монеты»/«Спасатель»): лучшие bid/ask тикера — спред рынка
     val bid1Price: Double = 0.0,
     val ask1Price: Double = 0.0,
+    // Б2: защитная сверка last/mark/index, funding и изменение денежного OI.
+    val markPrice: Double = 0.0,
+    val indexPrice: Double = 0.0,
+    val openInterestValue: Double = 0.0,
 ) {
     /** Спред стакана, % от середины (0 — нет данных). */
     val spreadPct: Double

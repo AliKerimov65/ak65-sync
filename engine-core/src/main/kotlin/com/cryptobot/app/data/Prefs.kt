@@ -1099,10 +1099,23 @@ class Prefs(
         get() = plain.getBoolean("b2c_enabled", true)
         set(v) = plain.edit().putBoolean("b2c_enabled", v).apply()
 
-    /** Лимит одновременно открытых монет капсулы Б2 (ручной выбор 1..5). */
+    /** Лимит одновременно открытых монет капсулы Б2 (ручной выбор 1..4). */
     var b2cMaxOpen: Int
-        get() = plain.getInt("b2c_max_open", 3)
-        set(v) = plain.edit().putInt("b2c_max_open", v.coerceIn(1, 5)).apply()
+        get() = plain.getInt("b2c_max_open", 4).coerceIn(1, 4)
+        set(v) = plain.edit().putInt("b2c_max_open", v.coerceIn(1, 4)).apply()
+
+    /** Ручная маржа новой позиции Б2, USDT; 0 — без отдельного margin-cap.
+     *  Номинал всё равно ограничен риском 0,5% и 2× equity; плечо расчётное 5×. */
+    var b2cMarginManualUsdt: Double
+        get() = java.lang.Double.longBitsToDouble(
+            plain.getLong("b2c_margin_manual", java.lang.Double.doubleToLongBits(0.0)))
+        set(v) = plain.edit().putLong("b2c_margin_manual",
+            java.lang.Double.doubleToRawLongBits(v.coerceIn(0.0, 1_000_000_000.0))).apply()
+
+    /** Дневной риск Б2 и паузы/blacklist, переживающие restart. */
+    var b2cRiskState: String
+        get() = plain.getString("b2c_risk_state", "{}") ?: "{}"
+        set(v) = plain.edit().putString("b2c_risk_state", v).apply()
 
     /** Лимит депозита: true — авто от кошелька Bybit (мост под LIVE);
      *  false — ручной [b2cDepositManualUsdt]. */
