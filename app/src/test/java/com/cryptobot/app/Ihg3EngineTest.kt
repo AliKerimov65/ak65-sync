@@ -258,6 +258,19 @@ class Ihg3EngineTest {
     }
 
     @Test
+    fun `прямая маржа ноги сохраняется а старый sizing не меняется`() {
+        val legacy = Ihg3Grid.sizing(100.0, config, rules)
+        assertEquals(1.25, legacy.qty, 1e-12)
+        val direct = config.copy(marginPerLegUsdt = 10.0)
+        assertEquals(0.5, Ihg3Grid.sizing(100.0, direct, rules).qty, 1e-12)
+        val restored = ihg3ConfigFromJson(ihg3ConfigToJson(direct))
+        assertEquals(10.0, restored.marginPerLegUsdt, 1e-12)
+        val oldJson = JSONObject(ihg3ConfigToJson(config).toString()).apply { remove("marginPerLegUsdt") }
+        assertEquals(0.0, ihg3ConfigFromJson(oldJson).marginPerLegUsdt, 1e-12)
+        assertEquals(legacy.qty, Ihg3Grid.sizing(100.0, ihg3ConfigFromJson(oldJson), rules).qty, 1e-12)
+    }
+
+    @Test
     fun `legacy snapshot отдаёт running для автозапуска даже при отклонении торговой схемы`() {
         val legacy = JSONObject().apply { put("schema", 2); put("running", true) }.toString()
         assertTrue(ihg3RunningFlag(legacy))

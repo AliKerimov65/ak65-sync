@@ -32,15 +32,17 @@ object Ihg3Grid {
         val block: String = "",
     )
 
-    /** N ног + N ног потенциального лока = полный номинал margin*leverage. */
+    /** Прямая маржа ноги необязательна: 0 сохраняет прежний sizing существующих конфигураций. */
     fun sizing(anchor: Double, config: Ihg3Config, rules: Ihg3Rules): Sizing {
         if (anchor <= 0 || config.paperEquityUsdt <= 0 || config.leverage < 1)
             return Sizing(0.0, 0.0, "SESSION: невалидные цена, маржа или плечо")
         val n = config.levels
-        val lotUsdt = config.paperEquityUsdt * config.leverage / (2.0 * n)
+        val legMargin = config.marginPerLegUsdt.takeIf { it > 0 } ?: (config.paperEquityUsdt / (2.0 * n))
+        if (legMargin <= 0) return Sizing(0.0, 0.0, "SESSION: невалидная маржа ноги")
+        val lotUsdt = legMargin * config.leverage
         val qty = roundDown(lotUsdt / anchor, rules.qtyStep)
         if (qty < rules.minQty || qty * anchor < rules.minNotional)
-            return Sizing(qty, 0.0, "SESSION: нога ниже minQty/minNotional; увеличь маржу/плечо или уменьши N")
+            return Sizing(qty, 0.0, "SESSION: нога ниже minQty/minNotional; увеличь маржу ноги или плечо")
         val loss = maxBoundaryLoss(anchor, qty, config.levels, config.gridStepPct)
         if (loss > MAX_LOSS_FRAC * config.paperEquityUsdt)
             return Sizing(qty, loss, "SESSION: плавающий минус на границе ${"%.2f".format(loss)} USDT > 50% маржи")

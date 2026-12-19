@@ -509,14 +509,17 @@ private fun BotGold() = Color(0xFFF7A600)
 private class Ihg3Draft(private val original: Ihg3Config) {
     var symbol by mutableStateOf(original.symbol)
     var equity by mutableStateOf(original.paperEquityUsdt.toString())
+    var marginPerLeg by mutableStateOf(
+        (original.marginPerLegUsdt.takeIf { it > 0 }
+            ?: original.paperEquityUsdt / (2.0 * original.levels.coerceAtLeast(1))).toString())
     var leverage by mutableStateOf(original.leverage.toString())
     var levels by mutableStateOf(original.levels.toString())
     var step by mutableStateOf(original.gridStepPct.toString())
     var basket by mutableStateOf(original.basketTargetPct.toString())
     fun config(id: String): Ihg3Config = original.copy(
         id = id, symbol = symbol.trim().uppercase(), paperMode = true,
-        paperEquityUsdt = equity.num(1000.0), leverage = leverage.num(5.0).toInt(),
-        levels = levels.num(8.0).toInt(), gridStepPct = step.num(0.5),
+        paperEquityUsdt = equity.num(1000.0), marginPerLegUsdt = marginPerLeg.num(0.0),
+        leverage = leverage.num(5.0).toInt(), levels = levels.num(8.0).toInt(), gridStepPct = step.num(0.5),
         basketTargetPct = basket.num(0.5), algorithm = IHG3_ALGORITHM,
     ).normalized()
 }
@@ -548,10 +551,14 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
         }
         Spacer(Modifier.height(6.dp))
     }
-    Text("Фиксированная сетка L_k=P0×(1+k×шаг). Номинал ноги = маржа×плечо/(2N). Минимальный шаг 0,3%.",
+    Text("Фиксированная сетка L_k=P0×(1+k×шаг). Номинал ноги = маржа ноги × плечо. " +
+        "Общая маржа SIM-сессии используется для equity и риск-лимитов. Минимальный шаг 0,3%.",
         color = BotMuted, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(6.dp))
-    NumField("Маржа SIM-сессии, USDT", draft.equity) { draft.equity = it }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) { NumField("Маржа SIM-сессии, USDT", draft.equity) { draft.equity = it } }
+        Box(Modifier.weight(1f)) { NumField("Маржа ноги, USDT", draft.marginPerLeg) { draft.marginPerLeg = it } }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) { NumField("Плечо × (максимум Bybit)", draft.leverage) { draft.leverage = it } }
         Box(Modifier.weight(1f)) { NumField("Ноги N на сторону (2–20)", draft.levels) { draft.levels = it } }

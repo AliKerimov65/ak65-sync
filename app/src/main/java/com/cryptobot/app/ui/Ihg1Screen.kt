@@ -147,6 +147,8 @@ private fun Ihg1BotCard(config: Ihg1Config, manager: Ihg1Manager, events: List<S
             Text("N ${state.sessionLevels}/${config.levels} · маржа ноги ${money(state.sessionMarginPerLeg.takeIf { it > 0 } ?: config.marginPerLegUsdt)} USDT",
                 color = BotMuted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(8.dp))
+            Ihg1MinuteChart(state)
+            Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Ihg1Tile("Нетто", money(state.realizedPnl), pnlColor(state.realizedPnl), Modifier.weight(1f))
                 Ihg1Tile("Плавающий", money(state.floatingPnl), pnlColor(state.floatingPnl), Modifier.weight(1f))

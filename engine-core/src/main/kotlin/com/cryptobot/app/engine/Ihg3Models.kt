@@ -36,6 +36,8 @@ data class Ihg3Config(
     val symbol: String,
     val paperMode: Boolean = true,
     val paperEquityUsdt: Double = 1000.0,
+    /** >0 = прямая маржа одной ноги; 0 = совместимый расчёт paperEquity/(2N). */
+    val marginPerLegUsdt: Double = 0.0,
     val leverage: Int = 5,
     val levels: Int = Ihg3Grid.DEFAULT_LEVELS,
     // Транспортное legacy-поле для старого UI; торговый риск задан campaignRiskPct.
@@ -60,6 +62,7 @@ data class Ihg3Config(
     fun normalized(): Ihg3Config = copy(
         symbol = symbol.trim().uppercase(),
         paperEquityUsdt = paperEquityUsdt.coerceIn(100.0, 10_000_000.0),
+        marginPerLegUsdt = marginPerLegUsdt.coerceIn(0.0, 10_000_000.0),
         // Внутреннего потолка 25x больше нет: PanelServer сверяет leverageFilter Bybit.
         leverage = leverage.coerceAtLeast(1), levels = levels.coerceIn(2, 20),
         legEquityPct = legEquityPct.coerceIn(0.1, 10.0),
@@ -409,6 +412,7 @@ private fun JSONObject.finiteDouble(key: String, fallback: Double = 0.0): Double
 fun ihg3ConfigToJson(c: Ihg3Config): JSONObject = JSONObject().apply {
     put("schema", IHG3_CONFIG_SCHEMA); put("id", c.id); put("symbol", c.symbol)
     put("paperMode", c.paperMode); put("paperEquityUsdt", c.paperEquityUsdt)
+    put("marginPerLegUsdt", c.marginPerLegUsdt)
     put("leverage", c.leverage); put("levels", c.levels); put("legEquityPct", c.legEquityPct)
     put("stepAtrMult", c.stepAtrMult); put("stopAtrMult", c.stopAtrMult)
     put("tpAtrMult", c.tpAtrMult)
@@ -425,6 +429,7 @@ fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
     return Ihg3Config(
         id = o.getString("id"), symbol = o.getString("symbol"),
         paperMode = o.optBoolean("paperMode", true), paperEquityUsdt = o.finiteDouble("paperEquityUsdt", 1000.0),
+        marginPerLegUsdt = o.finiteDouble("marginPerLegUsdt", 0.0),
         leverage = o.optInt("leverage", 5), levels = o.optInt("levels", 3),
         legEquityPct = o.finiteDouble("legEquityPct", 0.25), stepAtrMult = o.finiteDouble("stepAtrMult", 0.5),
         stopAtrMult = o.finiteDouble("stopAtrMult", 1.5), tpAtrMult = o.finiteDouble("tpAtrMult", 1.0),

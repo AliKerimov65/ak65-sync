@@ -350,6 +350,7 @@ object PanelServer {
                     id = "ihg-" + UUID.randomUUID().toString().take(8),
                     symbol = sym, paperMode = true,
                     paperEquityUsdt = o.optDouble("paperEquityUsdt", 1000.0),
+                    marginPerLegUsdt = o.optDouble("marginPerLegUsdt", 0.0),
                     leverage = o.optInt("leverage", 5),
                     levels = o.optInt("levels", Ihg3Grid.DEFAULT_LEVELS), legEquityPct = 0.25,
                     gridStepPct = o.optDouble("gridStepPct", 0.5),
