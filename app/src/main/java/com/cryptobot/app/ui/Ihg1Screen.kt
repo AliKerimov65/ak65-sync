@@ -104,7 +104,7 @@ private fun Ihg1Stats(states: List<Ihg1State>, portfolio: Ihg1Portfolio) {
         }
         Spacer(Modifier.height(6.dp))
         Text("* Оценка realized + PnL закрытия всех открытых сторон taker прямо сейчас. " +
-            "У каждой стороны один reduce-only TP от qty-средней: нетто после комиссий, slippage и funding не ниже цели.",
+            "У каждой стороны один reduce-only TP: безубыточность после издержек ± ATR-шаг × множитель.",
             color = BotMuted, style = MaterialTheme.typography.bodySmall)
         Text("Комиссии %.4f · funding %+.4f USDT · LIVE закрыт".format(states.sumOf { it.feesPaid }, states.sumOf { it.fundingPnl }),
             color = BotMuted, style = MaterialTheme.typography.bodySmall)
@@ -225,7 +225,7 @@ private class Ihg1Draft(original: Ihg1Config) {
     var knifeMult by mutableStateOf(original.knifeAtrMult.toString())
     var knifeSpread by mutableStateOf(original.knifeSpreadPct.toString())
     var maxLoss by mutableStateOf(original.maxUnrealizedLossPct.toString())
-    var sideTarget by mutableStateOf(original.sideTakeProfitUsdt.toString())
+    var sideTarget by mutableStateOf(original.takeProfitAtrMult.toString())
     fun config(id: String): Ihg1Config = Ihg1Config(
         id = id, symbol = symbol.trim().uppercase(), paperEquityUsdt = equity.num(1000.0),
         marginPerLegUsdt = margin.num(50.0), leverage = leverage.num(10.0).toInt(), levels = levels.num(5.0).toInt(),
@@ -233,7 +233,7 @@ private class Ihg1Draft(original: Ihg1Config) {
         minStepPct = minStep.num(0.15), maxStepPct = maxStep.num(1.5), stepRefreshMinutes = refresh.num(60.0).toInt(),
         trailingUpEnabled = trailUp, trailingDownEnabled = trailDown, knifeAtrMult = knifeMult.num(2.0),
         knifeSpreadPct = knifeSpread.num(0.15), maxUnrealizedLossPct = maxLoss.num(20.0),
-        sideTakeProfitUsdt = sideTarget.num(1.0), algorithm = IHG1_ALGORITHM,
+        takeProfitAtrMult = sideTarget.num(0.5), algorithm = IHG1_ALGORITHM,
     ).normalized()
 }
 
@@ -249,7 +249,7 @@ private fun Ihg1Fields(draft: Ihg1Draft, includeSymbol: Boolean, availableSymbol
     }
     Text("Номинал каждой ноги = маржа ноги × плечо. Начальные уровни: сумма step×√i от P0.",
         color = BotMuted, style = MaterialTheme.typography.bodySmall)
-    Text("TP один на всю сторону от qty-средней. Цена рассчитывается так, чтобы нетто после комиссий входов, taker/slippage выхода и funding было не ниже цели.",
+    Text("TP один на всю сторону: безубыточность после комиссий, taker/slippage и funding ± ATR-шаг × множитель. Дистанция не зависит от маржи и числа ног.",
         color = BotMuted, style = MaterialTheme.typography.bodySmall)
     Ihg1Num("SIM-эквити, USDT", draft.equity) { draft.equity = it }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -277,7 +277,7 @@ private fun Ihg1Fields(draft: Ihg1Draft, includeSymbol: Boolean, availableSymbol
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) { Ihg1Num("Стоп новых при убытке %", draft.maxLoss) { draft.maxLoss = it } }
-        Box(Modifier.weight(1f)) { Ihg1Num("Нетто TP стороны, USDT", draft.sideTarget) { draft.sideTarget = it } }
+        Box(Modifier.weight(1f)) { Ihg1Num("TP стороны, × ATR", draft.sideTarget) { draft.sideTarget = it } }
     }
 }
 

@@ -39,8 +39,8 @@ data class Ihg1Config(
     val knifeAtrMult: Double = 2.0,
     val knifeSpreadPct: Double = 0.15,
     val maxUnrealizedLossPct: Double = 20.0,
-    /** Минимальный нетто-результат всей стороны после входов, выхода, slippage и funding. */
-    val sideTakeProfitUsdt: Double = 1.0,
+    /** Профитная дистанция поверх безубыточности стороны: 0.5 = половина ATR-шага. */
+    val takeProfitAtrMult: Double = 0.5,
     val fillCooldownSec: Int = 5,
     val algorithm: String = IHG1_ALGORITHM,
 ) {
@@ -57,7 +57,7 @@ data class Ihg1Config(
         knifeAtrMult = knifeAtrMult.coerceIn(0.1, 20.0),
         knifeSpreadPct = knifeSpreadPct.coerceIn(0.001, 20.0),
         maxUnrealizedLossPct = maxUnrealizedLossPct.coerceIn(0.1, 100.0),
-        sideTakeProfitUsdt = sideTakeProfitUsdt.coerceIn(0.01, 1_000_000.0),
+        takeProfitAtrMult = takeProfitAtrMult.coerceIn(0.1, 3.0),
         fillCooldownSec = fillCooldownSec.coerceIn(0, 3600), algorithm = IHG1_ALGORITHM,
     )
 }
@@ -262,7 +262,7 @@ fun ihg1ConfigToJson(c: Ihg1Config): JSONObject = JSONObject().apply {
     put("stepRefreshMinutes", c.stepRefreshMinutes); put("trailingUpEnabled", c.trailingUpEnabled)
     put("trailingDownEnabled", c.trailingDownEnabled); put("knifeAtrMult", c.knifeAtrMult)
     put("knifeSpreadPct", c.knifeSpreadPct); put("maxUnrealizedLossPct", c.maxUnrealizedLossPct)
-    put("sideTakeProfitUsdt", c.sideTakeProfitUsdt)
+    put("takeProfitAtrMult", c.takeProfitAtrMult)
     put("fillCooldownSec", c.fillCooldownSec); put("algorithm", c.algorithm)
 }
 
@@ -277,7 +277,7 @@ fun ihg1ConfigFromJson(o: JSONObject): Ihg1Config {
         trailingUpEnabled = o.optBoolean("trailingUpEnabled", true), trailingDownEnabled = o.optBoolean("trailingDownEnabled", true),
         knifeAtrMult = o.finite("knifeAtrMult", 2.0), knifeSpreadPct = o.finite("knifeSpreadPct", 0.15),
         maxUnrealizedLossPct = o.finite("maxUnrealizedLossPct", 20.0),
-        sideTakeProfitUsdt = o.finite("sideTakeProfitUsdt", 1.0), fillCooldownSec = o.optInt("fillCooldownSec", 5),
+        takeProfitAtrMult = o.finite("takeProfitAtrMult", 0.5), fillCooldownSec = o.optInt("fillCooldownSec", 5),
         algorithm = o.optString("algorithm", IHG1_ALGORITHM),
     ).normalized()
 }

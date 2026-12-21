@@ -54,10 +54,23 @@ class Ihg1EngineTest {
         val tp = state.takeProfit(Ihg1Side.LONG)!!
         assertEquals(position.qty, tp.qty, 1e-12)
         assertTrue(tp.limitPrice > position.fillPrice)
-        assertTrue(state.sideNetAt(Ihg1Side.LONG, tp.limitPrice) >= config.sideTakeProfitUsdt)
+        assertTrue(state.sideNetAt(Ihg1Side.LONG, tp.limitPrice) > 0.0)
         assertNull(state.takeProfit(Ihg1Side.SHORT))
         assertTrue(state.orders.none { it.status == Ihg1OrderStatus.PLACED && it.kind == Ihg1OrderKind.HEDGE })
         assertEquals(0, state.recentRounds.size)
+    }
+
+    @Test
+    fun `TP равен безубыточности плюс половина ATR независимо от маржи`() {
+        val engine = started()
+        engine.onSnapshot(snap(99.5, t0 + 2_000), t0 + 2_000)
+        val state = engine.state.value
+        val open = state.openOrders(Ihg1Side.LONG)
+        val breakEven = Ihg1Grid.sideBreakEvenPrice(Ihg1Side.LONG, open, state.fundingL)!!
+        val tp = state.takeProfit(Ihg1Side.LONG)!!
+        assertEquals(0.0, state.sideNetAt(Ihg1Side.LONG, breakEven), 1e-8)
+        assertEquals(breakEven * 1.0025, tp.limitPrice, 0.0001)
+        assertTrue(state.sideNetAt(Ihg1Side.LONG, tp.limitPrice) > 0.0)
     }
 
     @Test
@@ -73,12 +86,12 @@ class Ihg1EngineTest {
         assertEquals(state.qty(Ihg1Side.LONG), tp.qty, 1e-9)
         assertTrue(tp.limitPrice != oldTp.limitPrice)
         assertEquals(Ihg1OrderStatus.CANCELLED, state.orders.single { it.id == oldTp.id }.status)
-        assertTrue(state.sideNetAt(Ihg1Side.LONG, tp.limitPrice) >= config.sideTakeProfitUsdt)
+        assertTrue(state.sideNetAt(Ihg1Side.LONG, tp.limitPrice) > 0.0)
         assertTrue(state.orders.none { it.status == Ihg1OrderStatus.PLACED && it.kind == Ihg1OrderKind.HEDGE })
     }
 
     @Test
-    fun `TP закрывает всю сторону с нетто не ниже цели даже на knife`() {
+    fun `TP закрывает всю сторону с положительным нетто даже на knife`() {
         val engine = started()
         engine.onSnapshot(snap(99.5, t0 + 2_000), t0 + 2_000)
         val tp = engine.state.value.takeProfit(Ihg1Side.LONG)!!
@@ -88,7 +101,7 @@ class Ihg1EngineTest {
         assertTrue(state.openOrders(Ihg1Side.LONG).isEmpty())
         assertNull(state.takeProfit(Ihg1Side.LONG))
         val round = state.recentRounds.single { it.reason == "SIDE_TP" }
-        assertTrue(round.netPnl >= config.sideTakeProfitUsdt)
+        assertTrue(round.netPnl > 0.0)
         assertTrue(state.tradeEvents.any { it.type == Ihg1EventType.SIDE_TP })
         assertEquals(Ihg1OrderStatus.CLOSED, state.orders.single { it.id == tp.id }.status)
     }
@@ -197,6 +210,7 @@ class Ihg1EngineTest {
         assertEquals(engine.state.value.orders.map { it.id }, restored.orders.map { it.id })
         assertEquals(engine.state.value.baseStepPct, restored.baseStepPct, 1e-12)
         assertEquals(IHG1_ALGORITHM, restored.algorithm)
+        assertEquals(0.5, ihg1ConfigFromJson(ihg1ConfigToJson(config)).takeProfitAtrMult, 1e-12)
     }
 
     @Test

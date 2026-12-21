@@ -16,20 +16,30 @@ object Ihg1Grid {
         if (quantum <= 0) value else kotlin.math.ceil(value / quantum - 1e-9) * quantum
     fun roundPrice(value: Double, tick: Double): Double = if (tick <= 0) value else round(value / tick) * tick
 
-    /** Цена, при которой ВСЯ сторона даёт target после entry fees, taker/slippage выхода и funding. */
-    fun sideTakeProfitPrice(
-        side: Ihg1Side, open: List<Ihg1Order>, funding: Double, targetNetUsdt: Double, tickSize: Double,
-    ): Double? {
+    /** Нулевой нетто ВСЕЙ стороны после entry fees, taker/slippage выхода и signed funding. */
+    fun sideBreakEvenPrice(side: Ihg1Side, open: List<Ihg1Order>, funding: Double): Double? {
         val qty = open.sumOf { it.qty }
-        if (open.isEmpty() || qty <= 0 || targetNetUsdt <= 0 || open.any { it.fillPrice <= 0 }) return null
+        if (open.isEmpty() || qty <= 0 || open.any { it.fillPrice <= 0 }) return null
         val entryValue = open.sumOf { it.fillPrice * it.qty }
         val entryFees = open.sumOf { it.entryFee }
         val slip = SimFillModel.TAKER_SLIPPAGE_PCT / 100.0
         val raw = if (side == Ihg1Side.LONG) {
-            (entryValue + entryFees + targetNetUsdt - funding) / (qty * (1.0 - slip) * (1.0 - IHG1_TAKER))
+            (entryValue + entryFees - funding) / (qty * (1.0 - slip) * (1.0 - IHG1_TAKER))
         } else {
-            (entryValue - entryFees - targetNetUsdt + funding) / (qty * (1.0 + slip) * (1.0 + IHG1_TAKER))
+            (entryValue - entryFees + funding) / (qty * (1.0 + slip) * (1.0 + IHG1_TAKER))
         }
+        return raw.takeIf { it.isFinite() && it > 0 }
+    }
+
+    /** TP = безубыточность стороны ± stepPct×atrMult; дистанция не зависит от маржи/числа ног. */
+    fun sideTakeProfitPrice(
+        side: Ihg1Side, open: List<Ihg1Order>, funding: Double,
+        stepPct: Double, atrMult: Double, tickSize: Double,
+    ): Double? {
+        if (stepPct <= 0 || atrMult <= 0) return null
+        val breakEven = sideBreakEvenPrice(side, open, funding) ?: return null
+        val distance = stepPct * atrMult / 100.0
+        val raw = if (side == Ihg1Side.LONG) breakEven * (1.0 + distance) else breakEven * (1.0 - distance)
         if (!raw.isFinite() || raw <= 0) return null
         val rounded = if (side == Ihg1Side.LONG) roundUp(raw, tickSize) else roundDown(raw, tickSize)
         return rounded.takeIf { it.isFinite() && it > 0 }
@@ -261,8 +271,8 @@ class Ihg1Engine(
                 return@forEach
             }
             val funding = out.funding(side)
-            val targetPrice = Ihg1Grid.sideTakeProfitPrice(side, open, funding, config.sideTakeProfitUsdt, rules.tickSize)
-                ?: return@forEach
+            val targetPrice = Ihg1Grid.sideTakeProfitPrice(side, open, funding,
+                out.baseStepPct, config.takeProfitAtrMult, rules.tickSize) ?: return@forEach
             val rawQty = open.sumOf { it.qty }
             val qty = if (rules.qtyStep > 0) round(rawQty / rules.qtyStep) * rules.qtyStep else rawQty
             if (qty < rules.minQty || qty * targetPrice < rules.minNotional) return@forEach
