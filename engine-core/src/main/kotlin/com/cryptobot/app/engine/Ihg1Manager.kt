@@ -170,6 +170,7 @@ class Ihg1Manager private constructor() {
                 Ihg1EventType.HEDGE_ENTRY -> "${event.side} HEDGE L${event.level} вход ${fmt(event.price)} · qty ${event.qty}"
                 Ihg1EventType.TRAIL_UP -> "TRAIL UP · новый SELL ${fmt(event.price)}"
                 Ihg1EventType.TRAIL_DOWN -> "TRAIL DOWN · новый BUY ${fmt(event.price)}"
+                Ihg1EventType.SIDE_TP -> "${event.side} TP всей стороны ${fmt(event.price)} · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
                 Ihg1EventType.MANUAL_CLOSE -> "${event.side} ручное закрытие ${fmt(event.price)} · нетто ${"%+.4f".format(Locale.US, event.netPnl)} USDT"
             }
             pushEvent(config.id, text)

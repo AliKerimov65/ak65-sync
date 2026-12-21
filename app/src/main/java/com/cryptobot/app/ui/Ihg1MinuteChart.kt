@@ -34,9 +34,9 @@ private val Ihg1ChartGrid = Color(0x14FFFFFF)
 fun Ihg1MinuteChart(state: Ihg1State, modifier: Modifier = Modifier) {
     val candles = state.chartCandles.takeLast(96)
     Column(modifier.fillMaxWidth()) {
-        Text("1м · последние 96 баров · P0 · активные GRID/HEDGE · средние цены позиций",
+        Text("1м · последние 96 баров · P0 · GRID · средние цены и TP сторон",
             color = Ihg1ChartMuted, style = MaterialTheme.typography.labelSmall)
-        Text("G — GRID · H — HEDGE · ↑/↓ — trailing · M — ручное закрытие",
+        Text("G — GRID · T — TP стороны · ↑/↓ — trailing · M — ручное закрытие",
             color = Ihg1ChartMuted, style = MaterialTheme.typography.labelSmall)
         Spacer(Modifier.height(4.dp))
         if (candles.size < 2 || state.lastPrice <= 0) {
@@ -54,7 +54,7 @@ fun Ihg1MinuteChart(state: Ihg1State, modifier: Modifier = Modifier) {
         val levels = mutableListOf(state.lastPrice)
         candles.forEach { levels += it.high; levels += it.low }
         if (state.anchorPrice > 0) levels += state.anchorPrice
-        state.orders.filter { it.activeEntry || it.openPosition }.forEach {
+        state.orders.filter { it.activeEntry || it.activeTakeProfit || it.openPosition }.forEach {
             if (it.limitPrice > 0) levels += it.limitPrice
             if (it.fillPrice > 0) levels += it.fillPrice
         }
@@ -93,7 +93,10 @@ fun Ihg1MinuteChart(state: Ihg1State, modifier: Modifier = Modifier) {
             state.activeOrders().forEach {
                 line(it.limitPrice, if (it.side == Ihg1Side.LONG) Ihg1ChartGreen else Ihg1ChartRed, dashed = true)
             }
-            Ihg1Side.entries.forEach { side -> line(state.avg(side), Ihg1ChartGold, dashed = true, width = 1.6f) }
+            Ihg1Side.entries.forEach { side ->
+                line(state.avg(side), Ihg1ChartGold, dashed = true, width = 1.6f)
+                state.takeProfit(side)?.let { line(it.limitPrice, Ihg1ChartGold, width = 2.4f) }
+            }
             line(state.anchorPrice, Ihg1ChartWhite, dashed = true, width = 1.5f)
             line(state.lastPrice, Ihg1ChartBlue, width = 2.5f)
             markers.forEachIndexed { index, event ->
@@ -103,7 +106,7 @@ fun Ihg1MinuteChart(state: Ihg1State, modifier: Modifier = Modifier) {
                 val color = when (event.type) {
                     Ihg1EventType.GRID_ENTRY, Ihg1EventType.HEDGE_ENTRY ->
                         if (event.side == Ihg1Side.LONG) Ihg1ChartGreen else Ihg1ChartRed
-                    Ihg1EventType.MANUAL_CLOSE -> Ihg1ChartGold
+                    Ihg1EventType.SIDE_TP, Ihg1EventType.MANUAL_CLOSE -> Ihg1ChartGold
                     else -> Ihg1ChartBlue
                 }
                 val label = when (event.type) {
@@ -111,6 +114,7 @@ fun Ihg1MinuteChart(state: Ihg1State, modifier: Modifier = Modifier) {
                     Ihg1EventType.HEDGE_ENTRY -> "H"
                     Ihg1EventType.TRAIL_UP -> "↑"
                     Ihg1EventType.TRAIL_DOWN -> "↓"
+                    Ihg1EventType.SIDE_TP -> "T"
                     Ihg1EventType.MANUAL_CLOSE -> "M"
                 }
                 val yy = y(event.price).coerceIn(top + 12f, bottom - 12f) + if (index % 2 == 0) -7f else 7f

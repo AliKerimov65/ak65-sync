@@ -16,9 +16,9 @@ const val IHG1_TAKER = 0.00055
 
 enum class Ihg1Side { LONG, SHORT }
 enum class Ihg1Phase { T0, T1, T2, T3, T4 }
-enum class Ihg1OrderKind { GRID, HEDGE }
+enum class Ihg1OrderKind { GRID, HEDGE, TP }
 enum class Ihg1OrderStatus { PLACED, FILLED, CLOSED, CANCELLED }
-enum class Ihg1EventType { GRID_ENTRY, HEDGE_ENTRY, TRAIL_UP, TRAIL_DOWN, MANUAL_CLOSE }
+enum class Ihg1EventType { GRID_ENTRY, HEDGE_ENTRY, TRAIL_UP, TRAIL_DOWN, SIDE_TP, MANUAL_CLOSE }
 
 data class Ihg1Config(
     val id: String,
@@ -39,6 +39,8 @@ data class Ihg1Config(
     val knifeAtrMult: Double = 2.0,
     val knifeSpreadPct: Double = 0.15,
     val maxUnrealizedLossPct: Double = 20.0,
+    /** Минимальный нетто-результат всей стороны после входов, выхода, slippage и funding. */
+    val sideTakeProfitUsdt: Double = 1.0,
     val fillCooldownSec: Int = 5,
     val algorithm: String = IHG1_ALGORITHM,
 ) {
@@ -55,6 +57,7 @@ data class Ihg1Config(
         knifeAtrMult = knifeAtrMult.coerceIn(0.1, 20.0),
         knifeSpreadPct = knifeSpreadPct.coerceIn(0.001, 20.0),
         maxUnrealizedLossPct = maxUnrealizedLossPct.coerceIn(0.1, 100.0),
+        sideTakeProfitUsdt = sideTakeProfitUsdt.coerceIn(0.01, 1_000_000.0),
         fillCooldownSec = fillCooldownSec.coerceIn(0, 3600), algorithm = IHG1_ALGORITHM,
     )
 }
@@ -133,8 +136,9 @@ data class Ihg1Order(
     val maePrice: Double = 0.0,
     val riskUsdt: Double = 0.0,
 ) {
-    val activeEntry: Boolean get() = status == Ihg1OrderStatus.PLACED
-    val openPosition: Boolean get() = status == Ihg1OrderStatus.FILLED
+    val activeEntry: Boolean get() = status == Ihg1OrderStatus.PLACED && kind == Ihg1OrderKind.GRID
+    val activeTakeProfit: Boolean get() = status == Ihg1OrderStatus.PLACED && kind == Ihg1OrderKind.TP
+    val openPosition: Boolean get() = status == Ihg1OrderStatus.FILLED && kind != Ihg1OrderKind.TP
 }
 
 data class Ihg1Round(
@@ -212,6 +216,15 @@ data class Ihg1State(
 ) {
     fun activeOrders(side: Ihg1Side? = null) = orders.filter { it.activeEntry && (side == null || it.side == side) }
     fun openOrders(side: Ihg1Side? = null) = orders.filter { it.openPosition && (side == null || it.side == side) }
+    fun takeProfit(side: Ihg1Side) = orders.singleOrNull { it.activeTakeProfit && it.side == side }
+    fun sideNetAt(side: Ihg1Side, price: Double): Double {
+        val open = openOrders(side); if (open.isEmpty() || price <= 0) return 0.0
+        val exit = SimFillModel.takerFill(side == Ihg1Side.SHORT, price).price
+        val qty = open.sumOf { it.qty }
+        val gross = open.sumOf { (if (side == Ihg1Side.LONG) exit - it.fillPrice else it.fillPrice - exit) * it.qty }
+        val funding = if (side == Ihg1Side.LONG) fundingL else fundingS
+        return gross - open.sumOf { it.entryFee } - exit * qty * IHG1_TAKER + funding
+    }
     fun qty(side: Ihg1Side) = openOrders(side).sumOf { it.qty }
     fun avg(side: Ihg1Side): Double {
         val open = openOrders(side); val q = open.sumOf { it.qty }
@@ -249,6 +262,7 @@ fun ihg1ConfigToJson(c: Ihg1Config): JSONObject = JSONObject().apply {
     put("stepRefreshMinutes", c.stepRefreshMinutes); put("trailingUpEnabled", c.trailingUpEnabled)
     put("trailingDownEnabled", c.trailingDownEnabled); put("knifeAtrMult", c.knifeAtrMult)
     put("knifeSpreadPct", c.knifeSpreadPct); put("maxUnrealizedLossPct", c.maxUnrealizedLossPct)
+    put("sideTakeProfitUsdt", c.sideTakeProfitUsdt)
     put("fillCooldownSec", c.fillCooldownSec); put("algorithm", c.algorithm)
 }
 
@@ -262,7 +276,8 @@ fun ihg1ConfigFromJson(o: JSONObject): Ihg1Config {
         maxStepPct = o.finite("maxStepPct", 1.5), stepRefreshMinutes = o.optInt("stepRefreshMinutes", 60),
         trailingUpEnabled = o.optBoolean("trailingUpEnabled", true), trailingDownEnabled = o.optBoolean("trailingDownEnabled", true),
         knifeAtrMult = o.finite("knifeAtrMult", 2.0), knifeSpreadPct = o.finite("knifeSpreadPct", 0.15),
-        maxUnrealizedLossPct = o.finite("maxUnrealizedLossPct", 20.0), fillCooldownSec = o.optInt("fillCooldownSec", 5),
+        maxUnrealizedLossPct = o.finite("maxUnrealizedLossPct", 20.0),
+        sideTakeProfitUsdt = o.finite("sideTakeProfitUsdt", 1.0), fillCooldownSec = o.optInt("fillCooldownSec", 5),
         algorithm = o.optString("algorithm", IHG1_ALGORITHM),
     ).normalized()
 }

@@ -12,7 +12,28 @@ import kotlin.math.sqrt
 object Ihg1Grid {
     fun roundDown(value: Double, quantum: Double): Double =
         if (quantum <= 0) value else kotlin.math.floor(value / quantum + 1e-9) * quantum
+    fun roundUp(value: Double, quantum: Double): Double =
+        if (quantum <= 0) value else kotlin.math.ceil(value / quantum - 1e-9) * quantum
     fun roundPrice(value: Double, tick: Double): Double = if (tick <= 0) value else round(value / tick) * tick
+
+    /** Цена, при которой ВСЯ сторона даёт target после entry fees, taker/slippage выхода и funding. */
+    fun sideTakeProfitPrice(
+        side: Ihg1Side, open: List<Ihg1Order>, funding: Double, targetNetUsdt: Double, tickSize: Double,
+    ): Double? {
+        val qty = open.sumOf { it.qty }
+        if (open.isEmpty() || qty <= 0 || targetNetUsdt <= 0 || open.any { it.fillPrice <= 0 }) return null
+        val entryValue = open.sumOf { it.fillPrice * it.qty }
+        val entryFees = open.sumOf { it.entryFee }
+        val slip = SimFillModel.TAKER_SLIPPAGE_PCT / 100.0
+        val raw = if (side == Ihg1Side.LONG) {
+            (entryValue + entryFees + targetNetUsdt - funding) / (qty * (1.0 - slip) * (1.0 - IHG1_TAKER))
+        } else {
+            (entryValue - entryFees - targetNetUsdt + funding) / (qty * (1.0 + slip) * (1.0 + IHG1_TAKER))
+        }
+        if (!raw.isFinite() || raw <= 0) return null
+        val rounded = if (side == Ihg1Side.LONG) roundUp(raw, tickSize) else roundDown(raw, tickSize)
+        return rounded.takeIf { it.isFinite() && it > 0 }
+    }
 
     fun levels(anchor: Double, stepPct: Double, count: Int): Pair<List<Double>, List<Double>> {
         var cumulative = 0.0
@@ -111,8 +132,13 @@ class Ihg1Engine(
             return
         }
         val previousPriceMs = _state.value.lastPriceMs
-        var s = recalc(_state.value.copy(lastPrice = snapshot.price, lastPriceMs = snapshot.priceAtMs,
-            chartCandles = snapshot.candles1m.takeLast(150), tickError = ""), nowMs)
+        val migrated = _state.value.copy(lastPrice = snapshot.price, lastPriceMs = snapshot.priceAtMs,
+            chartCandles = snapshot.candles1m.takeLast(150), tickError = "",
+            orders = _state.value.orders.map {
+                if (it.status == Ihg1OrderStatus.PLACED && it.kind == Ihg1OrderKind.HEDGE)
+                    it.copy(status = Ihg1OrderStatus.CANCELLED, updatedMs = nowMs) else it
+            })
+        var s = recalc(migrated, nowMs)
         _state.value = s
         try {
             if (snapshot.price <= 0) return
@@ -132,8 +158,12 @@ class Ihg1Engine(
                     // заявки навсегда обнуляло бы возможность Trailing Up/Down.
                     s = trail(s, rules, nowMs)
                 }
-                // Как WS order events в источнике: resting-заявки могут исполниться и на ноже.
+                // TP закрывает уже открытый риск и не зависит от knife/риск-паузы новых входов.
+                s = syncSideTakeProfits(s, rules, nowMs)
+                s = fillTakeProfits(s, nowMs)
+                // Как WS order events: resting GRID-заявки могут исполниться и на ноже.
                 s = fillEntries(s, rules, nowMs)
+                s = syncSideTakeProfits(s, rules, nowMs)
             }
             s = recalc(s, nowMs)
             val blocks = mutableListOf<String>()
@@ -141,7 +171,9 @@ class Ihg1Engine(
             if (knife) blocks += "НОЖ/СПРЕД: новые заявки и трейлинг приостановлены; resting-заявки сохранены"
             Ihg1Side.entries.forEach { side ->
                 if (s.sideBlocked(side, config.maxUnrealizedLossPct))
-                    blocks += "РИСК $side: новые заявки стороны запрещены; открытая позиция не закрывается"
+                    blocks += "РИСК $side: новые заявки стороны запрещены; TP открытой позиции сохраняется"
+                if (!dataGap && s.openOrders(side).isNotEmpty() && s.takeProfit(side) == null)
+                    blocks += "TP $side: не создан по правилам инструмента или невалидной целевой цене"
             }
             val phase = when {
                 !s.running -> Ihg1Phase.T4
@@ -205,9 +237,7 @@ class Ihg1Engine(
             if (!SimFillModel.touched(isLong, order.limitPrice, out.lastPrice)) return@forEach
             val fill = SimFillModel.limitFill(isLong, order.limitPrice, out.lastPrice)
             val fee = fill.price * order.qty * (if (fill.isMaker) IHG1_MAKER else IHG1_TAKER)
-            val previousFill = if (order.side == Ihg1Side.LONG) out.lastFillL else out.lastFillS
-            val event = Ihg1TradeEvent("${order.id}-fill", order.side,
-                if (order.kind == Ihg1OrderKind.GRID) Ihg1EventType.GRID_ENTRY else Ihg1EventType.HEDGE_ENTRY,
+            val event = Ihg1TradeEvent("${order.id}-fill", order.side, Ihg1EventType.GRID_ENTRY,
                 fill.price, order.qty, nowMs, order.level)
             out = out.copy(equity = out.equity - fee, realizedPnl = out.realizedPnl - fee,
                 feesPaid = out.feesPaid + fee, dayNetPnl = out.dayNetPnl - fee,
@@ -217,17 +247,51 @@ class Ihg1Engine(
                     fillPrice = fill.price, filledMs = nowMs, updatedMs = nowMs, entryFee = fee,
                     mfePrice = fill.price, maePrice = fill.price) else it },
                 tradeEvents = out.tradeEvents + event)
-            val cooldownMs = config.fillCooldownSec * 1000L
-            val cooldown = previousFill > 0 && nowMs - previousFill < cooldownMs
-            val opposite = if (order.side == Ihg1Side.LONG) Ihg1Side.SHORT else Ihg1Side.LONG
-            val blocked = recalc(out, nowMs).sideBlocked(opposite, config.maxUnrealizedLossPct)
-            if (!cooldown && !blocked) {
-                val step = out.baseStepPct / 100.0
-                val hedgePrice = if (order.side == Ihg1Side.LONG) fill.price * (1.0 + step) else fill.price * (1.0 - step)
-                addOrder(out, opposite, Ihg1OrderKind.HEDGE, order.level, hedgePrice, rules, nowMs)?.let { created ->
-                    out = created.second
-                }
+        }
+        return recalc(out, nowMs)
+    }
+
+    /** Один reduce-only TP на совокупную позицию каждой стороны от qty-средней. */
+    private fun syncSideTakeProfits(s: Ihg1State, rules: Ihg1Rules, nowMs: Long): Ihg1State {
+        var out = s
+        Ihg1Side.entries.forEach { side ->
+            val open = out.openOrders(side); val existing = out.takeProfit(side)
+            if (open.isEmpty()) {
+                if (existing != null) out = cancelEntries(out, nowMs, side, existing.id)
+                return@forEach
             }
+            val funding = out.funding(side)
+            val targetPrice = Ihg1Grid.sideTakeProfitPrice(side, open, funding, config.sideTakeProfitUsdt, rules.tickSize)
+                ?: return@forEach
+            val rawQty = open.sumOf { it.qty }
+            val qty = if (rules.qtyStep > 0) round(rawQty / rules.qtyStep) * rules.qtyStep else rawQty
+            if (qty < rules.minQty || qty * targetPrice < rules.minNotional) return@forEach
+            if (existing != null && existing.limitPrice == targetPrice && kotlin.math.abs(existing.qty - qty) < 1e-9)
+                return@forEach
+            if (existing != null) out = cancelEntries(out, nowMs, side, existing.id)
+            val id = "${config.id}-g${out.generation}-${side.name.take(1)}-TP-$nowMs-${out.orders.size}"
+            val tp = Ihg1Order(id, side, Ihg1OrderKind.TP, 0, out.generation, qty, targetPrice,
+                createdMs = nowMs, clientOrderId = id.take(36))
+            out = out.copy(orders = out.orders + tp)
+        }
+        return out
+    }
+
+    private fun fillTakeProfits(s: Ihg1State, nowMs: Long): Ihg1State {
+        var out = s
+        Ihg1Side.entries.forEach { side ->
+            val tp = out.takeProfit(side) ?: return@forEach
+            val isBuy = side == Ihg1Side.SHORT
+            if (!SimFillModel.touched(isBuy, tp.limitPrice, out.lastPrice)) return@forEach
+            val open = out.openOrders(side)
+            if (open.isEmpty() || kotlin.math.abs(open.sumOf { it.qty } - tp.qty) > 1e-6) return@forEach
+            val fill = SimFillModel.limitFill(isBuy, tp.limitPrice, out.lastPrice)
+            val exitFee = fill.price * tp.qty * (if (fill.isMaker) IHG1_MAKER else IHG1_TAKER)
+            out = closeSide(out, side, open, fill.price, nowMs, "SIDE_TP", exitFee, Ihg1EventType.SIDE_TP)
+            out = out.copy(orders = out.orders.map {
+                if (it.id == tp.id) it.copy(status = Ihg1OrderStatus.CLOSED, closePrice = fill.price,
+                    closedMs = nowMs, updatedMs = nowMs) else it
+            })
         }
         return recalc(out, nowMs)
     }
@@ -271,17 +335,22 @@ class Ihg1Engine(
         return out
     }
 
-    private fun closeSide(s: Ihg1State, side: Ihg1Side, open: List<Ihg1Order>, price: Double, nowMs: Long): Ihg1State {
+    private fun closeSide(
+        s: Ihg1State, side: Ihg1Side, open: List<Ihg1Order>, price: Double, nowMs: Long,
+        reason: String = "MANUAL_CLOSE", chargedExitFee: Double? = null,
+        eventType: Ihg1EventType = Ihg1EventType.MANUAL_CLOSE,
+    ): Ihg1State {
         if (open.isEmpty() || price <= 0) return s
         val qty = open.sumOf { it.qty }; val entryFees = open.sumOf { it.entryFee }
         val sideQty = s.qty(side); val funding = s.funding(side) * if (sideQty > 0) qty / sideQty else 0.0
         val gross = open.sumOf { (if (side == Ihg1Side.LONG) price - it.fillPrice else it.fillPrice - price) * it.qty }
-        val exitFee = price * qty * IHG1_TAKER; val delta = gross - exitFee; val net = delta - entryFees + funding
+        val exitFee = chargedExitFee ?: price * qty * IHG1_TAKER
+        val delta = gross - exitFee; val net = delta - entryFees + funding
         val mfe = open.sumOf { (if (side == Ihg1Side.LONG) it.mfePrice - it.fillPrice else it.fillPrice - it.mfePrice) * it.qty }
         val mae = open.sumOf { (if (side == Ihg1Side.LONG) it.fillPrice - it.maePrice else it.maePrice - it.fillPrice) * it.qty }
-        val round = Ihg1Round("${config.id}-MANUAL-$side-$nowMs", side, price, nowMs, net, qty, entryFees, funding,
-            exitFee, "MANUAL_CLOSE", open.minOf { it.filledMs }, gross, mfe, mae, open.sumOf { it.riskUsdt })
-        val event = Ihg1TradeEvent("${config.id}-manual-$side-$nowMs", side, Ihg1EventType.MANUAL_CLOSE,
+        val round = Ihg1Round("${config.id}-$reason-$side-$nowMs", side, price, nowMs, net, qty, entryFees, funding,
+            exitFee, reason, open.minOf { it.filledMs }, gross, mfe, mae, open.sumOf { it.riskUsdt })
+        val event = Ihg1TradeEvent("${config.id}-$reason-$side-$nowMs", side, eventType,
             price, qty, nowMs, netPnl = net)
         val ids = open.mapTo(HashSet()) { it.id }
         return s.copy(equity = s.equity + delta, realizedPnl = s.realizedPnl + delta, feesPaid = s.feesPaid + exitFee,
@@ -290,12 +359,13 @@ class Ihg1Engine(
             fundingS = if (side == Ihg1Side.SHORT) s.fundingS - funding else s.fundingS,
             orders = s.orders.map { if (it.id in ids) it.copy(status = Ihg1OrderStatus.CLOSED, closePrice = price,
                 closedMs = nowMs, updatedMs = nowMs, netPnl = (if (side == Ihg1Side.LONG) price - it.fillPrice else it.fillPrice - price) * it.qty -
-                    it.entryFee - price * it.qty * IHG1_TAKER + funding * it.qty / qty) else it },
+                    it.entryFee - exitFee * it.qty / qty + funding * it.qty / qty) else it },
             recentRounds = s.recentRounds + round, tradeEvents = s.tradeEvents + event)
     }
 
     private fun cancelEntries(s: Ihg1State, nowMs: Long, side: Ihg1Side? = null, onlyId: String? = null): Ihg1State = s.copy(
-        orders = s.orders.map { if (it.activeEntry && (side == null || it.side == side) && (onlyId == null || it.id == onlyId))
+        orders = s.orders.map { if ((it.activeEntry || it.activeTakeProfit) &&
+            (side == null || it.side == side) && (onlyId == null || it.id == onlyId))
             it.copy(status = Ihg1OrderStatus.CANCELLED, updatedMs = nowMs) else it })
 
     private fun clearSession(s: Ihg1State): Ihg1State = s.copy(anchorPrice = 0.0, baseStepPct = 0.0, stepUpdatedAtMs = 0L,
@@ -327,7 +397,8 @@ class Ihg1Engine(
         val long = withMarks.floating(Ihg1Side.LONG); val short = withMarks.floating(Ihg1Side.SHORT)
         val leverage = s.sessionLeverage.takeIf { it > 0 } ?: config.leverage
         val margin = marked.filter { it.openPosition }.sumOf { it.fillPrice * it.qty } / leverage
-        val recent = s.orders.filter { it.activeEntry || it.openPosition || it.updatedMs == 0L || it.updatedMs >= nowMs - 86_400_000L }.takeLast(300)
+        val recent = s.orders.filter { it.activeEntry || it.activeTakeProfit || it.openPosition ||
+            it.updatedMs == 0L || it.updatedMs >= nowMs - 86_400_000L }.takeLast(300)
         return withMarks.copy(orders = recent, floatingL = long, floatingS = short, floatingPnl = long + short, marginUsed = margin)
     }
 

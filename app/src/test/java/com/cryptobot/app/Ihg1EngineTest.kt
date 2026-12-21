@@ -44,28 +44,53 @@ class Ihg1EngineTest {
     }
 
     @Test
-    fun `fill открывает позицию и противоположную HEDGE заявку без ложного TP`() {
+    fun `fill создаёт общий TP стороны с положительным нетто вместо HEDGE`() {
         val engine = started()
         engine.onSnapshot(snap(99.5, t0 + 2_000), t0 + 2_000)
         val state = engine.state.value
         val position = state.openOrders(Ihg1Side.LONG).single()
         assertEquals(Ihg1OrderKind.GRID, position.kind)
         assertEquals(99.5, position.fillPrice, 1e-12)
-        val hedge = state.activeOrders(Ihg1Side.SHORT).single { it.kind == Ihg1OrderKind.HEDGE }
-        assertEquals(99.9975, hedge.limitPrice, 1e-12)
-        assertEquals(5.0, hedge.qty, 1e-12)
-        assertTrue(state.tradeEvents.any { it.type == Ihg1EventType.HEDGE_ENTRY || it.type == Ihg1EventType.GRID_ENTRY })
+        val tp = state.takeProfit(Ihg1Side.LONG)!!
+        assertEquals(position.qty, tp.qty, 1e-12)
+        assertTrue(tp.limitPrice > position.fillPrice)
+        assertTrue(state.sideNetAt(Ihg1Side.LONG, tp.limitPrice) >= config.sideTakeProfitUsdt)
+        assertNull(state.takeProfit(Ihg1Side.SHORT))
+        assertTrue(state.orders.none { it.status == Ihg1OrderStatus.PLACED && it.kind == Ihg1OrderKind.HEDGE })
         assertEquals(0, state.recentRounds.size)
     }
 
     @Test
-    fun `fill cooldown не создаёт вторую hedge заявку за пять секунд`() {
+    fun `вторая нога пересчитывает TP от новой средней и суммарного qty`() {
         val engine = started()
         engine.onSnapshot(snap(99.5, t0 + 2_000), t0 + 2_000)
-        assertEquals(1, engine.state.value.activeOrders().count { it.kind == Ihg1OrderKind.HEDGE })
+        val first = engine.state.value
+        val oldTp = first.takeProfit(Ihg1Side.LONG)!!
         engine.onSnapshot(snap(98.7, t0 + 4_000), t0 + 4_000)
-        assertEquals(2, engine.state.value.openOrders(Ihg1Side.LONG).size)
-        assertEquals(1, engine.state.value.activeOrders().count { it.kind == Ihg1OrderKind.HEDGE })
+        val state = engine.state.value
+        assertEquals(2, state.openOrders(Ihg1Side.LONG).size)
+        val tp = state.takeProfit(Ihg1Side.LONG)!!
+        assertEquals(state.qty(Ihg1Side.LONG), tp.qty, 1e-9)
+        assertTrue(tp.limitPrice != oldTp.limitPrice)
+        assertEquals(Ihg1OrderStatus.CANCELLED, state.orders.single { it.id == oldTp.id }.status)
+        assertTrue(state.sideNetAt(Ihg1Side.LONG, tp.limitPrice) >= config.sideTakeProfitUsdt)
+        assertTrue(state.orders.none { it.status == Ihg1OrderStatus.PLACED && it.kind == Ihg1OrderKind.HEDGE })
+    }
+
+    @Test
+    fun `TP закрывает всю сторону с нетто не ниже цели даже на knife`() {
+        val engine = started()
+        engine.onSnapshot(snap(99.5, t0 + 2_000), t0 + 2_000)
+        val tp = engine.state.value.takeProfit(Ihg1Side.LONG)!!
+        engine.onSnapshot(snap(tp.limitPrice, t0 + 4_000, ask = tp.limitPrice * 1.002), t0 + 4_000)
+        val state = engine.state.value
+        assertTrue(state.knife)
+        assertTrue(state.openOrders(Ihg1Side.LONG).isEmpty())
+        assertNull(state.takeProfit(Ihg1Side.LONG))
+        val round = state.recentRounds.single { it.reason == "SIDE_TP" }
+        assertTrue(round.netPnl >= config.sideTakeProfitUsdt)
+        assertTrue(state.tradeEvents.any { it.type == Ihg1EventType.SIDE_TP })
+        assertEquals(Ihg1OrderStatus.CLOSED, state.orders.single { it.id == tp.id }.status)
     }
 
     @Test
@@ -139,6 +164,27 @@ class Ihg1EngineTest {
         assertTrue(resumed.state.value.riskBlocks.any { it.contains("RESTORE/GAP") })
         resumed.onSnapshot(snap(99.5, t0 + 4_000), t0 + 4_000)
         assertEquals(1, resumed.state.value.openOrders(Ihg1Side.LONG).size)
+    }
+
+    @Test
+    fun `restore отменяет pending HEDGE и сохраняет открытые позиции до общих TP`() {
+        val engine = started()
+        engine.onSnapshot(snap(99.5, t0 + 2_000), t0 + 2_000)
+        val current = engine.state.value
+        val long = current.openOrders(Ihg1Side.LONG).single()
+        val oldShort = long.copy(id = "legacy-short-open", side = Ihg1Side.SHORT, kind = Ihg1OrderKind.HEDGE,
+            status = Ihg1OrderStatus.FILLED, fillPrice = 100.0)
+        val pending = long.copy(id = "legacy-hedge-pending", side = Ihg1Side.SHORT, kind = Ihg1OrderKind.HEDGE,
+            status = Ihg1OrderStatus.PLACED, fillPrice = 0.0, filledMs = 0L)
+        val restored = Ihg1Engine(config, restored = current.copy(orders = current.orders + oldShort + pending))
+        restored.start()
+        restored.onSnapshot(snap(100.0, t0 + 4_000), t0 + 4_000)
+        assertEquals(Ihg1OrderStatus.CANCELLED, restored.state.value.orders.single { it.id == pending.id }.status)
+        assertEquals(2, restored.state.value.openOrders().size)
+        restored.onSnapshot(snap(99.75, t0 + 6_000), t0 + 6_000)
+        assertNotNull(restored.state.value.takeProfit(Ihg1Side.LONG))
+        assertNotNull(restored.state.value.takeProfit(Ihg1Side.SHORT))
+        assertEquals(2, restored.state.value.openOrders().size)
     }
 
     @Test
