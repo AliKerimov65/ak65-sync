@@ -31,9 +31,9 @@ private val GcGrid = Color(0x14FFFFFF)
 fun IhgGridChart(state: Ihg3State, config: Ihg3Config, modifier: Modifier = Modifier) {
     val candles = state.chartCandles.takeLast(96)
     Column(modifier.fillMaxWidth()) {
-        Text("1м · фиксированный P0 · PostOnly grid · отдельные TP · границы хедж-лока", color = GcMuted,
+        Text("1м · плавающие L/U · логарифмический grid · независимые TP · пороги пробоя", color = GcMuted,
             style = MaterialTheme.typography.labelSmall)
-        Text("В/+ — вход ноги · TP — выход · L — хедж-лок · B — закрытие корзины · M — ручное закрытие",
+        Text("В/+ — вход ноги · TP — выход · L — delta-hedge · B — закрытие корзины · M — ручное закрытие",
             color = GcMuted, style = MaterialTheme.typography.labelSmall)
         Spacer(Modifier.height(4.dp))
         if (candles.size < 2 || state.lastPrice <= 0) {

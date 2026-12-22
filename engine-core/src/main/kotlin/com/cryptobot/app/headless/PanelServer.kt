@@ -365,6 +365,9 @@ object PanelServer {
                     campaignRiskPct = o.optDouble("campaignRiskPct", 0.25),
                     runnerRiskShare = o.optDouble("runnerRiskShare", 0.30),
                     gridTargetNetTpUsdt = o.optDouble("gridTargetNetTpUsdt", 0.0),
+                    gridMode = o.optString("gridMode", "NEUTRAL"), bandAtrMult = o.optDouble("bandAtrMult", 2.0),
+                    breakoutAtrMult = o.optDouble("breakoutAtrMult", 0.5), activationPrice = o.optDouble("activationPrice", 0.0),
+                    maxLossUsdt = o.optDouble("maxLossUsdt", 100.0), closeOnStop = o.optBoolean("closeOnStop", false),
                     algorithm = IHG3_ALGORITHM,
                 ).normalized()
                 if (mgr.addBot(cfg)) {

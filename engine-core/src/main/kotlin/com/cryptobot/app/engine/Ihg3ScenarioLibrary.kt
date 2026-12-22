@@ -13,7 +13,7 @@ object Ihg3ScenarioLibrary {
     val templates = listOf(
         Template(Ihg3ScenarioCode.TREND_LONG, "ADVISOR LONG", listOf("D≥+4 и ADX≥25 на закрытом 1h", "SHORT pending запрещён", "LONG runner только после retest")),
         Template(Ihg3ScenarioCode.TREND_SHORT, "ADVISOR SHORT", listOf("D≤−4 и ADX≥25 на закрытом 1h", "LONG pending запрещён", "SHORT runner только после retest")),
-        Template(Ihg3ScenarioCode.RANGE_CONFIRMED, "BOUNDED GRID BOTH", listOf("три ноги в каждую сторону", "TP одной ноги на один шаг", "граница anchor±3.5 шага")),
+        Template(Ihg3ScenarioCode.RANGE_CONFIRMED, "FLOATING LOG GRID", listOf("EMA20/ATR14 на закрытых 15m", "логарифмические уровни и соседний TP", "сдвиг центра не меньше 0.25 ATR")),
         Template(Ihg3ScenarioCode.TRANSITION, "ADVISOR DATA WAIT", listOf("нужно 60 закрытых 1h баров", "новые кампании запрещены", "открытый риск защищается")),
         Template(Ihg3ScenarioCode.LONG_TO_SHORT, "GRID DOWN BOUNDARY", listOf("pending сняты до fills", "grid риск закрыт taker", "SHORT runner только при Advisor SHORT")),
         Template(Ihg3ScenarioCode.SHORT_TO_LONG, "GRID UP BOUNDARY", listOf("pending сняты до fills", "grid риск закрыт taker", "LONG runner только при Advisor LONG")),
@@ -21,7 +21,7 @@ object Ihg3ScenarioLibrary {
         Template(Ihg3ScenarioCode.THIN_LIQUIDITY, "THIN_LIQUIDITY", listOf("спред/глубина/оборот проверены", "тонкий рынок запрещает вход", "не догонять цену")),
         Template(Ihg3ScenarioCode.FUNDING_EXTREME, "FUNDING_EXTREME", listOf("платящая сторона определена", "окно funding 15 минут", "funding входит в all-in BE")),
         Template(Ihg3ScenarioCode.GAP_DISASTER, "GAP / DISASTER", listOf("защита исполняется до fills", "сначала отмена pending", "taker close противоположной стороной")),
-        Template(Ihg3ScenarioCode.RESTORE_RECOVERY, "RESTORE / RECOVERY", listOf("не достраивать сделки по одному ticker", "восстановить grid TP и hedge lock", "принимать только состояние FIXED_HEDGE_GRID_LOCK")),
+        Template(Ihg3ScenarioCode.RESTORE_RECOVERY, "RESTORE / RECOVERY", listOf("не достраивать сделки по одному ticker", "legacy-позиции не закрывать принудительно", "новую сетку не накладывать до flat")),
         Template(Ihg3ScenarioCode.STAGNATION_TIMEOUT, "STAGNATION / TIMEOUT", listOf("возраст корзины проверен", "timeout закрывает всю сторону", "новый цикл только после пересчёта риска")),
         Template(Ihg3ScenarioCode.EXPOSURE_HEDGE_LIMIT, "EXPOSURE / HEDGE_LIMIT", listOf("gross и net рассчитаны", "маржа проверена перед добором", "равный убыточный lock запрещён")),
         Template(Ihg3ScenarioCode.ORDER_REJECTION, "POSTONLY / ORDER_REJECTION", listOf("ошибка ордера видна оператору", "не считать rejection исполнением", "версионный cancel/replace TP")),

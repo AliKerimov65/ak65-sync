@@ -62,7 +62,8 @@ class Ihg3Manager private constructor() {
             val loaded = prefs.loadIhgBots().map { old ->
                 val previous = persister.load(old)
                 val wasRunning = persister.wasRunning(old)
-                val replace = old.algorithm != IHG3_ALGORITHM || previous?.algorithm != IHG3_ALGORITHM
+                val supported = setOf(IHG3_ALGORITHM, IHG3_LEGACY_ALGORITHM)
+                val replace = old.algorithm !in supported || (previous != null && previous.algorithm !in supported)
                 val config = hedgeGridIhgConfig(old, resetParameters = replace)
                 if (replace) {
                     // Одноразовая жёсткая смена алгоритма: старый риск и статистика не мигрируют.
@@ -93,7 +94,7 @@ class Ihg3Manager private constructor() {
         _bots.value = _bots.value + c
         engines[c.id] = Ihg3Engine(c)
         prefs.saveIhgBots(_bots.value)
-        pushEvent(c.id, "FIXED HEDGE GRID создан · SIM · задание появится после ручного старта")
+        pushEvent(c.id, "FLOATING LOG GRID создан · SIM · задание появится после ручного старта")
         return true
     }
 
@@ -105,7 +106,7 @@ class Ihg3Manager private constructor() {
         _bots.value = _bots.value.map { if (it.id == c.id) c else it }
         engine.updateConfig(c)
         prefs.saveIhgBots(_bots.value)
-        pushEvent(c.id, "Доктрина FIXED HEDGE GRID подтверждена · новое состояние и история сохранены")
+        pushEvent(c.id, "Настройки FLOATING LOG GRID сохранены · открытый риск не пересчитан")
         return true
     }
 
@@ -143,6 +144,10 @@ class Ihg3Manager private constructor() {
                     scanner.upsertTask(id, config.symbol, after.phase)
                 }
                 updatePortfolio()
+                if (!after.running) {
+                    scanner.removeTask(id)
+                    jobs.remove(id)?.cancel()
+                }
             }
         }
         jobs[id] = job
@@ -158,12 +163,16 @@ class Ihg3Manager private constructor() {
         if (Platform.serverViewerMode) return
         val engine = engines[id] ?: return
         val now = System.currentTimeMillis()
-        jobs.remove(id)?.cancel()
         engine.stop(now)
-        scanner.removeTask(id)
+        val stopping = engine.state.value.running && engine.state.value.stopping
+        if (!stopping) {
+            jobs.remove(id)?.cancel()
+            scanner.removeTask(id)
+        }
         persister.save(engine.state.value)
         prefs.gridBotsWereRunning = engines.values.any { it.state.value.running }
-        pushEvent(id, "Остановлен · входы сняты · задание удалено · трафик 0")
+        pushEvent(id, if (stopping) "STOPPING · новые входы запрещены · TP и снятие hedge продолжаются до flat"
+            else "Остановлен · входы сняты · задание удалено · трафик 0")
         updatePortfolio()
     }
 
@@ -231,8 +240,8 @@ class Ihg3Manager private constructor() {
                 Ihg3TradeEventType.ENTRY, Ihg3TradeEventType.ADD ->
                     "${event.side} GRID L${event.level + 1} вход ${fmt(event.price)} · qty ${event.qty} · PostOnly"
                 Ihg3TradeEventType.BASKET_TP -> "${event.side} TP ${fmt(event.price)} · нетто $net USDT"
-                Ihg3TradeEventType.LOCK_ENTRY -> "${event.side} ХЕДЖ-ЛОК ${fmt(event.price)} · qty ${event.qty} · TP сетки заморожены"
-                Ihg3TradeEventType.LOCK_TP -> "${event.side} ЛОК закрыт в плюс ${fmt(event.price)} · нетто $net USDT"
+                Ihg3TradeEventType.LOCK_ENTRY -> "${event.side} DELTA-HEDGE ${fmt(event.price)} · qty ${event.qty} · сетка заморожена"
+                Ihg3TradeEventType.LOCK_TP -> "${event.side} HEDGE частично/полностью снят ${fmt(event.price)} · нетто $net USDT"
                 Ihg3TradeEventType.BASKET_CLOSE -> "${event.side} корзина закрыта с положительным итогом · нетто $net USDT"
                 Ihg3TradeEventType.MANUAL_CLOSE -> "${event.side} ручное закрытие ${fmt(event.price)} · нетто $net USDT"
                 Ihg3TradeEventType.INVALIDATION -> "${event.side} инвалидация · нетто $net USDT"
@@ -241,12 +250,12 @@ class Ihg3Manager private constructor() {
             }
             pushEvent(config.id, text)
         }
-        if (before.anchorL != after.anchorL && after.anchorL > 0)
-            pushEvent(config.id, "P0 FIXED HEDGE GRID зафиксирован: ${fmt(after.anchorL)} · шаг ${after.sessionStepPct}%")
+        if ((before.anchorL != after.anchorL || before.anchorS != after.anchorS) && after.anchorL > 0)
+            pushEvent(config.id, "Диапазон EMA20/ATR14: ${fmt(after.anchorL)}…${fmt(after.anchorS)} · центр ${fmt(after.bandCenter)}")
         if (before.lockSide == null && after.lockSide != null)
-            pushEvent(config.id, "Граница подтверждена 60 с · включён хедж-лок ${after.lockSide}")
+            pushEvent(config.id, "Пробой трёх 1m · включён delta-hedge ${after.lockSide} на чистый дисбаланс")
         if (before.lockSide != null && after.lockSide == null)
-            pushEvent(config.id, "Лок снят · фиксированный грид возобновлён")
+            pushEvent(config.id, "Hedge полностью снят · логарифмическая сетка возобновлена")
     }
 
     private fun updatePortfolio() {

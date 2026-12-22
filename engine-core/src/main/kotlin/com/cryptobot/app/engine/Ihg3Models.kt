@@ -7,10 +7,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
 
-/** FIXED HEDGE GRID + LOCK: двусторонняя фиксированная сетка из bybit_hedge_grid.py. */
+/** FLOATING LOG GRID + DELTA HEDGE: нейтральная сетка с плавающим EMA/ATR-диапазоном. */
 const val IHG3_CONFIG_SCHEMA = 1
 const val IHG3_SCHEMA = 3
-const val IHG3_ALGORITHM = "FIXED_HEDGE_GRID_LOCK"
+const val IHG3_ALGORITHM = "FLOATING_LOG_GRID_DELTA_HEDGE"
+const val IHG3_LEGACY_ALGORITHM = "FIXED_HEDGE_GRID_LOCK"
 const val IHG3_MAKER = 0.0002
 const val IHG3_TAKER = 0.00055
 
@@ -57,6 +58,12 @@ data class Ihg3Config(
     val gridStepPct: Double = 0.5,
     /** Цель положительного закрытия всей корзины, % от выделенной маржи. */
     val basketTargetPct: Double = 0.5,
+    val gridMode: String = "NEUTRAL",
+    val bandAtrMult: Double = 2.0,
+    val breakoutAtrMult: Double = 0.5,
+    val activationPrice: Double = 0.0,
+    val maxLossUsdt: Double = 100.0,
+    val closeOnStop: Boolean = false,
     val algorithm: String = IHG3_ALGORITHM,
 ) {
     fun normalized(): Ihg3Config = copy(
@@ -78,6 +85,10 @@ data class Ihg3Config(
         gridTargetNetTpUsdt = gridTargetNetTpUsdt.coerceIn(0.0, 1_000_000.0),
         gridStepPct = gridStepPct.coerceIn(0.3, 20.0),
         basketTargetPct = basketTargetPct.coerceIn(0.01, 20.0),
+        gridMode = gridMode.uppercase().let { if (it in setOf("NEUTRAL", "LONG", "SHORT")) it else "NEUTRAL" },
+        bandAtrMult = bandAtrMult.coerceIn(0.5, 5.0), breakoutAtrMult = breakoutAtrMult.coerceIn(0.1, 2.0),
+        activationPrice = activationPrice.coerceAtLeast(0.0), maxLossUsdt = maxLossUsdt.coerceIn(1.0, 1_000_000.0),
+        algorithm = IHG3_ALGORITHM,
     )
 }
 
@@ -364,6 +375,14 @@ data class Ihg3State(
     val lockEntry: Double = 0.0,
     val lockPeakPct: Double = 0.0,
     val lockArmed: Boolean = false,
+    val gridMode: String = "NEUTRAL",
+    val bandCenter: Double = 0.0,
+    val bandAtr: Double = 0.0,
+    val lastBandMs: Long = 0L,
+    val stable15m: Int = 0,
+    val lastHedgeUnwindMs: Long = 0L,
+    val recoveryLegacy: Boolean = false,
+    val stopping: Boolean = false,
 ) {
     fun legsOf(side: Ihg3Side) = legs.filter { it.side == side }
     fun activeLegs(side: Ihg3Side) = legsOf(side).filter { it.activeEntry || it.openPosition }
@@ -421,6 +440,8 @@ fun ihg3ConfigToJson(c: Ihg3Config): JSONObject = JSONObject().apply {
     put("campaignRiskPct", c.campaignRiskPct); put("runnerRiskShare", c.runnerRiskShare)
     put("gridTargetNetTpUsdt", c.gridTargetNetTpUsdt)
     put("gridStepPct", c.gridStepPct); put("basketTargetPct", c.basketTargetPct)
+    put("gridMode", c.gridMode); put("bandAtrMult", c.bandAtrMult); put("breakoutAtrMult", c.breakoutAtrMult)
+    put("activationPrice", c.activationPrice); put("maxLossUsdt", c.maxLossUsdt); put("closeOnStop", c.closeOnStop)
     put("algorithm", c.algorithm)
 }
 
@@ -441,6 +462,9 @@ fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
         gridTargetNetTpUsdt = o.finiteDouble("gridTargetNetTpUsdt", 0.0),
         gridStepPct = o.finiteDouble("gridStepPct", 0.5),
         basketTargetPct = o.finiteDouble("basketTargetPct", 0.5),
+        gridMode = o.optString("gridMode", "NEUTRAL"), bandAtrMult = o.finiteDouble("bandAtrMult", 2.0),
+        breakoutAtrMult = o.finiteDouble("breakoutAtrMult", 0.5), activationPrice = o.finiteDouble("activationPrice", 0.0),
+        maxLossUsdt = o.finiteDouble("maxLossUsdt", 100.0), closeOnStop = o.optBoolean("closeOnStop", false),
         algorithm = o.optString("algorithm", ""),
     ).normalized()
 }
@@ -541,6 +565,9 @@ fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("basketBaseRealized", s.basketBaseRealized); put("knifeUntilMs", s.knifeUntilMs)
     put("breachSinceMs", s.breachSinceMs); put("lockSide", s.lockSide?.name ?: JSONObject.NULL)
     put("lockEntry", s.lockEntry); put("lockPeakPct", s.lockPeakPct); put("lockArmed", s.lockArmed)
+    put("gridMode", s.gridMode); put("bandCenter", s.bandCenter); put("bandAtr", s.bandAtr)
+    put("lastBandMs", s.lastBandMs); put("stable15m", s.stable15m)
+    put("lastHedgeUnwindMs", s.lastHedgeUnwindMs); put("recoveryLegacy", s.recoveryLegacy); put("stopping", s.stopping)
     put("runner", s.runner?.toJson() ?: JSONObject.NULL)
 }.toString()
 
@@ -617,6 +644,10 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
         lockSide = o.optString("lockSide", "").let { v -> runCatching { Ihg3Side.valueOf(v) }.getOrNull() },
         lockEntry = o.finiteDouble("lockEntry"), lockPeakPct = o.finiteDouble("lockPeakPct"),
         lockArmed = o.optBoolean("lockArmed"),
+        gridMode = o.optString("gridMode", "NEUTRAL"), bandCenter = o.finiteDouble("bandCenter"),
+        bandAtr = o.finiteDouble("bandAtr"), lastBandMs = o.optLong("lastBandMs"), stable15m = o.optInt("stable15m"),
+        lastHedgeUnwindMs = o.optLong("lastHedgeUnwindMs"), recoveryLegacy = o.optBoolean("recoveryLegacy"),
+        stopping = o.optBoolean("stopping"),
         runner = ihg3RunnerFromJson(o.optJSONObject("runner")),
     )
     return parsed

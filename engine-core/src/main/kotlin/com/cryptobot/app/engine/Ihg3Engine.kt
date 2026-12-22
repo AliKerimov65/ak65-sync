@@ -1,12 +1,51 @@
 package com.cryptobot.app.engine
 
+import com.cryptobot.app.data.Candle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
-/** Детерминированный SIM-перенос bybit_hedge_grid.py: fixed grid + hedge lock. */
+object IhgFloatingGrid {
+    data class Band(val center: Double, val atr: Double, val lower: Double, val upper: Double)
+
+    private fun ema(values: List<Double>, span: Int): Double {
+        val alpha = 2.0 / (span + 1.0)
+        var result = values.first()
+        values.drop(1).forEach { result = alpha * it + (1.0 - alpha) * result }
+        return result
+    }
+
+    fun band(candles: List<Candle>, atrMult: Double): Band? {
+        if (candles.size < 34) return null
+        val tr = candles.mapIndexed { i, c ->
+            val previous = if (i == 0) c.close else candles[i - 1].close
+            maxOf(c.high - c.low, abs(c.high - previous), abs(c.low - previous))
+        }
+        val atr = tr.takeLast(14).average()
+        val center = ema(candles.map { it.close }.takeLast(60), 20)
+        if (center <= 0 || atr <= 0) return null
+        return Band(center, atr, center - atrMult * atr, center + atrMult * atr)
+    }
+
+    fun levels(lower: Double, upper: Double, intervals: Int): List<Double> {
+        if (lower <= 0 || upper <= lower || intervals < 1) return emptyList()
+        val ratio = (upper / lower).pow(1.0 / intervals)
+        return (0..intervals).map { lower * ratio.pow(it) }
+    }
+
+    /** Консервативный нетто grid-цикла: maker вход, taker+slippage выход. */
+    fun cycleNet(side: Ihg3Side, entry: Double, tp: Double, qty: Double): Double {
+        if (entry <= 0 || tp <= 0 || qty <= 0) return Double.NEGATIVE_INFINITY
+        val exit = SimFillModel.takerFill(side == Ihg3Side.SHORT, tp).price
+        val gross = (if (side == Ihg3Side.LONG) exit - entry else entry - exit) * qty
+        return gross - entry * qty * IHG3_MAKER - exit * qty * IHG3_TAKER
+    }
+}
+
+/** Нейтральная логарифмическая сетка с плавающим диапазоном и временным delta-hedge. */
 class Ihg3Engine(
     config: Ihg3Config,
     private val defaultRules: Ihg3Rules = Ihg3Rules(),
@@ -14,11 +53,19 @@ class Ihg3Engine(
 ) {
     @Volatile var config: Ihg3Config = config.normalized()
         private set
-    private val acceptedRestore = restored?.takeIf { it.algorithm == IHG3_ALGORITHM }
-    private val _state = MutableStateFlow(acceptedRestore ?: Ihg3State(
+    private val acceptedRestore = restored?.takeIf {
+        it.algorithm == IHG3_ALGORITHM || it.algorithm == IHG3_LEGACY_ALGORITHM
+    }
+    private val legacyRecovery = acceptedRestore?.algorithm == IHG3_LEGACY_ALGORITHM &&
+        acceptedRestore.legs.any { it.openPosition }
+    private val _state = MutableStateFlow(acceptedRestore?.copy(
+        algorithm = IHG3_ALGORITHM, recoveryLegacy = legacyRecovery,
+        stopping = false, gridMode = config.gridMode,
+    ) ?: Ihg3State(
         botId = config.id, symbol = config.symbol, equity = config.paperEquityUsdt,
-        dayStartEquity = config.paperEquityUsdt,
-        migrationNote = "FIXED HEDGE GRID: чистая SIM-эпоха; 3+1, runner и старый риск не принимаются",
+        dayStartEquity = config.paperEquityUsdt, algorithm = IHG3_ALGORITHM,
+        gridMode = config.gridMode,
+        migrationNote = "FLOATING LOG GRID: новая SIM-эпоха; прежний fixed-lock не используется",
     ))
     val state: StateFlow<Ihg3State> = _state
     private var cycleCounter = acceptedRestore?.generation ?: 0L
@@ -29,10 +76,8 @@ class Ihg3Engine(
         require(updated.id == config.id && updated.symbol == config.symbol) { "config identity mismatch" }
         config = updated.normalized()
         val s = _state.value
-        if (s.legs.none { it.activeEntry || it.openPosition }) {
-            // На пустой сессии новые настройки образуют новый P0. Открытый риск не пересчитывается.
-            _state.value = clearSession(s)
-        }
+        _state.value = if (s.legs.none { it.activeEntry || it.openPosition }) clearSession(s)
+            else s.copy(gridMode = config.gridMode)
     }
 
     fun applyViewerState(snapshot: Ihg3State) {
@@ -43,214 +88,228 @@ class Ihg3Engine(
     fun updatePortfolioRisk(equity: Double, margin: Double) = Unit
 
     fun start() {
-        _state.value = _state.value.copy(running = true, phase = Ihg3Phase.T0, tickError = "")
+        val s = _state.value
+        val stopping = s.stopping && s.legs.any { it.openPosition }
+        _state.value = s.copy(running = true, stopping = stopping,
+            phase = if (stopping) Ihg3Phase.T3 else Ihg3Phase.T0, tickError = "")
     }
 
-    /** Как shutdown в Python: снимаются только входы; позиции и их TP сохраняются. */
     fun stop(nowMs: Long) {
         val s = _state.value
-        _state.value = cancelEntries(s.copy(running = false, phase = Ihg3Phase.T4), nowMs)
+        if (config.closeOnStop && s.legs.any { it.openPosition }) {
+            manualClose(s.lastPrice, nowMs); return
+        }
+        val out = cancelEntries(s, nowMs)
+        _state.value = if (out.legs.any { it.openPosition })
+            out.copy(running = true, stopping = true, phase = Ihg3Phase.T3)
+        else out.copy(running = false, stopping = false, phase = Ihg3Phase.T4)
     }
 
-    /** Ручной close: единственный штатный способ закрыть корзину независимо от знака PnL. */
     fun manualClose(price: Double, nowMs: Long): Boolean {
         val s = _state.value
         if (price <= 0 || s.legs.none { it.activeEntry || it.openPosition }) return false
         val closed = closeAll(cancelEntries(s, nowMs), price, nowMs, Ihg3TradeEventType.MANUAL_CLOSE, "MANUAL_CLOSE")
-        _state.value = clearSession(closed).copy(running = false, phase = Ihg3Phase.T4)
+        _state.value = clearSession(closed).copy(running = false, stopping = false, phase = Ihg3Phase.T4)
         return true
     }
 
     fun onSnapshot(snapshot: Ihg3Snapshot, nowMs: Long = snapshot.priceAtMs) {
         require(snapshot.botId == config.id) { "snapshot botId mismatch" }
         if (!snapshot.hasFiniteMarketData()) {
-            _state.value = _state.value.copy(
-                tickError = "DATA: NaN/Infinity в снимке Bybit; тик отклонён, состояние сохранено",
-                riskBlocks = listOf("DATA: нечисловой снимок отклонён"),
-            )
+            _state.value = _state.value.copy(tickError = "DATA: NaN/Infinity в снимке Bybit; тик отклонён",
+                riskBlocks = listOf("DATA: нечисловой снимок отклонён"))
             return
         }
         val previousPriceMs = _state.value.lastPriceMs
-        var s = recalc(_state.value.copy(
-            lastPrice = snapshot.price, lastPriceMs = snapshot.priceAtMs,
-            riskBlocks = emptyList(), runner = null,
-        ))
+        var s = recalc(_state.value.copy(lastPrice = snapshot.price, lastPriceMs = snapshot.priceAtMs,
+            chartCandles = snapshot.candles1m.takeLast(150), riskBlocks = emptyList(), runner = null))
         _state.value = s
         try {
             if (snapshot.price <= 0) return
-            val recovering = recoveryPending
-            val dataGap = recovering || (previousPriceMs > 0 && nowMs - previousPriceMs > 60_000L)
+            val dataGap = recoveryPending || (previousPriceMs > 0 && nowMs - previousPriceMs > 60_000L)
             recoveryPending = false
             val rules = snapshot.rules ?: defaultRules
-            s = rollDay(s, nowMs).copy(
-                chartCandles = snapshot.candles1m.takeLast(150),
-                stasisWindowStartMs = if (s.stasisWindowStartMs == 0L) nowMs else s.stasisWindowStartMs,
-            )
+            val closed1m = snapshot.candles1m.filter { it.startTime + 60_000L <= nowMs }
+            val closed15m = snapshot.candles15m.filter { it.startTime + 900_000L <= nowMs }
+            s = rollDay(s, nowMs)
             if (!s.running) { _state.value = s.copy(phase = Ihg3Phase.T4); return }
             s = applyFunding(s, snapshot, nowMs)
+            if (s.recoveryLegacy) {
+                s = cancelEntries(s, nowMs)
+                if (s.legs.none { it.openPosition }) {
+                    s = clearSession(s).copy(running = true, recoveryLegacy = false)
+                } else {
+                    _state.value = finish(s, false).copy(
+                        scenario = "RECOVERY: старая корзина сохранена; новые входы запрещены до её закрытия",
+                        riskBlocks = listOf("RECOVERY: открытые legacy-позиции не закрываются принудительно; доступно ручное закрытие"))
+                    return
+                }
+            }
+            if (dataGap) {
+                _state.value = finish(s, false).copy(
+                    scenario = "RESTORE/GAP: хронология не доказана; fills и новые ордера пропущены",
+                    riskBlocks = listOf("RESTORE/GAP: торговые действия пропущены до следующего подтверждённого тика"))
+                return
+            }
             val knifeResult = updateKnife(s, snapshot, nowMs)
             s = knifeResult.first
             val knife = knifeResult.second
-            if (!dataGap) {
-                var allowReconcile = true
-                if (s.lockSide != null) {
-                    s = manageLock(s, rules, nowMs)
+            s = updateBand(s, closed15m, nowMs)
+            if (s.stopping) {
+                s = fillGridTakeProfits(s, nowMs)
+                if (s.lockSide != null) s = manageHedge(s, closed1m, rules, nowMs)
+                if (s.legs.none { it.openPosition }) {
+                    s = clearSession(s).copy(running = false, stopping = false, phase = Ihg3Phase.T4)
                 } else {
-                    s = fillGridTakeProfits(s, nowMs)
-                    s = fillGridEntries(s, nowMs)
-                    s = maybeLock(s, knife, rules, nowMs)
-                    if (s.lockSide == null) {
-                        val beforeBasket = s.recentRounds.size
-                        s = maybeCloseBasket(s, nowMs)
-                        allowReconcile = s.recentRounds.size == beforeBasket
-                    }
+                    s = riskCheck(s, nowMs)
                 }
-                if (allowReconcile) s = reconcileGrid(s, knife, rules, nowMs)
+                _state.value = finish(s, knife)
+                return
+            }
+            s = fillGridTakeProfits(s, nowMs)
+            if (knife) {
+                s = cancelEntries(s, nowMs).copy(
+                    riskBlocks = (s.riskBlocks + "НОЖ: новые grid-входы и hedge запрещены; TP открытых ног работают").distinct())
+            } else if (s.lockSide != null) {
+                s = manageHedge(s, closed1m, rules, nowMs)
             } else {
-                s = s.copy(riskBlocks = listOf("RESTORE/GAP: хронология не доказана, fills и новые ордера пропущены"))
-            }
-            s = recalc(syncDisplay(s))
-            s = cleanup(s)
-            val locked = s.lockSide != null
-            val scenario = when {
-                locked -> "ХЕДЖ-ЛОК ${s.lockSide} · TP сетки заморожены"
-                nowMs < s.knifeUntilMs -> "НОЖ · входы сняты до успокоения"
-                s.breachSinceMs > 0 -> "BREACH · подтверждение 60 с"
-                else -> "FIXED GRID · P0 ${fmt(s.anchorL)} · шаг ${s.sessionStepPct}%"
-            }
-            val phase = when {
-                !s.running -> Ihg3Phase.T4
-                knife -> Ihg3Phase.T3
-                s.legs.any { it.openPosition } -> Ihg3Phase.T2
-                s.legs.any { it.activeEntry } || s.anchorL > 0 -> Ihg3Phase.T1
-                else -> Ihg3Phase.T0
-            }
-            _state.value = s.copy(
-                scenario = scenario,
-                scenarioCode = if (locked) Ihg3ScenarioCode.EXPOSURE_HEDGE_LIMIT
-                    else if (knife) Ihg3ScenarioCode.STORM_CLIMAX else Ihg3ScenarioCode.RANGE_CONFIRMED,
-                governor = if (knife) Ihg3Governor.TRANSITION else Ihg3Governor.RANGE_CONFIRMED,
-                direction = Ihg3Direction.MIXED,
-                advisorScore = 0, advisorAdx = 0.0, advisorBull = 0, advisorBear = 0,
-                phase = phase, tickError = "",
-            )
-        } catch (t: Throwable) {
-            _state.value = _state.value.copy(
-                lastPrice = snapshot.price, lastPriceMs = snapshot.priceAtMs,
-                tickError = "${t.javaClass.simpleName}: ${t.message ?: "без сообщения"}",
-            )
-        } finally {
-            val cur = _state.value
-            if (cur.lastPrice != snapshot.price || cur.lastPriceMs != snapshot.priceAtMs)
-                _state.value = cur.copy(lastPrice = snapshot.price, lastPriceMs = snapshot.priceAtMs)
-        }
-    }
-
-    private fun updateKnife(s: Ihg3State, snapshot: Ihg3Snapshot, nowMs: Long): Pair<Ihg3State, Boolean> {
-        priceHistory.add(nowMs to snapshot.price)
-        while (priceHistory.isNotEmpty() && nowMs - priceHistory.first.first > 60_000L) priceHistory.removeFirst()
-        val prices = priceHistory.map { it.second }
-        val rangePct = if (prices.isEmpty() || snapshot.price <= 0) 0.0
-            else (prices.max() - prices.min()) / snapshot.price
-        val step = (s.sessionStepPct.takeIf { it > 0 } ?: config.gridStepPct) / 100.0
-        val knifeMove = rangePct > maxOf(0.010, 2.0 * step)
-        val until = if (knifeMove) nowMs + 120_000L else s.knifeUntilMs
-        val mark = snapshot.markPrice.takeIf { it > 0 } ?: snapshot.price
-        val markKnife = mark > 0 && abs(snapshot.price - mark) / mark > 0.003
-        val knife = nowMs < until || markKnife
-        return s.copy(knifeUntilMs = until) to knife
-    }
-
-    private fun reconcileGrid(s: Ihg3State, knife: Boolean, rules: Ihg3Rules, nowMs: Long): Ihg3State {
-        var out = s
-        if (!out.running || out.lockSide != null) return out
-        if (out.anchorL <= 0 || out.sessionQty <= 0) out = startSession(out, rules, nowMs)
-        if (out.anchorL <= 0 || out.sessionQty <= 0) return out
-        if (knife) return cancelEntries(out, nowMs).copy(
-            riskBlocks = (out.riskBlocks + "НОЖ: PostOnly-входы сняты; TP открытых ног сохранены").distinct())
-        val n = out.sessionLevels
-        Ihg3Side.entries.forEach { side ->
-            val full = out.openGridLegs(side).size
-            val active = out.legs.filter { it.side == side && !it.isLock && it.activeEntry }
-            val sign = if (side == Ihg3Side.SHORT) 1 else -1
-            val entryPrice = if (full < n) Ihg3Grid.level(out.anchorL, out.sessionStepPct,
-                sign * (full + 1), rules.tickSize) else 0.0
-            val resting = full < n && ((side == Ihg3Side.SHORT && out.lastPrice < entryPrice - rules.tickSize) ||
-                (side == Ihg3Side.LONG && out.lastPrice > entryPrice + rules.tickSize))
-            if (!resting && active.isNotEmpty()) out = cancelEntries(out, nowMs, side)
-            if (resting && active.isEmpty()) {
-                val leg = Ihg3Grid.entry(config.id, out.generation.toString(), side, full,
-                    out.anchorL, out.sessionStepPct, out.sessionQty, nowMs, rules)
-                if (leg == null) out = out.copy(riskBlocks = (out.riskBlocks + "GRID: невалидный уровень").distinct())
-                else out = out.copy(legs = out.legs + leg)
-            } else if (resting && active.any { it.level != full }) {
-                out = cancelEntries(out, nowMs, side)
-                val leg = Ihg3Grid.entry(config.id, out.generation.toString(), side, full,
-                    out.anchorL, out.sessionStepPct, out.sessionQty, nowMs, rules)
-                if (leg != null) out = out.copy(legs = out.legs + leg)
-            }
-            // TP каждой ноги j — на уровень ближе к P0; геометрия не двигается.
-            out = out.copy(legs = out.legs.map { leg ->
-                if (leg.side != side || leg.isLock || !leg.openPosition) leg else {
-                    val tp = Ihg3Grid.level(out.anchorL, out.sessionStepPct, sign * leg.level, rules.tickSize)
-                    if (tp != leg.tpPrice) leg.copy(tpPrice = tp, status = Ihg3LegStatus.TP_PLACED, updatedMs = nowMs) else leg
+                s = detectBreakout(s, closed1m, rules, nowMs)
+                if (s.lockSide == null && s.breachSinceMs == 0L) {
+                    s = fillGridEntries(s, nowMs)
+                    s = reconcileGrid(s, rules, nowMs)
                 }
-            })
+            }
+            s = riskCheck(s, nowMs)
+            _state.value = finish(s, knife)
+        } catch (t: Throwable) {
+            _state.value = _state.value.copy(lastPrice = snapshot.price, lastPriceMs = snapshot.priceAtMs,
+                tickError = "${t.javaClass.simpleName}: ${t.message ?: "без сообщения"}")
         }
-        return out
     }
 
-    private fun startSession(s: Ihg3State, rules: Ihg3Rules, nowMs: Long): Ihg3State {
-        val sizing = Ihg3Grid.sizing(s.lastPrice, config, rules)
-        if (sizing.block.isNotBlank()) return s.copy(riskBlocks = (s.riskBlocks + sizing.block).distinct())
-        cycleCounter += 1
-        val upper = Ihg3Grid.boundary(s.lastPrice, config.gridStepPct, config.levels, true)
-        val lower = Ihg3Grid.boundary(s.lastPrice, config.gridStepPct, config.levels, false)
-        return s.copy(
-            anchorL = s.lastPrice, anchorS = s.lastPrice, disasterL = lower, disasterS = upper,
-            sessionQty = sizing.qty, sessionLevels = config.levels, sessionStepPct = config.gridStepPct,
-            sessionMargin = config.paperEquityUsdt, sessionLeverage = config.leverage,
-            sessionStartedMs = nowMs, basketBaseRealized = s.realizedPnl,
-            generation = cycleCounter, cycleStartedL = nowMs, cycleStartedS = nowMs,
-            migrationNote = "P0 зафиксирован; плановый минус на границе ≈${"%.2f".format(sizing.maxBoundaryLoss)} USDT; стопов нет",
-        )
+    private fun updateBand(s: Ihg3State, candles: List<Candle>, nowMs: Long): Ihg3State {
+        val raw = IhgFloatingGrid.band(candles, config.bandAtrMult) ?: return s.copy(
+            riskBlocks = (s.riskBlocks + "BAND: нужны закрытые 15m-свечи для EMA20/ATR14").distinct())
+        var out = s
+        val candleMs = candles.last().startTime
+        if (out.lastBandMs != candleMs) {
+            out = out.copy(lastBandMs = candleMs, stable15m = out.stable15m + 1)
+        }
+        if (out.anchorL <= 0 || out.anchorS <= 0) {
+            cycleCounter += 1
+            return out.copy(anchorL = raw.lower, anchorS = raw.upper,
+                disasterL = raw.lower - config.breakoutAtrMult * raw.atr,
+                disasterS = raw.upper + config.breakoutAtrMult * raw.atr,
+                bandCenter = raw.center, bandAtr = raw.atr, lastBandMs = candleMs, stable15m = 0,
+                sessionLevels = config.levels, sessionMargin = config.paperEquityUsdt,
+                sessionLeverage = config.leverage, sessionStepPct = config.bandAtrMult,
+                sessionStartedMs = if (config.activationPrice > 0) 0L else nowMs,
+                generation = cycleCounter, gridMode = config.gridMode,
+                migrationNote = "Плавающий EMA20/ATR14 диапазон; логарифмические уровни; hedge только чистого дисбаланса")
+        }
+        if (out.lockSide != null || out.breachSinceMs > 0) return out
+        val forceRecenter = out.stable15m >= 4 && out.lockArmed
+        if (!forceRecenter && abs(raw.center - out.bandCenter) < raw.atr * 0.25) return out
+        val lower = if (forceRecenter) raw.lower else out.anchorL * 0.75 + raw.lower * 0.25
+        val upper = if (forceRecenter) raw.upper else out.anchorS * 0.75 + raw.upper * 0.25
+        return out.copy(anchorL = lower, anchorS = upper,
+            disasterL = lower - config.breakoutAtrMult * raw.atr,
+            disasterS = upper + config.breakoutAtrMult * raw.atr,
+            bandCenter = raw.center, bandAtr = raw.atr, stable15m = 0, lockArmed = false)
+    }
+
+    private fun reconcileGrid(s: Ihg3State, rules: Ihg3Rules, nowMs: Long): Ihg3State {
+        var out = s
+        if (out.anchorL <= 0 || out.anchorS <= out.anchorL || out.lockSide != null || out.breachSinceMs > 0) return out
+        if (config.activationPrice > 0 && out.sessionStartedMs == 0L) {
+            if (out.lastPrice < config.activationPrice) return out.copy(
+                riskBlocks = (out.riskBlocks + "АКТИВАЦИЯ: жду цену ${config.activationPrice}").distinct())
+            out = out.copy(sessionStartedMs = nowMs)
+        }
+        val rawLevels = IhgFloatingGrid.levels(out.anchorL, out.anchorS, config.levels)
+        if (rawLevels.size != config.levels + 1) return out
+        val levels = rawLevels.map { Ihg3Grid.roundPrice(it, rules.tickSize) }
+        val allowed = when (config.gridMode) {
+            "LONG" -> setOf(Ihg3Side.LONG)
+            "SHORT" -> setOf(Ihg3Side.SHORT)
+            else -> Ihg3Side.entries.toSet()
+        }
+        val candidates = mutableMapOf<Pair<Ihg3Side, Int>, Double>()
+        Ihg3Side.entries.filter { it in allowed }.forEach { side ->
+            levels.forEachIndexed { index, price ->
+                val tpIndex = if (side == Ihg3Side.LONG) index + 1 else index - 1
+                if (tpIndex !in levels.indices) return@forEachIndexed
+                val distance = maxOf(rules.tickSize * 4, price * 0.0005)
+                val resting = if (side == Ihg3Side.LONG) out.lastPrice > price + distance else out.lastPrice < price - distance
+                if (resting) candidates[side to index] = price
+            }
+        }
+        out = out.copy(legs = out.legs.map { leg ->
+            if (leg.isLock || !leg.activeEntry) leg
+            else if (candidates[leg.side to leg.level] == null) leg.copy(status = Ihg3LegStatus.CANCELLED, updatedMs = nowMs) else leg
+        })
+        val margin = config.marginPerLegUsdt.takeIf { it > 0 } ?: config.paperEquityUsdt / (2.0 * config.levels)
+        candidates.forEach { (key, price) ->
+            val (side, level) = key
+            if (out.openGridLegs(side).any { it.level == level }) return@forEach
+            val existing = out.legs.firstOrNull { !it.isLock && it.activeEntry && it.side == side && it.level == level }
+            if (existing != null && abs(existing.limitPrice - price) < maxOf(rules.tickSize * 4, price * 0.0005)) return@forEach
+            if (existing != null) out = out.copy(legs = out.legs.map {
+                if (it.id == existing.id) it.copy(status = Ihg3LegStatus.CANCELLED, updatedMs = nowMs) else it
+            })
+            val qty = Ihg3Grid.roundDown(margin * config.leverage / price, rules.qtyStep)
+            val tp = levels[if (side == Ihg3Side.LONG) level + 1 else level - 1]
+            val net = IhgFloatingGrid.cycleNet(side, price, tp, qty)
+            if (qty < rules.minQty || price * qty < rules.minNotional || net <= 0) {
+                out = out.copy(riskBlocks = (out.riskBlocks +
+                    "GRID $side L${level + 1}: уровень отклонён minQty/minNotional/нетто≤0").distinct())
+                return@forEach
+            }
+            val id = "${config.id}-g${out.generation}-${side.name.take(1)}-$level-$nowMs-${out.legs.size}"
+            val leg = Ihg3Leg(id, out.generation.toString(), side, level, out.generation.toInt(), qty, price, tp,
+                Ihg3LegStatus.PLACED, nowMs, clientOrderId = id.take(36), riskUsdt = margin * 0.2)
+            out = out.copy(legs = out.legs + leg)
+        }
+        out = out.copy(legs = out.legs.map { leg ->
+            if (leg.isLock || !leg.openPosition || leg.level !in levels.indices) leg else {
+                val tpIndex = if (leg.side == Ihg3Side.LONG) leg.level + 1 else leg.level - 1
+                if (tpIndex !in levels.indices) leg else {
+                    val tp = levels[tpIndex]
+                    if (IhgFloatingGrid.cycleNet(leg.side, leg.fillPrice, tp, leg.qty) > 0)
+                        leg.copy(tpPrice = tp, status = Ihg3LegStatus.TP_PLACED, updatedMs = nowMs) else leg
+                }
+            }
+        })
+        return out
     }
 
     private fun fillGridEntries(s: Ihg3State, nowMs: Long): Ihg3State {
         var out = s
-        val candidates = out.legs.filter { !it.isLock && it.status == Ihg3LegStatus.PLACED }
-        candidates.forEach { leg ->
+        out.legs.filter { !it.isLock && it.status == Ihg3LegStatus.PLACED }.forEach { leg ->
             val long = leg.side == Ihg3Side.LONG
             if (!SimFillModel.touched(long, leg.limitPrice, out.lastPrice)) return@forEach
             val fill = SimFillModel.limitFill(long, leg.limitPrice, out.lastPrice)
             if (fill.kind != SimFillModel.Kind.RESTING) {
-                out = out.copy(
-                    riskBlocks = (out.riskBlocks + "POSTONLY: рыночный с рождения вход отклонён").distinct(),
-                    legs = out.legs.map { if (it.id == leg.id) it.copy(status = Ihg3LegStatus.CANCELLED, updatedMs = nowMs) else it },
-                )
+                out = out.copy(riskBlocks = (out.riskBlocks + "POSTONLY: рыночный с рождения вход отклонён").distinct(),
+                    legs = out.legs.map { if (it.id == leg.id) it.copy(status = Ihg3LegStatus.CANCELLED, updatedMs = nowMs) else it })
                 return@forEach
             }
             val fee = fill.price * leg.qty * IHG3_MAKER
-            val hasOpen = out.openGridLegs(leg.side).isNotEmpty()
-            val type = if (hasOpen) Ihg3TradeEventType.ADD else Ihg3TradeEventType.ENTRY
-            val event = Ihg3TradeEvent("${config.id}-${nowMs}-${leg.side}-G${leg.level}-${type.name}",
+            val type = if (out.openGridLegs(leg.side).isEmpty()) Ihg3TradeEventType.ENTRY else Ihg3TradeEventType.ADD
+            val event = Ihg3TradeEvent("${config.id}-${nowMs}-${leg.side}-G${leg.level}",
                 leg.side, type, fill.price, leg.qty, nowMs, leg.level)
-            out = out.copy(
-                equity = out.equity - fee, realizedPnl = out.realizedPnl - fee,
+            out = out.copy(equity = out.equity - fee, realizedPnl = out.realizedPnl - fee,
                 feesPaid = out.feesPaid + fee, dayNetPnl = out.dayNetPnl - fee,
-                legs = out.legs.map { if (it.id == leg.id) it.copy(
-                    status = Ihg3LegStatus.FILLED, fillPrice = fill.price, filledMs = nowMs,
-                    entryFee = fee, updatedMs = nowMs) else it },
-                tradeEvents = out.tradeEvents + event,
-            )
+                legs = out.legs.map { if (it.id == leg.id) it.copy(status = Ihg3LegStatus.FILLED,
+                    fillPrice = fill.price, filledMs = nowMs, entryFee = fee, updatedMs = nowMs) else it },
+                tradeEvents = out.tradeEvents + event)
         }
         return recalc(out)
     }
 
     private fun fillGridTakeProfits(s: Ihg3State, nowMs: Long): Ihg3State {
         var out = s
-        val open = out.legs.filter { !it.isLock && it.openPosition && it.tpPrice > 0 }
-        open.forEach { leg ->
+        out.legs.filter { !it.isLock && it.openPosition && it.tpPrice > 0 }.forEach { leg ->
             val touched = if (leg.side == Ihg3Side.LONG) out.lastPrice >= leg.tpPrice else out.lastPrice <= leg.tpPrice
             if (!touched) return@forEach
             val fill = SimFillModel.limitFill(leg.side == Ihg3Side.SHORT, leg.tpPrice, out.lastPrice)
@@ -260,70 +319,77 @@ class Ihg3Engine(
         return recalc(out)
     }
 
-    private fun maybeLock(s: Ihg3State, knife: Boolean, rules: Ihg3Rules, nowMs: Long): Ihg3State {
-        val upper = s.disasterS > 0 && s.lastPrice >= s.disasterS && s.gridQty(Ihg3Side.SHORT) > 0
-        val lower = s.disasterL > 0 && s.lastPrice <= s.disasterL && s.gridQty(Ihg3Side.LONG) > 0
-        if (!upper && !lower) return s.copy(breachSinceMs = 0L)
-        if (knife) return s.copy(breachSinceMs = 0L,
-            riskBlocks = (s.riskBlocks + "BREACH: на ноже лок запрещён").distinct())
-        val since = if (s.breachSinceMs > 0) s.breachSinceMs else nowMs
-        if (nowMs - since < 60_000L) return s.copy(breachSinceMs = since,
-            riskBlocks = (s.riskBlocks + "BREACH: жду 60 с спокойного подтверждения").distinct())
-        val under = if (upper) Ihg3Side.SHORT else Ihg3Side.LONG
-        val other = if (under == Ihg3Side.LONG) Ihg3Side.SHORT else Ihg3Side.LONG
-        val size = Ihg3Grid.roundDown(s.gridQty(under) - s.gridQty(other), rules.qtyStep)
-        if (size < rules.minQty) return s.copy(breachSinceMs = since,
-            riskBlocks = (s.riskBlocks + "LOCK: встречный объём уже покрывает опасную сторону").distinct())
-        val fill = SimFillModel.takerFill(other == Ihg3Side.LONG, s.lastPrice)
-        val fee = fill.price * size * IHG3_TAKER
-        val id = "${config.id}-${s.generation}-LOCK-$nowMs"
-        val leg = Ihg3Leg(id, s.generation.toString(), other, Ihg3Grid.LOCK_LEVEL,
-            s.generation.toInt(), size, fill.price, 0.0, Ihg3LegStatus.FILLED, nowMs, nowMs,
-            fill.price, nowMs, entryFee = fee, clientOrderId = id.take(36), riskUsdt = fill.price * size * 0.005)
-        val event = Ihg3TradeEvent("${config.id}-LOCK-$nowMs", other, Ihg3TradeEventType.LOCK_ENTRY,
-            fill.price, size, nowMs, Ihg3Grid.LOCK_LEVEL)
-        return cancelEntries(s, nowMs).copy(
-            equity = s.equity - fee, realizedPnl = s.realizedPnl - fee,
-            feesPaid = s.feesPaid + fee, dayNetPnl = s.dayNetPnl - fee,
-            legs = cancelEntries(s, nowMs).legs + leg, tradeEvents = s.tradeEvents + event,
-            lockSide = other, lockEntry = fill.price, lockPeakPct = 0.0,
-            lockArmed = false, breachSinceMs = 0L,
-        )
-    }
-
-    private fun manageLock(s: Ihg3State, rules: Ihg3Rules, nowMs: Long): Ihg3State {
-        val side = s.lockSide ?: return s
-        val leg = s.openLockLeg(side) ?: return clearLock(s)
-        if (s.lockEntry <= 0) return s.copy(riskBlocks = listOf("LOCK: не сохранена цена входа; автозакрытие запрещено"))
-        val dir = if (side == Ihg3Side.LONG) 1 else -1
-        val pnl = dir * (s.lastPrice / s.lockEntry - 1.0)
-        val peak = max(s.lockPeakPct, pnl)
-        val armed = s.lockArmed || (peak >= Ihg3Grid.LOCK_ARM && pnl <= Ihg3Grid.LOCK_RELEASE)
-        var out = s.copy(lockPeakPct = peak, lockArmed = armed)
-        if (armed) {
-            val tp = Ihg3Grid.lockExit(s.lockEntry, side, rules.tickSize)
-            out = out.copy(legs = out.legs.map { if (it.id == leg.id) it.copy(tpPrice = tp,
-                status = Ihg3LegStatus.TP_PLACED, updatedMs = nowMs) else it })
-            val touched = if (side == Ihg3Side.LONG) out.lastPrice >= tp else out.lastPrice <= tp
-            if (touched) {
-                val fill = SimFillModel.limitFill(side == Ihg3Side.SHORT, tp, out.lastPrice)
-                out = closeLegs(out, listOf(leg), fill.price, nowMs, fill.isMaker,
-                    Ihg3TradeEventType.LOCK_TP, "LOCK_TP")
-                out = clearLock(out)
-            }
+    private fun detectBreakout(s: Ihg3State, candles: List<Candle>, rules: Ihg3Rules, nowMs: Long): Ihg3State {
+        if (s.bandAtr <= 0 || candles.size < 3) return s
+        val last3 = candles.takeLast(3)
+        val upper = last3.all { it.close > s.disasterS }
+        val lower = last3.all { it.close < s.disasterL }
+        if (!upper && !lower) {
+            return if (s.breachSinceMs > 0 && last3.all { it.close in s.anchorL..s.anchorS })
+                s.copy(breachSinceMs = 0L) else s
         }
+        val hedgeSide = if (upper) Ihg3Side.LONG else Ihg3Side.SHORT
+        val delta = s.gridQty(Ihg3Side.LONG) - s.gridQty(Ihg3Side.SHORT)
+        val required = if (upper) -delta else delta
+        var out = cancelEntries(s, nowMs).copy(breachSinceMs = if (s.breachSinceMs > 0) s.breachSinceMs else nowMs)
+        if (required <= 0) return out.copy(
+            riskBlocks = (out.riskBlocks + "BREAKOUT ${if (upper) "UP" else "DOWN"}: дисбаланс уже покрыт встречной позицией; сетка заморожена").distinct())
+        val qty = Ihg3Grid.roundDown(required, rules.qtyStep)
+        if (qty < rules.minQty) return out.copy(
+            riskBlocks = (out.riskBlocks + "HEDGE: требуемый объём ниже minQty; сетка заморожена").distinct())
+        val fill = SimFillModel.takerFill(hedgeSide == Ihg3Side.LONG, out.lastPrice)
+        val fee = fill.price * qty * IHG3_TAKER
+        val id = "${config.id}-${out.generation}-HEDGE-$nowMs"
+        val leg = Ihg3Leg(id, out.generation.toString(), hedgeSide, Ihg3Grid.LOCK_LEVEL,
+            out.generation.toInt(), qty, fill.price, 0.0, Ihg3LegStatus.FILLED, nowMs, nowMs,
+            fill.price, nowMs, entryFee = fee, clientOrderId = id.take(36), riskUsdt = config.maxLossUsdt)
+        val event = Ihg3TradeEvent(id, hedgeSide, Ihg3TradeEventType.LOCK_ENTRY, fill.price, qty, nowMs, Ihg3Grid.LOCK_LEVEL)
+        out = out.copy(
+            equity = out.equity - fee, realizedPnl = out.realizedPnl - fee,
+            feesPaid = out.feesPaid + fee, dayNetPnl = out.dayNetPnl - fee,
+            legs = out.legs + leg, tradeEvents = out.tradeEvents + event,
+            lockSide = hedgeSide, lockEntry = fill.price, lockPeakPct = qty,
+            lockArmed = false, stable15m = 0, lastHedgeUnwindMs = 0L)
         return recalc(out)
     }
 
-    private fun maybeCloseBasket(s: Ihg3State, nowMs: Long): Ihg3State {
-        val marked = recalc(s)
-        if (marked.legs.none { it.openPosition } || marked.floatingPnl >= 0) return marked
-        val notional = marked.legs.filter { it.openPosition }.sumOf { it.qty * marked.lastPrice }
-        val net = marked.basketRealized() + marked.floatingPnl - notional * IHG3_TAKER
-        val target = marked.sessionMargin * config.basketTargetPct / 100.0
-        if (net < target) return marked
-        return closeAll(cancelEntries(marked, nowMs), marked.lastPrice, nowMs,
-            Ihg3TradeEventType.BASKET_CLOSE, "BASKET_NET_POSITIVE")
+    private fun manageHedge(s: Ihg3State, candles: List<Candle>, rules: Ihg3Rules, nowMs: Long): Ihg3State {
+        val side = s.lockSide ?: return s
+        val leg = s.openLockLeg(side) ?: return clearLock(s)
+        var out = s
+        val returned = candles.size >= 3 && candles.takeLast(3).all { it.close in out.anchorL..out.anchorS }
+        if (returned || out.stable15m >= 4) out = out.copy(lockArmed = true)
+        if (!out.lockArmed) return out.copy(
+            riskBlocks = (out.riskBlocks + "HEDGE $side: жду возврат в диапазон или 4 спокойные свечи 15m").distinct())
+        if (out.lastHedgeUnwindMs > 0 && nowMs - out.lastHedgeUnwindMs < 10_000L) return out
+        val originalPart = out.lockPeakPct / 4.0
+        val part = if (originalPart > 0 && leg.qty > originalPart * 1.5)
+            Ihg3Grid.roundDown(originalPart, rules.qtyStep).coerceAtLeast(rules.minQty).coerceAtMost(leg.qty) else leg.qty
+        val recenterAfterHedge = out.stable15m >= 4
+        val fill = SimFillModel.takerFill(side == Ihg3Side.SHORT, out.lastPrice)
+        out = closeLegs(out, listOf(leg), fill.price, nowMs, false,
+            Ihg3TradeEventType.LOCK_TP, "HEDGE_UNWIND", partialQty = part)
+        out = out.copy(lastHedgeUnwindMs = nowMs)
+        return if (out.openLockLeg(side) == null) clearLock(out).copy(
+            stable15m = if (recenterAfterHedge) 4 else 0,
+            lockArmed = recenterAfterHedge, lastHedgeUnwindMs = nowMs)
+            else recalc(out)
+    }
+
+    private fun riskCheck(s: Ihg3State, nowMs: Long): Ihg3State {
+        if (s.legs.none { it.openPosition }) return s
+        val costs = s.grossExposure() * (IHG3_TAKER + SimFillModel.TAKER_SLIPPAGE_PCT / 100.0)
+        val liquidation = s.basketRealized() + s.floatingPnl - costs
+        val dailyLimit = s.dayStartEquity * config.dailyLossPct / 100.0
+        val reason = when {
+            liquidation <= -config.maxLossUsdt -> "MAX_BOT_LOSS"
+            dailyLimit > 0 && s.dayNetPnl <= -dailyLimit -> "DAILY_LOSS"
+            else -> return s.copy(riskBlocks = (s.riskBlocks +
+                "Риск: ликвидация ${"%.2f".format(liquidation)} USDT · лимит −${config.maxLossUsdt}").distinct())
+        }
+        val closed = closeAll(cancelEntries(s, nowMs), s.lastPrice, nowMs, Ihg3TradeEventType.DISASTER, reason)
+        return clearSession(closed).copy(running = false, stopping = false, phase = Ihg3Phase.T4,
+            migrationNote = "$reason: сетка и hedge закрыты по риск-лимиту, включая убыток")
     }
 
     private fun closeAll(s: Ihg3State, price: Double, nowMs: Long,
@@ -341,25 +407,23 @@ class Ihg3Engine(
     }
 
     private fun closeLegs(
-        s: Ihg3State,
-        closing: List<Ihg3Leg>,
-        price: Double,
-        nowMs: Long,
-        maker: Boolean,
-        reason: Ihg3TradeEventType,
-        reasonDetail: String,
+        s: Ihg3State, closing: List<Ihg3Leg>, price: Double, nowMs: Long, maker: Boolean,
+        reason: Ihg3TradeEventType, reasonDetail: String, partialQty: Double = 0.0,
     ): Ihg3State {
         val ids = closing.map { it.id }.toSet()
-        val open = s.legs.filter { it.id in ids && it.openPosition }
+        val open = s.legs.filter { it.id in ids && it.openPosition }.map { leg ->
+            if (partialQty > 0 && closing.size == 1) {
+                val fraction = (partialQty / leg.qty).coerceIn(0.0, 1.0)
+                leg.copy(qty = partialQty, entryFee = leg.entryFee * fraction, riskUsdt = leg.riskUsdt * fraction)
+            } else leg
+        }
         val qty = open.sumOf { it.qty }
         if (qty <= 0 || price <= 0 || open.map { it.side }.distinct().size != 1) return s
         val side = open.first().side
         val totalSideQty = s.qty(side)
         val funding = s.funding(side) * if (totalSideQty > 0) qty / totalSideQty else 0.0
         val entryFees = open.sumOf { it.entryFee }
-        val gross = open.sumOf {
-            (if (side == Ihg3Side.LONG) price - it.fillPrice else it.fillPrice - price) * it.qty
-        }
+        val gross = open.sumOf { (if (side == Ihg3Side.LONG) price - it.fillPrice else it.fillPrice - price) * it.qty }
         val exitFee = price * qty * (if (maker) IHG3_MAKER else IHG3_TAKER)
         val delta = gross - exitFee
         val net = gross - exitFee - entryFees + funding
@@ -374,7 +438,7 @@ class Ihg3Engine(
         }
         val round = Ihg3Round("$reasonDetail-$cycleId-$nowMs-${open.minOf { it.level }}", side, price, nowMs, net,
             qty, entryFees, funding, exitFee, reasonDetail, cycleId = cycleId,
-            component = if (open.all { it.isLock }) "LOCK" else "GRID",
+            component = if (open.all { it.isLock }) "HEDGE" else "GRID",
             openedMs = open.minOf { if (it.filledMs > 0) it.filledMs else it.createdMs },
             grossPnl = gross, mfeUsdt = mfe, maeUsdt = mae, riskUsdt = open.sumOf { it.riskUsdt })
         val event = Ihg3TradeEvent("${config.id}-${nowMs}-${side}-$reasonDetail-${open.minOf { it.level }}",
@@ -387,72 +451,112 @@ class Ihg3Engine(
             fundingS = if (side == Ihg3Side.SHORT) s.fundingS - funding else s.fundingS,
             legs = s.legs.map { leg ->
                 if (leg.id !in ids || !leg.openPosition) leg else {
-                    val legGross = (if (side == Ihg3Side.LONG) price - leg.fillPrice else leg.fillPrice - price) * leg.qty
-                    val legExitFee = price * leg.qty * (if (maker) IHG3_MAKER else IHG3_TAKER)
-                    val legFunding = funding * leg.qty / qty
-                    leg.copy(status = Ihg3LegStatus.CLOSED, closePrice = price, closedMs = nowMs,
-                        netPnl = legGross - leg.entryFee - legExitFee + legFunding, updatedMs = nowMs)
+                    val remaining = if (partialQty > 0 && closing.size == 1) leg.qty - partialQty else 0.0
+                    if (remaining > 1e-12) {
+                        val fraction = remaining / leg.qty
+                        leg.copy(qty = remaining, entryFee = leg.entryFee * fraction,
+                            riskUsdt = leg.riskUsdt * fraction, updatedMs = nowMs)
+                    } else {
+                        val legGross = (if (side == Ihg3Side.LONG) price - leg.fillPrice else leg.fillPrice - price) * leg.qty
+                        val legExitFee = price * leg.qty * (if (maker) IHG3_MAKER else IHG3_TAKER)
+                        val legFunding = funding * leg.qty / qty
+                        leg.copy(status = Ihg3LegStatus.CLOSED, closePrice = price, closedMs = nowMs,
+                            netPnl = legGross - leg.entryFee - legExitFee + legFunding, updatedMs = nowMs)
+                    }
                 }
             },
-            recentRounds = s.recentRounds + round, tradeEvents = s.tradeEvents + event,
-        )
+            recentRounds = s.recentRounds + round, tradeEvents = s.tradeEvents + event)
     }
 
     private fun cancelEntries(s: Ihg3State, nowMs: Long, side: Ihg3Side? = null): Ihg3State = s.copy(
         legs = s.legs.map {
             if (!it.isLock && it.activeEntry && (side == null || it.side == side))
                 it.copy(status = Ihg3LegStatus.CANCELLED, updatedMs = nowMs) else it
-        },
-    )
+        })
 
-    private fun clearLock(s: Ihg3State): Ihg3State = s.copy(
-        lockSide = null, lockEntry = 0.0, lockPeakPct = 0.0, lockArmed = false, breachSinceMs = 0L)
+    private fun clearLock(s: Ihg3State): Ihg3State = s.copy(lockSide = null, lockEntry = 0.0,
+        lockPeakPct = 0.0, lockArmed = false, breachSinceMs = 0L)
 
     private fun clearSession(s: Ihg3State): Ihg3State = clearLock(s).copy(
         anchorL = 0.0, anchorS = 0.0, disasterL = 0.0, disasterS = 0.0,
         sessionQty = 0.0, sessionLevels = 0, sessionStepPct = 0.0,
         sessionMargin = 0.0, sessionLeverage = 0, sessionStartedMs = 0L,
         cycleStartedL = 0L, cycleStartedS = 0L, basketBaseRealized = s.realizedPnl,
-        breachSinceMs = 0L, knifeUntilMs = 0L,
-    )
+        breachSinceMs = 0L, knifeUntilMs = 0L, bandCenter = 0.0, bandAtr = 0.0,
+        lastBandMs = 0L, stable15m = 0, lastHedgeUnwindMs = 0L,
+        recoveryLegacy = false, stopping = false, algorithm = IHG3_ALGORITHM)
+
+    private fun updateKnife(s: Ihg3State, snapshot: Ihg3Snapshot, nowMs: Long): Pair<Ihg3State, Boolean> {
+        priceHistory.add(nowMs to snapshot.price)
+        while (priceHistory.isNotEmpty() && nowMs - priceHistory.first.first > 60_000L) priceHistory.removeFirst()
+        val prices = priceHistory.map { it.second }
+        val rangePct = if (prices.isEmpty() || snapshot.price <= 0) 0.0 else (prices.max() - prices.min()) / snapshot.price
+        val step = if (s.bandAtr > 0 && snapshot.price > 0) s.bandAtr / snapshot.price else config.gridStepPct / 100.0
+        val knifeMove = rangePct > maxOf(0.010, 2.0 * step)
+        val until = if (knifeMove) nowMs + 120_000L else s.knifeUntilMs
+        val mark = snapshot.markPrice.takeIf { it > 0 } ?: snapshot.price
+        val markKnife = mark > 0 && abs(snapshot.price - mark) / mark > 0.003
+        return s.copy(knifeUntilMs = until) to (nowMs < until || markKnife)
+    }
+
+    private fun finish(s: Ihg3State, knife: Boolean): Ihg3State {
+        val out = cleanup(recalc(syncDisplay(s)))
+        val scenario = when {
+            out.recoveryLegacy -> "RECOVERY: старая корзина; новые входы запрещены"
+            out.stopping -> "STOPPING: новые входы запрещены; TP и снятие hedge продолжаются"
+            out.lockSide != null -> "HEDGE ${out.lockSide} · ${if (out.lockArmed) "поэтапное снятие" else "ожидание подтверждения выхода"}"
+            knife -> "НОЖ: новые входы приостановлены; TP работают"
+            out.anchorL <= 0 -> "Ожидание EMA20/ATR14 диапазона"
+            else -> "RANGE ${out.gridMode} · ${out.anchorL}…${out.anchorS}"
+        }
+        val phase = when {
+            !out.running -> Ihg3Phase.T4
+            out.stopping || out.lockSide != null || knife -> Ihg3Phase.T3
+            out.legs.any { it.openPosition } -> Ihg3Phase.T2
+            out.legs.any { it.activeEntry } || out.anchorL > 0 -> Ihg3Phase.T1
+            else -> Ihg3Phase.T0
+        }
+        return out.copy(scenario = scenario, phase = phase, tickError = "",
+            scenarioCode = when {
+                out.recoveryLegacy -> Ihg3ScenarioCode.RESTORE_RECOVERY
+                out.lockSide != null -> Ihg3ScenarioCode.EXPOSURE_HEDGE_LIMIT
+                knife -> Ihg3ScenarioCode.STORM_CLIMAX
+                else -> Ihg3ScenarioCode.RANGE_CONFIRMED
+            }, governor = if (knife) Ihg3Governor.TRANSITION else Ihg3Governor.RANGE_CONFIRMED,
+            direction = when (out.gridMode) {
+                "LONG" -> Ihg3Direction.LONG
+                "SHORT" -> Ihg3Direction.SHORT
+                else -> Ihg3Direction.MIXED
+            }, advisorScore = 0, advisorAdx = 0.0, advisorBull = 0, advisorBear = 0)
+    }
 
     private fun syncDisplay(s: Ihg3State): Ihg3State {
         fun values(side: Ihg3Side): Triple<Double, Double, Double> {
-            val open = s.openLegs(side)
-            val qty = open.sumOf { it.qty }
+            val open = s.openLegs(side); val qty = open.sumOf { it.qty }
             if (qty <= 0) return Triple(0.0, 0.0, 0.0)
-            val notional = open.sumOf { it.fillPrice * it.qty }
-            val entryFees = open.sumOf { it.entryFee }
-            val funding = s.funding(side)
-            val exitRate = IHG3_TAKER + SimFillModel.TAKER_SLIPPAGE_PCT / 100.0
-            val be = if (side == Ihg3Side.LONG)
-                (notional + entryFees - funding) / (qty * (1.0 - exitRate))
+            val notional = open.sumOf { it.fillPrice * it.qty }; val entryFees = open.sumOf { it.entryFee }
+            val funding = s.funding(side); val exitRate = IHG3_TAKER + SimFillModel.TAKER_SLIPPAGE_PCT / 100.0
+            val be = if (side == Ihg3Side.LONG) (notional + entryFees - funding) / (qty * (1.0 - exitRate))
                 else (notional - entryFees + funding) / (qty * (1.0 + exitRate))
             val grid = open.filter { !it.isLock && it.tpPrice > 0 }
-            val lock = open.firstOrNull { it.isLock && it.tpPrice > 0 }
-            val tp = lock?.tpPrice ?: when {
+            val tp = when {
                 grid.isNotEmpty() && side == Ihg3Side.LONG -> grid.minOf { it.tpPrice }
                 grid.isNotEmpty() -> grid.maxOf { it.tpPrice }
                 else -> 0.0
             }
-            val net = open.filter { it.tpPrice > 0 }.sumOf {
-                Ihg3Grid.economicRoundNet(side, it.fillPrice, it.tpPrice, it.qty)
-            } + funding
+            val net = grid.sumOf { IhgFloatingGrid.cycleNet(side, it.fillPrice, it.tpPrice, it.qty) } + funding
             return Triple(be, tp, net)
         }
         val long = values(Ihg3Side.LONG); val short = values(Ihg3Side.SHORT)
-        return s.copy(
-            breakevenL = long.first, takeProfitL = long.second, takeProfitNetL = long.third,
+        return s.copy(breakevenL = long.first, takeProfitL = long.second, takeProfitNetL = long.third,
             breakevenS = short.first, takeProfitS = short.second, takeProfitNetS = short.third,
             tpVersionL = s.tpVersionL + if (long.second != s.takeProfitL) 1 else 0,
-            tpVersionS = s.tpVersionS + if (short.second != s.takeProfitS) 1 else 0,
-        )
+            tpVersionS = s.tpVersionS + if (short.second != s.takeProfitS) 1 else 0)
     }
 
     private fun cleanup(s: Ihg3State): Ihg3State = s.copy(
         legs = s.legs.filter { it.activeEntry || it.openPosition || it.updatedMs == 0L ||
-            it.updatedMs >= s.lastPriceMs - 86_400_000L }.takeLast(240),
-    )
+            it.updatedMs >= s.lastPriceMs - 86_400_000L }.takeLast(240))
 
     private fun rollDay(s: Ihg3State, nowMs: Long): Ihg3State {
         val day = nowMs / 86_400_000L
@@ -477,8 +581,7 @@ class Ihg3Engine(
             if (!leg.openPosition) leg else {
                 val mfeBase = leg.mfePrice.takeIf { it > 0 } ?: leg.fillPrice
                 val maeBase = leg.maePrice.takeIf { it > 0 } ?: leg.fillPrice
-                if (leg.side == Ihg3Side.LONG) leg.copy(
-                    mfePrice = max(mfeBase, s.lastPrice), maePrice = min(maeBase, s.lastPrice))
+                if (leg.side == Ihg3Side.LONG) leg.copy(mfePrice = max(mfeBase, s.lastPrice), maePrice = min(maeBase, s.lastPrice))
                 else leg.copy(mfePrice = min(mfeBase, s.lastPrice), maePrice = max(maeBase, s.lastPrice))
             }
         }
@@ -491,6 +594,4 @@ class Ihg3Engine(
         val margin = marked.filter { it.openPosition }.sumOf { it.fillPrice * it.qty } / leverage
         return s.copy(legs = marked, floatingPnl = floating, marginUsed = margin)
     }
-
-    private fun fmt(v: Double): String = if (v >= 1) "%.4f".format(v) else "%.8f".format(v)
 }
