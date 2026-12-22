@@ -1,11 +1,14 @@
 package com.cryptobot.app.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -17,13 +20,13 @@ import androidx.compose.ui.unit.dp
 import com.cryptobot.app.engine.*
 import kotlin.math.abs
 
-private val GcGreen = Color(0xFF2EBD85)
-private val GcRed = Color(0xFFF6465D)
-private val GcBlue = Color(0xFF58A6FF)
-private val GcGold = Color(0xFFF7A600)
-private val GcMuted = Color(0xFF8B949E)
-private val GcWhite = Color(0xFFE6EDF3)
-private val GcBg = Color(0xFF121212)
+private val GcGreen = Color(0xFF43E58B)
+private val GcRed = Color(0xFFF27D85)
+private val GcBlue = Color(0xFF77A7FF)
+private val GcGold = Color(0xFFF0B90B)
+private val GcMuted = Color(0xFF93A7AA)
+private val GcWhite = Color(0xFFF2F5F4)
+private val GcBg = Color(0xFF071619)
 private val GcGrid = Color(0x14FFFFFF)
 
 /** Нативный график питается только снимком сканера: собственных запросов нет. */
@@ -31,13 +34,14 @@ private val GcGrid = Color(0x14FFFFFF)
 fun IhgGridChart(state: Ihg3State, config: Ihg3Config, modifier: Modifier = Modifier) {
     val candles = state.chartCandles.takeLast(96)
     Column(modifier.fillMaxWidth()) {
-        Text("1м · плавающие L/U · логарифмический grid · независимые TP · пороги пробоя", color = GcMuted,
+        Text("1m · LOG grid · плавающие L/U · TP · breakout", color = GcMuted,
             style = MaterialTheme.typography.labelSmall)
-        Text("В/+ — вход ноги · TP — выход · L — delta-hedge · B — закрытие корзины · M — ручное закрытие",
+        Text("В/+ вход · TP выход · L hedge · B корзина · M ручное",
             color = GcMuted, style = MaterialTheme.typography.labelSmall)
         Spacer(Modifier.height(4.dp))
         if (candles.size < 2 || state.lastPrice <= 0) {
-            Box(Modifier.fillMaxWidth().height(210.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(210.dp).background(GcBg, RoundedCornerShape(14.dp)),
+                contentAlignment = androidx.compose.ui.Alignment.Center) {
                 Text("Жду бары из задания сканера…", color = GcMuted, style = MaterialTheme.typography.bodySmall)
             }
             return@Column
@@ -63,7 +67,7 @@ fun IhgGridChart(state: Ihg3State, config: Ihg3Config, modifier: Modifier = Modi
         candles.forEach { levels += it.high; levels += it.low }
         val minP = levels.minOrNull() ?: return@Column
         val maxP = levels.maxOrNull() ?: return@Column
-        Canvas(Modifier.fillMaxWidth().height(250.dp)) {
+        Canvas(Modifier.fillMaxWidth().height(230.dp).clip(RoundedCornerShape(14.dp))) {
             drawRect(GcBg)
             val left = 8f; val right = size.width - 72f; val top = 8f; val bottom = size.height - 20f
             val range = (maxP - minP).coerceAtLeast(minP * 0.0001)

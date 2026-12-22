@@ -3,6 +3,7 @@ package com.cryptobot.app.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -71,8 +72,21 @@ private fun BotCardBlock(title: String, summary: String = "", myKey: String = ""
 
 @Composable
 private fun NumField(label: String, value: String, onChange: (String) -> Unit) {
-    OutlinedTextField(value = value, onValueChange = { onChange(it.filter { c -> c.isDigit() || c == '.' || c == ',' }) },
-        label = { Text(label) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onChange(it.filter { c -> c.isDigit() || c == '.' || c == ',' }) },
+        label = { Text(label) },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = IhgPanel, unfocusedContainerColor = IhgPanel,
+            focusedBorderColor = IhgAccent, unfocusedBorderColor = IhgStroke,
+            focusedTextColor = IhgText, unfocusedTextColor = IhgText,
+            focusedLabelColor = IhgAccent, unfocusedLabelColor = BotMuted,
+            cursorColor = IhgAccent,
+        ),
+    )
 }
 
 @Composable
@@ -313,99 +327,137 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
         chartCandles = snapshot?.candles1m ?: engineState.chartCandles)
     val hasBasket = state.legs.any { it.activeEntry || it.openPosition }
     val basketNet = state.basketRealized() + state.floatingPnl - state.grossExposure(price) * IHG3_TAKER
-    Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, when {
-            state.tickError.isNotBlank() -> BotRed
-            fresh -> BotGreen.copy(alpha = 0.38f)
-            else -> BotBlue.copy(alpha = 0.25f)
-        })) {
+    val status = when {
+        state.tickError.isNotBlank() -> "ОШИБКА"
+        state.stopping -> "STOPPING"
+        state.recoveryLegacy -> "RECOVERY"
+        fresh -> "RUNNING"
+        state.running -> "ЖДУ ТИК"
+        else -> "STOPPED"
+    }
+    val statusColor = when {
+        state.tickError.isNotBlank() -> IhgCoral
+        fresh -> IhgAccent
+        state.running -> IhgAmber
+        else -> IhgMuted
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = IhgBg),
+        border = BorderStroke(1.dp, if (state.tickError.isNotBlank()) IhgCoral else IhgStroke),
+    ) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(config.symbol, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-                    Text((if (fresh) "● РАБОТАЕТ" else if (state.running) "● ЖДУ ЖИВОЙ ТИК" else "○ ОСТАНОВЛЕН") +
-                        " · ${state.phase.name} · SIM", color = if (fresh) BotGreen else BotOrange,
-                        style = MaterialTheme.typography.labelSmall)
+                    Text(config.symbol, color = IhgText, fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleLarge)
+                    Text("IHG · ${state.gridMode} · ${state.phase.name}", color = IhgAccent,
+                        style = MaterialTheme.typography.labelMedium)
                 }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(pf(price), color = if (age in 0..15_000L) BotBlue else BotRed,
+                Surface(color = IhgAmber.copy(alpha = 0.13f), shape = RoundedCornerShape(10.dp)) {
+                    Text("SIM ${config.leverage}×", color = IhgAmber, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        style = MaterialTheme.typography.titleSmall)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.Bottom) {
+                Column(Modifier.weight(1f)) {
+                    Text(pf(price), color = if (age in 0..15_000L) IhgText else IhgCoral,
                         fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleMedium)
-                    Text(if (age >= 0) "тик ${ageText(age)} назад" else "цены нет", color = BotMuted,
-                        style = MaterialTheme.typography.labelSmall)
+                        style = MaterialTheme.typography.titleLarge)
+                    Text(if (age >= 0) "тик ${ageText(age)} назад · VPS" else "цены нет · VPS",
+                        color = IhgMuted, style = MaterialTheme.typography.labelSmall)
+                }
+                Text("● $status", color = statusColor, fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelMedium)
+            }
+            if (state.tickError.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(state.tickError, color = IhgCoral, maxLines = 3, style = MaterialTheme.typography.bodySmall)
+            }
+            Spacer(Modifier.height(12.dp))
+            Surface(color = IhgPanel, shape = RoundedCornerShape(14.dp)) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                    Ihg3Value("НЕТТО", usd(state.realizedPnl), ihgPnlColor(state.realizedPnl), Modifier.weight(1f))
+                    Ihg3Value("ПЛАВАЮЩИЙ", usd(state.floatingPnl), ihgPnlColor(state.floatingPnl), Modifier.weight(1f))
+                    Ihg3Value("НОГИ / ЗАЯВКИ",
+                        "${state.legs.count { it.openPosition }} / ${state.legs.count { it.activeEntry }}",
+                        IhgText, Modifier.weight(1f))
                 }
             }
-            if (state.tickError.isNotBlank()) Text("СБОЙ ТАКТА: ${state.tickError}", color = BotRed,
-                style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Ihg3MetricTile("Нетто", usd(state.realizedPnl), pnlColor(state.realizedPnl), Modifier.weight(1f))
-                Ihg3MetricTile("Плавающий", usd(state.floatingPnl), pnlColor(state.floatingPnl), Modifier.weight(1f))
-                Ihg3MetricTile("PF", ihg3ProfitFactorText(state), BotPurple, Modifier.weight(1f))
-                Ihg3MetricTile("Ноги", "${state.legs.count { it.openPosition }}/${state.legs.count { it.activeEntry }}",
-                    BotBlue, Modifier.weight(1f))
+            Spacer(Modifier.height(8.dp))
+            Surface(color = IhgPanel, shape = RoundedCornerShape(14.dp)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("ПЛАВАЮЩИЙ ДИАПАЗОН", color = IhgMuted, modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelSmall)
+                        Ihg3Badge("LOG", IhgAccent)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth()) {
+                        Ihg3Value("НИЖНЯЯ L", pf(state.anchorL), IhgAccent, Modifier.weight(1f), alignStart = true)
+                        Ihg3Value("ЦЕНТР EMA20", pf(state.bandCenter), IhgText, Modifier.weight(1f), alignStart = true)
+                        Ihg3Value("ВЕРХНЯЯ U", pf(state.anchorS), IhgCoral, Modifier.weight(1f), alignStart = true)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("ATR14 ${pf(state.bandAtr)} · N=${state.sessionLevels.takeIf { it > 0 } ?: config.levels} · " +
+                        "маржа ${"%.2f".format(state.sessionMargin.takeIf { it > 0 } ?: config.paperEquityUsdt)} USDT",
+                        color = IhgMuted, style = MaterialTheme.typography.labelSmall)
+                }
             }
             Spacer(Modifier.height(8.dp))
-            Text(state.scenario, color = if (state.lockSide != null || tick < state.knifeUntilMs) BotOrange else BotMuted,
-                style = MaterialTheme.typography.bodySmall)
-            Text("${state.gridMode} · N=${state.sessionLevels.takeIf { it > 0 } ?: config.levels} · плечо ${config.leverage}× · " +
-                "маржа SIM ${"%.2f".format(state.sessionMargin.takeIf { it > 0 } ?: config.paperEquityUsdt)} USDT",
-                color = BotMuted, style = MaterialTheme.typography.bodySmall)
-            Text("L ${pf(state.anchorL)} · C ${pf(state.bandCenter)} · U ${pf(state.anchorS)} · ATR ${pf(state.bandAtr)}",
-                color = BotMuted, style = MaterialTheme.typography.bodySmall)
-            Text("Оценка полного закрытия после taker-fee: ${usd(basketNet)} USDT · лимит убытка −${config.maxLossUsdt} USDT",
-                color = pnlColor(basketNet), style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(state.scenario, color = if (state.lockSide != null || tick < state.knifeUntilMs) IhgAmber else IhgMuted,
+                maxLines = 2, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val action = if (state.running) "stop" else "start"
-                if (!state.running) Button(onClick = {
-                    scope.launch { commandError = RemotePanel.post("/api/ihg", mapOf("action" to action, "id" to config.id))
-                        .exceptionOrNull()?.message ?: "" }
-                }) { Text("СТАРТ НА VPS") }
-                else OutlinedButton(onClick = {
-                    scope.launch { commandError = RemotePanel.post("/api/ihg", mapOf("action" to action, "id" to config.id))
-                        .exceptionOrNull()?.message ?: "" }
-                }) { Text("СТОП НА VPS") }
-                OutlinedButton(enabled = hasBasket, onClick = {
-                    scope.launch { commandError = RemotePanel.post("/api/ihg", mapOf("action" to "close", "id" to config.id))
-                        .exceptionOrNull()?.message ?: "" }
-                }) { Text("Закрыть корзину") }
-                OutlinedButton(enabled = state.legs.none { it.openPosition }, onClick = {
-                    scope.launch { commandError = RemotePanel.post("/api/ihg", mapOf("action" to "remove", "id" to config.id))
-                        .exceptionOrNull()?.message ?: "" }
-                }) { Text("Удалить") }
+                Button(
+                    onClick = {
+                        scope.launch {
+                            commandError = RemotePanel.post("/api/ihg", mapOf("action" to action, "id" to config.id))
+                                .exceptionOrNull()?.message ?: ""
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = IhgAccent, contentColor = IhgBg),
+                ) { Text(if (state.running) "СТОП" else "СТАРТ", fontWeight = FontWeight.Bold) }
+                OutlinedButton(
+                    enabled = hasBasket,
+                    onClick = {
+                        scope.launch {
+                            commandError = RemotePanel.post("/api/ihg", mapOf("action" to "close", "id" to config.id))
+                                .exceptionOrNull()?.message ?: ""
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    border = BorderStroke(1.dp, if (hasBasket) IhgCoral else IhgStroke),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = IhgCoral),
+                ) { Text("Закрыть") }
+                TextButton(
+                    enabled = state.legs.none { it.openPosition },
+                    onClick = {
+                        scope.launch {
+                            commandError = RemotePanel.post("/api/ihg", mapOf("action" to "remove", "id" to config.id))
+                                .exceptionOrNull()?.message ?: ""
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = IhgMuted),
+                ) { Text("Удалить") }
             }
-            if (commandError.isNotBlank()) Text(commandError, color = BotRed,
-                style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider(color = BotBlue.copy(alpha = 0.16f))
+            if (commandError.isNotBlank()) Text(commandError, color = IhgCoral,
+                maxLines = 3, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("График", "Обзор", "Ноги", "Риск", "Параметры", "Журнал").forEach { tab ->
-                    FilterChip(selected = section == tab, onClick = { section = tab },
-                        label = { Text(tab, style = MaterialTheme.typography.labelMedium) })
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("График", "Ноги", "Риск", "Параметры", "Данные").forEach { tab ->
+                    Ihg3Segment(tab, section == tab, { section = tab })
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             when (section) {
-                "Обзор" -> {
-                    Text("СКАНЕР МОНЕТЫ", color = BotBlue, fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.labelMedium)
-                    Spacer(Modifier.height(6.dp))
-                    IhgCoinScannerPanel(config.id)
-                    Spacer(Modifier.height(8.dp))
-                    Text("Комиссии ${"%.4f".format(state.feesPaid)} USDT · funding ${"%.4f".format(state.fundingPnl)} USDT · " +
-                        "закрытых записей ${state.recentRounds.size}", color = BotMuted,
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                "График" -> {
-                    Text("Плавающие L/U, логарифмические PostOnly-уровни, независимые TP и пороги пробоя.",
-                        color = BotMuted, style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(6.dp))
-                    IhgGridChart(state, config)
-                }
+                "График" -> IhgGridChart(state, config)
                 "Ноги" -> {
                     Ihg3Side.entries.forEach { side ->
                         Ihg3SideCard(state, side, config)
@@ -414,40 +466,107 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                     Ihg3LockCard(state)
                 }
                 "Риск" -> {
-                    Text("FLOATING LOG GRID · жёсткие риск-лимиты", color = BotOrange,
-                        fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-                    Text("MAX_BOT_LOSS=${config.maxLossUsdt} USDT · DAILY_LOSS=${config.dailyLossPct}%. " +
-                        "При срабатывании сетка и hedge закрываются, включая убыток. STOPPING запрещает входы, но продолжает TP и unwind до flat.",
-                        color = BotMuted, style = MaterialTheme.typography.bodySmall)
-                    Text("Пробой: ${pf(state.disasterL)}…${pf(state.disasterS)} · три закрытые 1m. " +
-                        "Во время пробоя и hedge диапазон и сетка заморожены; TP сетки продолжают работать.",
-                        color = BotMuted, style = MaterialTheme.typography.bodySmall)
-                    Text("Нож до: ${if (state.knifeUntilMs > tick) ageText(state.knifeUntilMs - tick) else "нет"} · " +
-                        "hedge: ${state.lockSide ?: "нет"} · armed=${state.lockArmed} · спокойных 15m=${state.stable15m} · " +
-                        if (state.stopping) "STOPPING" else if (state.recoveryLegacy) "RECOVERY" else "ACTIVE",
-                        color = BotMuted, style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(6.dp))
-                    if (state.riskBlocks.isEmpty()) Text("Активных запретов нет", color = BotGreen)
-                    else state.riskBlocks.forEach { Text("• $it", color = BotOrange, style = MaterialTheme.typography.bodySmall) }
-                    if (state.migrationNote.isNotBlank()) Text(state.migrationNote, color = BotOrange,
-                        style = MaterialTheme.typography.labelSmall)
+                    Surface(color = IhgPanel, shape = RoundedCornerShape(14.dp)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Text("РИСК И ЛИКВИДАЦИЯ", color = IhgAmber, fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelMedium)
+                            Text("Оценка полного закрытия: ${usd(basketNet)} USDT", color = ihgPnlColor(basketNet),
+                                style = MaterialTheme.typography.bodyMedium)
+                            Text("Max loss ${config.maxLossUsdt} USDT · дневной ${config.dailyLossPct}%",
+                                color = IhgText, style = MaterialTheme.typography.bodySmall)
+                            Text("Пробой ${pf(state.disasterL)}…${pf(state.disasterS)} · 3 закрытые 1m",
+                                color = IhgMuted, style = MaterialTheme.typography.bodySmall)
+                            Text("Hedge ${state.lockSide ?: "нет"} · armed=${state.lockArmed} · 15m=${state.stable15m} · " +
+                                (if (state.stopping) "STOPPING" else if (state.recoveryLegacy) "RECOVERY" else "ACTIVE"),
+                                color = IhgMuted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    if (state.riskBlocks.isEmpty()) Text("● Активных запретов нет", color = IhgAccent)
+                    else state.riskBlocks.takeLast(8).forEach {
+                        Text("• $it", color = IhgAmber, maxLines = 3, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (state.migrationNote.isNotBlank()) Text(state.migrationNote, color = IhgAmber,
+                        maxLines = 3, style = MaterialTheme.typography.labelSmall)
                 }
                 "Параметры" -> {
-                    Text("На открытом риске задним числом меняется только режим отображаемой сетки; параметры новой сессии " +
-                        "применяются после flat. Границы пересчитываются по закрытым 15m и замораживаются на пробое/hedge.",
-                        color = BotMuted, style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(6.dp))
+                    Text("Изменения применяются на VPS. Открытый риск задним числом не пересчитывается.",
+                        color = IhgMuted, style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
                     Ihg3ConfigEditor(config, manager)
                 }
-                "Журнал" -> {
-                    if (events.isEmpty()) Text("Событий пока нет", color = BotMuted)
-                    else events.takeLast(20).asReversed().forEach {
-                        Text(it, color = BotMuted, style = MaterialTheme.typography.bodySmall)
-                        Spacer(Modifier.height(4.dp))
+                "Данные" -> {
+                    IhgCoinScannerPanel(config.id)
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth()) {
+                        Ihg3Value("PF", ihg3ProfitFactorText(state), IhgText, Modifier.weight(1f), alignStart = true)
+                        Ihg3Value("КОМИССИИ", "%.4f".format(state.feesPaid), IhgText, Modifier.weight(1f), alignStart = true)
+                        Ihg3Value("FUNDING", "%.4f".format(state.fundingPnl), IhgText, Modifier.weight(1f), alignStart = true)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("ЖУРНАЛ · ${state.recentRounds.size} закрытых записей", color = IhgMuted,
+                        style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.height(6.dp))
+                    if (events.isEmpty()) Text("Событий пока нет", color = IhgMuted)
+                    else events.takeLast(8).asReversed().forEach {
+                        Text(it, color = IhgMuted, maxLines = 3, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(5.dp))
                     }
                 }
             }
         }
+    }
+}
+
+private val IhgBg = Color(0xFF0A1A1D)
+private val IhgPanel = Color(0xFF10262A)
+private val IhgSelected = Color(0xFF35474C)
+private val IhgStroke = Color(0xFF294247)
+private val IhgAccent = Color(0xFF43E58B)
+private val IhgCoral = Color(0xFFF27D85)
+private val IhgAmber = Color(0xFFF0B90B)
+private val IhgText = Color(0xFFF2F5F4)
+private val IhgMuted = Color(0xFF93A7AA)
+
+private fun ihgPnlColor(value: Double): Color = when {
+    value > 0.004 -> IhgAccent
+    value < -0.004 -> IhgCoral
+    else -> IhgMuted
+}
+
+@Composable
+private fun Ihg3Badge(text: String, color: Color) {
+    Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(7.dp)) {
+        Text(text, color = color, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun Ihg3Value(label: String, value: String, color: Color, modifier: Modifier = Modifier,
+    alignStart: Boolean = false) {
+    Column(modifier, horizontalAlignment = if (alignStart) Alignment.Start else Alignment.CenterHorizontally) {
+        Text(label, color = IhgMuted, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+        Spacer(Modifier.height(3.dp))
+        Text(value, color = color, maxLines = 1, fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun Ihg3Segment(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) IhgSelected else IhgPanel,
+        border = if (selected) null else BorderStroke(1.dp, IhgStroke),
+    ) {
+        Text(text, color = if (selected) IhgText else IhgMuted,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -461,12 +580,12 @@ private fun Ihg3SideCard(state: Ihg3State, side: Ihg3Side, config: Ihg3Config) {
         (if (side == Ihg3Side.LONG) state.lastPrice - it.fillPrice else it.fillPrice - state.lastPrice) * it.qty
     }
     val n = state.sessionLevels.takeIf { it > 0 } ?: config.levels
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f), shape = MaterialTheme.shapes.medium) {
+    Surface(color = IhgPanel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, IhgStroke)) {
         Column(Modifier.padding(10.dp)) {
             Text("GRID ${if (side == Ihg3Side.LONG) "LONG" else "SHORT"} · ${open.size}/$n ног",
                 fontWeight = FontWeight.Bold, color = if (side == Ihg3Side.LONG) BotGreen else BotRed)
             Text("Диапазон ${pf(state.anchorL)}…${pf(state.anchorS)} · пробой ${pf(if (side == Ihg3Side.LONG) state.disasterL else state.disasterS)}",
-                color = BotMuted, style = MaterialTheme.typography.labelSmall)
+                color = IhgMuted, style = MaterialTheme.typography.labelSmall)
             Text("Q ${"%.8f".format(qty)} · avg ${pf(avg)} · плавающий ${usd(floating)} USDT",
                 color = pnlColor(floating), style = MaterialTheme.typography.bodySmall)
             grid.sortedBy { it.level }.forEach { leg ->
@@ -475,10 +594,10 @@ private fun Ihg3SideCard(state: Ihg3State, side: Ihg3Side, config: Ihg3Config) {
                 val margin = notional / (state.sessionLeverage.takeIf { it > 0 } ?: config.leverage)
                 val expectedNet = Ihg3Grid.economicRoundNet(side, entry, leg.tpPrice, leg.qty)
                 Text("L${leg.level + 1} · ${leg.status} · вход ${pf(entry)} · TP ${pf(leg.tpPrice)} · Q ${"%.8f".format(leg.qty)}",
-                    color = if (leg.openPosition) BotGold() else BotMuted, style = MaterialTheme.typography.labelSmall)
+                    color = if (leg.openPosition) IhgAmber else IhgMuted, style = MaterialTheme.typography.labelSmall)
                 Text("номинал ${"%.2f".format(notional)} · маржа ${"%.2f".format(margin)} USDT · " +
                     "TP нетто ≈${"%.2f".format(expectedNet)} USDT",
-                    color = BotMuted, style = MaterialTheme.typography.labelSmall)
+                    color = IhgMuted, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -488,19 +607,19 @@ private fun Ihg3SideCard(state: Ihg3State, side: Ihg3Side, config: Ihg3Config) {
 private fun Ihg3LockCard(state: Ihg3State) {
     val side = state.lockSide
     val leg = side?.let { state.openLockLeg(it) }
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f), shape = MaterialTheme.shapes.medium) {
+    Surface(color = IhgPanel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, IhgStroke)) {
         Column(Modifier.padding(10.dp)) {
-            Text("DELTA-HEDGE", fontWeight = FontWeight.Bold, color = BotBlue)
+            Text("DELTA-HEDGE", fontWeight = FontWeight.Bold, color = IhgAccent)
             if (side == null || leg == null) {
                 Text("Нет. После трёх 1m за порогом откроется только на чистый дисбаланс LONG−SHORT.",
-                    color = BotMuted, style = MaterialTheme.typography.bodySmall)
+                    color = IhgMuted, style = MaterialTheme.typography.bodySmall)
             } else {
                 Text("$side · вход ${pf(state.lockEntry)} · остаток Q ${"%.8f".format(leg.qty)} · исходный Q ${"%.8f".format(state.lockPeakPct)}",
-                    color = if (side == Ihg3Side.LONG) BotGreen else BotRed,
+                    color = if (side == Ihg3Side.LONG) IhgAccent else IhgCoral,
                     style = MaterialTheme.typography.bodySmall)
                 Text("armed=${state.lockArmed} · спокойных 15m=${state.stable15m} · " +
                     "выход reduce-only по 25% каждые 10 с после возврата в диапазон или четырёх 15m",
-                    color = BotMuted, style = MaterialTheme.typography.labelSmall)
+                    color = IhgMuted, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -541,7 +660,12 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
             value = draft.symbol,
             onValueChange = { draft.symbol = it.uppercase().filter { c -> c.isLetterOrDigit() } },
             label = { Text("Символ USDT-перпа Bybit") }, placeholder = { Text("BTCUSDT") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true)
+            modifier = Modifier.fillMaxWidth(), singleLine = true, shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = IhgPanel, unfocusedContainerColor = IhgPanel,
+                focusedBorderColor = IhgAccent, unfocusedBorderColor = IhgStroke,
+                focusedTextColor = IhgText, unfocusedTextColor = IhgText,
+                focusedLabelColor = IhgAccent, unfocusedLabelColor = IhgMuted, cursorColor = IhgAccent))
         val matches = remember(draft.symbol, availableSymbols) {
             val query = draft.symbol.trim().uppercase()
             if (query.isBlank()) emptyList()
@@ -562,12 +686,11 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
     }
     Text("Диапазон C=EMA20(15m), A=ATR14(15m), L=C−mA, U=C+mA. Уровни логарифмические; " +
         "TP каждой ноги — соседний уровень с положительным нетто после издержек.",
-        color = BotMuted, style = MaterialTheme.typography.bodySmall)
+        color = IhgMuted, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(6.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf("NEUTRAL", "LONG", "SHORT").forEach { mode ->
-            FilterChip(selected = draft.gridMode == mode, onClick = { draft.gridMode = mode },
-                label = { Text(mode) }, modifier = Modifier.weight(1f))
+            Ihg3Segment(mode, draft.gridMode == mode, { draft.gridMode = mode }, Modifier.weight(1f))
         }
     }
     Spacer(Modifier.height(6.dp))
@@ -590,8 +713,10 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
     NumField("Дневной лимит убытка, %", draft.dailyLoss) { draft.dailyLoss = it }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Text("При СТОП закрыть корзину сразу (иначе STOPPING до flat)", modifier = Modifier.weight(1f),
-            color = BotMuted, style = MaterialTheme.typography.bodySmall)
-        Switch(checked = draft.closeOnStop, onCheckedChange = { draft.closeOnStop = it })
+            color = IhgMuted, style = MaterialTheme.typography.bodySmall)
+        Switch(checked = draft.closeOnStop, onCheckedChange = { draft.closeOnStop = it },
+            colors = SwitchDefaults.colors(checkedTrackColor = IhgAccent, checkedThumbColor = IhgBg,
+                uncheckedTrackColor = IhgSelected, uncheckedThumbColor = IhgMuted))
     }
 }
 
@@ -610,7 +735,7 @@ private fun CreateIhg3Card(manager: Ihg3Manager, onDone: () -> Unit) {
     }
     Ihg3Fields(draft, includeSymbol = true, availableSymbols = availableSymbols)
     Text("Бот создаётся на VPS и не запускается до ручного СТАРТА. По монете должна быть только эта SIM-сессия. LIVE заблокирован.",
-        color = BotMuted, style = MaterialTheme.typography.bodySmall)
+        color = IhgMuted, style = MaterialTheme.typography.bodySmall)
     if (error.isNotBlank()) Text(error, color = BotRed)
     Button(onClick = {
         val config = draft.config(UUID.randomUUID().toString().take(12))
@@ -622,8 +747,9 @@ private fun CreateIhg3Card(manager: Ihg3Manager, onDone: () -> Unit) {
             result.onSuccess { onDone() }
             error = result.exceptionOrNull()?.message ?: ""
         }
-    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-        Text(if (busy) "СОЗДАНИЕ НА СЕРВЕРЕ…" else "СОЗДАТЬ SIM-БОТА НА VPS")
+    }, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+        colors = ButtonDefaults.buttonColors(containerColor = IhgAccent, contentColor = IhgBg)) {
+        Text(if (busy) "СОЗДАНИЕ НА СЕРВЕРЕ…" else "СОЗДАТЬ SIM-БОТА НА VPS", fontWeight = FontWeight.Bold)
     }
 }
 
@@ -640,6 +766,9 @@ private fun Ihg3ConfigEditor(config: Ihg3Config, manager: Ihg3Manager) {
                 com.cryptobot.app.engine.ihg3ConfigToJson(updated))
                 .fold({ "Сохранено на сервере · открытая сессия не пересчитана" }, { it.message ?: "Ошибка сохранения" })
         }
-    }, modifier = Modifier.fillMaxWidth()) { Text("Сохранить параметры на VPS") }
+    }, modifier = Modifier.fillMaxWidth(),
+        colors = ButtonDefaults.buttonColors(containerColor = IhgAccent, contentColor = IhgBg)) {
+        Text("Сохранить параметры на VPS", fontWeight = FontWeight.Bold)
+    }
     if (message.isNotBlank()) Text(message, color = BotMuted)
 }
