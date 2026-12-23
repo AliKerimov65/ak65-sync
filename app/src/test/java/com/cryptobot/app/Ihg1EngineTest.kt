@@ -219,10 +219,11 @@ class Ihg1EngineTest {
 
     @Test
     fun `flat сетка перестраивается при смене ATR шага и хранит фактический шаг`() {
-        val engine = started()
+        val engine = Ihg1Engine(config.copy(stepRefreshMinutes = 1))
+        engine.start(); engine.onSnapshot(snap(100.0, t0), t0)
         val oldIds = engine.state.value.activeOrders().map { it.id }.toSet()
         val candles = (0 until 40).map { i -> Candle(t0 + i * 3_600_000L, 100.0, 101.0, 99.0, 100.0, 1.0) }
-        engine.onSnapshot(snap(100.0, t0 + 3_600_000L, candles1h = candles), t0 + 3_600_000L)
+        engine.onSnapshot(snap(100.0, t0 + 60_000L, candles1h = candles), t0 + 60_000L)
         val state = engine.state.value
         assertEquals(1.5, state.baseStepPct, 1e-12)
         assertEquals(1.5, state.gridStepPct, 1e-12)
@@ -234,11 +235,12 @@ class Ihg1EngineTest {
 
     @Test
     fun `открытая нога запрещает перецентровку и сохраняет прежнюю сетку`() {
-        val engine = started()
+        val engine = Ihg1Engine(config.copy(stepRefreshMinutes = 1))
+        engine.start(); engine.onSnapshot(snap(100.0, t0), t0)
         engine.onSnapshot(snap(99.5, t0 + 2_000), t0 + 2_000)
         val before = engine.state.value.activeOrders().map { it.id to it.limitPrice }.toMap()
         val candles = (0 until 40).map { i -> Candle(t0 + i * 3_600_000L, 100.0, 101.0, 99.0, 100.0, 1.0) }
-        engine.onSnapshot(snap(99.5, t0 + 3_600_000L, candles1h = candles), t0 + 3_600_000L)
+        engine.onSnapshot(snap(99.5, t0 + 60_000L, candles1h = candles), t0 + 60_000L)
         val state = engine.state.value
         assertEquals(1, state.openOrders(Ihg1Side.LONG).size)
         assertEquals(1.5, state.baseStepPct, 1e-12)
