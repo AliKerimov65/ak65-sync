@@ -100,6 +100,31 @@ class Ihg3EngineTest {
     }
 
     @Test
+    fun `resting ордер не отменяется в буфере PostOnly и исполняется при плавном касании`() {
+        val engine = started()
+        val entry = engine.state.value.legs.filter { it.side == Ihg3Side.LONG && it.activeEntry }
+            .maxBy { it.limitPrice }
+        val nearButNotTouched = entry.limitPrice * 1.0004
+        engine.onSnapshot(snap(nearButNotTouched, t0 + 2_000), t0 + 2_000)
+        assertTrue(engine.state.value.legs.single { it.id == entry.id }.activeEntry)
+        engine.onSnapshot(snap(entry.limitPrice, t0 + 4_000), t0 + 4_000)
+        assertTrue(engine.state.value.openGridLegs(Ihg3Side.LONG).any { it.id == entry.id })
+        assertEquals(entry.limitPrice, engine.state.value.legs.single { it.id == entry.id }.fillPrice, 1e-9)
+    }
+
+    @Test
+    fun `гэп через лимит по прежнему отклоняется как marketable PostOnly`() {
+        val engine = started()
+        val entry = engine.state.value.legs.filter { it.side == Ihg3Side.LONG && it.activeEntry }
+            .maxBy { it.limitPrice }
+        engine.onSnapshot(snap(entry.limitPrice * 0.994, t0 + 2_000), t0 + 2_000)
+        val after = engine.state.value.legs.single { it.id == entry.id }
+        assertEquals(Ihg3LegStatus.CANCELLED, after.status)
+        assertTrue(engine.state.value.openGridLegs(Ihg3Side.LONG).none { it.id == entry.id })
+        assertTrue(engine.state.value.riskBlocks.any { it.contains("POSTONLY") })
+    }
+
+    @Test
     fun `границы имеют порог сдвига центра и сглаживание 75 25`() {
         val engine = started()
         val before = engine.state.value

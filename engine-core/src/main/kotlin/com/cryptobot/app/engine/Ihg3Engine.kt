@@ -234,11 +234,13 @@ class Ihg3Engine(
             "SHORT" -> setOf(Ihg3Side.SHORT)
             else -> Ihg3Side.entries.toSet()
         }
+        val validLevels = mutableMapOf<Pair<Ihg3Side, Int>, Double>()
         val candidates = mutableMapOf<Pair<Ihg3Side, Int>, Double>()
         Ihg3Side.entries.filter { it in allowed }.forEach { side ->
             levels.forEachIndexed { index, price ->
                 val tpIndex = if (side == Ihg3Side.LONG) index + 1 else index - 1
                 if (tpIndex !in levels.indices) return@forEachIndexed
+                validLevels[side to index] = price
                 val distance = maxOf(rules.tickSize * 4, price * 0.0005)
                 val resting = if (side == Ihg3Side.LONG) out.lastPrice > price + distance else out.lastPrice < price - distance
                 if (resting) candidates[side to index] = price
@@ -246,7 +248,9 @@ class Ihg3Engine(
         }
         out = out.copy(legs = out.legs.map { leg ->
             if (leg.isLock || !leg.activeEntry) leg
-            else if (candidates[leg.side to leg.level] == null) leg.copy(status = Ihg3LegStatus.CANCELLED, updatedMs = nowMs) else leg
+            // Буфер PostOnly запрещает только НОВЫЙ marketable ордер. Уже resting ордер
+            // нельзя снимать при плавном подходе цены: следующий тик должен получить fill.
+            else if (validLevels[leg.side to leg.level] == null) leg.copy(status = Ihg3LegStatus.CANCELLED, updatedMs = nowMs) else leg
         })
         val margin = config.marginPerLegUsdt.takeIf { it > 0 } ?: config.paperEquityUsdt / (2.0 * config.levels)
         candidates.forEach { (key, price) ->
