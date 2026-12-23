@@ -7,7 +7,7 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
-import kotlin.math.sqrt
+import kotlin.math.abs
 
 object Ihg1Grid {
     fun roundDown(value: Double, quantum: Double): Double =
@@ -45,13 +45,13 @@ object Ihg1Grid {
         return rounded.takeIf { it.isFinite() && it > 0 }
     }
 
+    /** Равные процентные интервалы: дальняя нога N стоит ровно на N×step от P0. */
     fun levels(anchor: Double, stepPct: Double, count: Int): Pair<List<Double>, List<Double>> {
-        var cumulative = 0.0
         val buy = mutableListOf<Double>(); val sell = mutableListOf<Double>()
         for (i in 1..count) {
-            cumulative += stepPct * sqrt(i.toDouble())
-            buy += anchor * (1.0 - cumulative / 100.0)
-            sell += anchor * (1.0 + cumulative / 100.0)
+            val distance = stepPct * i / 100.0
+            buy += anchor * (1.0 - distance)
+            sell += anchor * (1.0 + distance)
         }
         return buy to sell
     }
@@ -91,7 +91,9 @@ class Ihg1Engine(
 ) {
     @Volatile var config: Ihg1Config = config.normalized()
         private set
-    private val acceptedRestore = restored?.takeIf { it.algorithm == IHG1_ALGORITHM }
+    private val acceptedRestore = restored?.takeIf {
+        it.algorithm == IHG1_ALGORITHM || it.algorithm == IHG1_LEGACY_ALGORITHM
+    }
     private val _state = MutableStateFlow(acceptedRestore ?: Ihg1State(
         botId = config.id, symbol = config.symbol, equity = config.paperEquityUsdt,
         dayStartEquity = config.paperEquityUsdt,
@@ -143,7 +145,7 @@ class Ihg1Engine(
         }
         val previousPriceMs = _state.value.lastPriceMs
         val migrated = _state.value.copy(lastPrice = snapshot.price, lastPriceMs = snapshot.priceAtMs,
-            chartCandles = snapshot.candles1m.takeLast(150), tickError = "",
+            chartCandles = snapshot.candles1m.takeLast(150), tickError = "", algorithm = IHG1_ALGORITHM,
             orders = _state.value.orders.map {
                 if (it.status == Ihg1OrderStatus.PLACED && it.kind == Ihg1OrderKind.HEDGE)
                     it.copy(status = Ihg1OrderStatus.CANCELLED, updatedMs = nowMs) else it
@@ -174,6 +176,8 @@ class Ihg1Engine(
                 // Как WS order events: resting GRID-заявки могут исполниться и на ноже.
                 s = fillEntries(s, rules, nowMs)
                 s = syncSideTakeProfits(s, rules, nowMs)
+                // Только после fills: перестановка не должна отменять заявку, которой цена уже коснулась.
+                if (!knife) s = recenterFlatGrid(s, rules, nowMs)
             }
             s = recalc(s, nowMs)
             val blocks = mutableListOf<String>()
@@ -210,7 +214,7 @@ class Ihg1Engine(
         val step = s.baseStepPct.takeIf { it > 0 } ?: return s
         generationCounter += 1
         val generation = generationCounter
-        var out = s.copy(anchorPrice = s.lastPrice, sessionStartedMs = nowMs,
+        var out = s.copy(anchorPrice = s.lastPrice, gridStepPct = step, sessionStartedMs = nowMs,
             sessionMarginPerLeg = config.marginPerLegUsdt, sessionLevels = config.levels,
             sessionLeverage = config.leverage, generation = generation)
         val levels = Ihg1Grid.levels(s.lastPrice, step, config.levels)
@@ -306,6 +310,20 @@ class Ihg1Engine(
         return recalc(out, nowMs)
     }
 
+    /**
+     * Подтягивает устаревший P0 и ATR-шаг только при нулевом открытом риске.
+     * При любой открытой ноге сетка и sizing заморожены; общие TP продолжают работать.
+     */
+    private fun recenterFlatGrid(s: Ihg1State, rules: Ihg1Rules, nowMs: Long): Ihg1State {
+        if (s.openOrders().isNotEmpty() || s.activeOrders().isEmpty() || s.anchorPrice <= 0 || s.baseStepPct <= 0) return s
+        val stepChanged = s.gridStepPct <= 0 ||
+            abs(s.baseStepPct - s.gridStepPct) / s.gridStepPct >= 0.10
+        val driftPct = abs(s.lastPrice - s.anchorPrice) / s.anchorPrice * 100.0
+        if (!stepChanged && driftPct < s.baseStepPct) return s
+        val reset = cancelEntries(s, nowMs).copy(anchorPrice = 0.0, gridStepPct = 0.0)
+        return bootstrap(reset, rules, nowMs)
+    }
+
     private fun trail(s: Ihg1State, rules: Ihg1Rules, nowMs: Long): Ihg1State {
         var out = s
         val stepAbs = out.baseStepPct / 100.0 * out.lastPrice
@@ -378,7 +396,7 @@ class Ihg1Engine(
             (side == null || it.side == side) && (onlyId == null || it.id == onlyId))
             it.copy(status = Ihg1OrderStatus.CANCELLED, updatedMs = nowMs) else it })
 
-    private fun clearSession(s: Ihg1State): Ihg1State = s.copy(anchorPrice = 0.0, baseStepPct = 0.0, stepUpdatedAtMs = 0L,
+    private fun clearSession(s: Ihg1State): Ihg1State = s.copy(anchorPrice = 0.0, baseStepPct = 0.0, gridStepPct = 0.0, stepUpdatedAtMs = 0L,
         sessionStartedMs = 0L, sessionMarginPerLeg = 0.0, sessionLevels = 0, sessionLeverage = 0,
         lastFillL = 0L, lastFillS = 0L, knife = false, riskBlocks = emptyList())
 

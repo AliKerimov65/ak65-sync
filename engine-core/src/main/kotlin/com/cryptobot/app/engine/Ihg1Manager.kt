@@ -176,7 +176,9 @@ class Ihg1Manager private constructor() {
             pushEvent(config.id, text)
         }
         if (before.anchorPrice <= 0 && after.anchorPrice > 0)
-            pushEvent(config.id, "Сетка IHG1 от ${fmt(after.anchorPrice)} · ATR-шаг ${after.baseStepPct}% · N=${after.sessionLevels}/сторона")
+            pushEvent(config.id, "Сетка IHG1 от ${fmt(after.anchorPrice)} · шаг ${after.gridStepPct}% · N=${after.sessionLevels}/сторона")
+        else if (after.anchorPrice > 0 && before.generation != after.generation)
+            pushEvent(config.id, "FLAT RECENTER · P0 ${fmt(before.anchorPrice)} → ${fmt(after.anchorPrice)} · шаг ${after.gridStepPct}%")
         if (before.baseStepPct != after.baseStepPct && after.baseStepPct > 0 && before.baseStepPct > 0)
             pushEvent(config.id, "ATR-шаг ${before.baseStepPct}% → ${after.baseStepPct}%")
     }

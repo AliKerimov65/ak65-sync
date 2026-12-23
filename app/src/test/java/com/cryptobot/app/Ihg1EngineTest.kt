@@ -23,12 +23,14 @@ class Ihg1EngineTest {
     }
 
     @Test
-    fun `ATR EMA и sqrt лестница соответствуют источнику`() {
+    fun `ATR EMA и равная линейная лестница ограничивают дальнюю ногу N шагами`() {
         val candles = (0 until 40).map { i -> Candle(t0 + i * 3_600_000L, 100.0, 101.0, 99.0, 100.0, 1.0) }
         assertEquals(1.5, Ihg1Grid.adaptiveStep(candles, config)!!, 1e-12)
-        val levels = Ihg1Grid.levels(100.0, 0.5, 2)
+        val levels = Ihg1Grid.levels(100.0, 0.5, 5)
         assertEquals(99.5, levels.first[0], 1e-12)
-        assertEquals(100.0 * (1.0 + (0.5 + 0.5 * kotlin.math.sqrt(2.0)) / 100.0), levels.second[1], 1e-12)
+        assertEquals(101.0, levels.second[1], 1e-12)
+        assertEquals(97.5, levels.first.last(), 1e-12)
+        assertEquals(102.5, levels.second.last(), 1e-12)
     }
 
     @Test
@@ -37,6 +39,7 @@ class Ihg1EngineTest {
         assertEquals(IHG1_ALGORITHM, state.algorithm)
         assertEquals(100.0, state.anchorPrice, 1e-12)
         assertEquals(0.5, state.baseStepPct, 1e-12)
+        assertEquals(0.5, state.gridStepPct, 1e-12)
         assertEquals(2, state.activeOrders(Ihg1Side.LONG).size)
         assertEquals(2, state.activeOrders(Ihg1Side.SHORT).size)
         assertEquals(5.025, state.activeOrders().first().qty, 1e-12)
@@ -114,7 +117,7 @@ class Ihg1EngineTest {
         val state = engine.state.value
         assertTrue(state.tradeEvents.any { it.type == Ihg1EventType.TRAIL_UP })
         assertEquals(Ihg1OrderStatus.CANCELLED, state.orders.single { it.id == lowestBuy }.status)
-        assertTrue(state.orders.any { it.kind == Ihg1OrderKind.GRID && it.side == Ihg1Side.SHORT && it.limitPrice > 101.7 })
+        assertTrue(state.orders.any { it.kind == Ihg1OrderKind.GRID && it.side == Ihg1Side.SHORT && it.limitPrice > 101.5 })
     }
 
     @Test
@@ -209,8 +212,56 @@ class Ihg1EngineTest {
         val restored = ihg1StateFromJson(ihg1StateToJson(engine.state.value))
         assertEquals(engine.state.value.orders.map { it.id }, restored.orders.map { it.id })
         assertEquals(engine.state.value.baseStepPct, restored.baseStepPct, 1e-12)
+        assertEquals(engine.state.value.gridStepPct, restored.gridStepPct, 1e-12)
         assertEquals(IHG1_ALGORITHM, restored.algorithm)
         assertEquals(0.5, ihg1ConfigFromJson(ihg1ConfigToJson(config)).takeProfitAtrMult, 1e-12)
+    }
+
+    @Test
+    fun `flat сетка перестраивается при смене ATR шага и хранит фактический шаг`() {
+        val engine = started()
+        val oldIds = engine.state.value.activeOrders().map { it.id }.toSet()
+        val candles = (0 until 40).map { i -> Candle(t0 + i * 3_600_000L, 100.0, 101.0, 99.0, 100.0, 1.0) }
+        engine.onSnapshot(snap(100.0, t0 + 3_600_000L, candles1h = candles), t0 + 3_600_000L)
+        val state = engine.state.value
+        assertEquals(1.5, state.baseStepPct, 1e-12)
+        assertEquals(1.5, state.gridStepPct, 1e-12)
+        assertEquals(100.0, state.anchorPrice, 1e-12)
+        assertEquals(98.5, state.activeOrders(Ihg1Side.LONG).single { it.level == 1 }.limitPrice, 1e-12)
+        assertEquals(101.5, state.activeOrders(Ihg1Side.SHORT).single { it.level == 1 }.limitPrice, 1e-12)
+        assertTrue(state.activeOrders().none { it.id in oldIds })
+    }
+
+    @Test
+    fun `открытая нога запрещает перецентровку и сохраняет прежнюю сетку`() {
+        val engine = started()
+        engine.onSnapshot(snap(99.5, t0 + 2_000), t0 + 2_000)
+        val before = engine.state.value.activeOrders().map { it.id to it.limitPrice }.toMap()
+        val candles = (0 until 40).map { i -> Candle(t0 + i * 3_600_000L, 100.0, 101.0, 99.0, 100.0, 1.0) }
+        engine.onSnapshot(snap(99.5, t0 + 3_600_000L, candles1h = candles), t0 + 3_600_000L)
+        val state = engine.state.value
+        assertEquals(1, state.openOrders(Ihg1Side.LONG).size)
+        assertEquals(1.5, state.baseStepPct, 1e-12)
+        assertEquals(0.5, state.gridStepPct, 1e-12)
+        assertEquals(100.0, state.anchorPrice, 1e-12)
+        assertEquals(before, state.activeOrders().map { it.id to it.limitPrice }.toMap())
+        assertNotNull(state.takeProfit(Ihg1Side.LONG))
+    }
+
+    @Test
+    fun `legacy flat сетка восстанавливается и безопасно перецентрируется после gap`() {
+        val original = started().state.value.copy(algorithm = IHG1_LEGACY_ALGORITHM, gridStepPct = 0.0)
+        val engine = Ihg1Engine(config, restored = original)
+        engine.start()
+        engine.onSnapshot(snap(100.0, t0 + 2_000), t0 + 2_000)
+        assertEquals(0.0, engine.state.value.gridStepPct, 1e-12)
+        engine.onSnapshot(snap(100.0, t0 + 4_000), t0 + 4_000)
+        val state = engine.state.value
+        assertEquals(IHG1_ALGORITHM, state.algorithm)
+        assertEquals(0.5, state.gridStepPct, 1e-12)
+        assertEquals(100.0, state.anchorPrice, 1e-12)
+        assertTrue(state.openOrders().isEmpty())
+        assertEquals(4, state.activeOrders().size)
     }
 
     @Test

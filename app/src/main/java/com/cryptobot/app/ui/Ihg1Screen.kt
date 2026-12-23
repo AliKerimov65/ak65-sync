@@ -48,7 +48,7 @@ fun Ihg1Screen() {
     LazyColumn(Modifier.fillMaxSize().padding(vertical = 6.dp)) {
         item {
             Ihg1Section("IHG1 · НЕЗАВИСИМЫЙ КОНТУР", "Adaptive Hedge Grid · VPS · SIM", BotOrange) {
-                Text("ATR-шаг · √-уровни · Trailing Up/Down · knife/spread filter", color = BotMuted,
+                Text("Равные ATR-уровни · FLAT recenter · Trailing Up/Down · knife/spread filter", color = BotMuted,
                     style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(6.dp))
                 Text("Запущено ${states.count { it.running }} из ${states.size} · позиции ${states.sumOf { it.openOrders().size }} · " +
@@ -142,7 +142,10 @@ private fun Ihg1BotCard(config: Ihg1Config, manager: Ihg1Manager, events: List<S
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Text("Цена ${price(state.lastPrice)} · P0 ${price(state.anchorPrice)} · ATR-шаг ${"%.3f".format(state.baseStepPct)}%",
+            Text("Цена ${price(state.lastPrice)} · P0 ${price(state.anchorPrice)}",
+                color = BotBlue, style = MaterialTheme.typography.bodySmall)
+            Text("ATR ${"%.3f".format(state.baseStepPct)}% · шаг сетки " +
+                (if (state.gridStepPct > 0) "${"%.3f".format(state.gridStepPct)}%" else "legacy до flat"),
                 color = BotBlue, style = MaterialTheme.typography.bodySmall)
             Text("N ${state.sessionLevels}/${config.levels} · маржа ноги ${money(state.sessionMarginPerLeg.takeIf { it > 0 } ?: config.marginPerLegUsdt)} USDT",
                 color = BotMuted, style = MaterialTheme.typography.bodySmall)
@@ -247,7 +250,7 @@ private fun Ihg1Fields(draft: Ihg1Draft, includeSymbol: Boolean, availableSymbol
             matches.forEach { OutlinedButton(onClick = { draft.symbol = it }) { Text(it) } }
         }
     }
-    Text("Номинал каждой ноги = маржа ноги × плечо. Начальные уровни: сумма step×√i от P0.",
+    Text("Номинал ноги = маржа × плечо. Уровень i = P0 ± i×step: интервалы равные, дальняя нога N = N×step. Перецентровка и смена шага — только при полном flat; открытые позиции и TP не перестраиваются.",
         color = BotMuted, style = MaterialTheme.typography.bodySmall)
     Text("TP один на всю сторону: безубыточность после комиссий, taker/slippage и funding ± ATR-шаг × множитель. Дистанция не зависит от маржи и числа ног.",
         color = BotMuted, style = MaterialTheme.typography.bodySmall)

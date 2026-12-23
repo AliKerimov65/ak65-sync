@@ -10,7 +10,8 @@ import kotlin.math.abs
 /** Независимый контур IHG1: перенос Adaptive Hedge Grid из предоставленного Python-файла. */
 const val IHG1_CONFIG_SCHEMA = 1
 const val IHG1_SCHEMA = 1
-const val IHG1_ALGORITHM = "ADAPTIVE_HEDGE_GRID_SQRT_ATR"
+const val IHG1_ALGORITHM = "ADAPTIVE_HEDGE_GRID_LINEAR_ATR_V2"
+const val IHG1_LEGACY_ALGORITHM = "ADAPTIVE_HEDGE_GRID_SQRT_ATR"
 const val IHG1_MAKER = 0.0002
 const val IHG1_TAKER = 0.00055
 
@@ -201,6 +202,8 @@ data class Ihg1State(
     val chartCandles: List<Candle> = emptyList(),
     val anchorPrice: Double = 0.0,
     val baseStepPct: Double = 0.0,
+    /** Фактический шаг размещённой сетки; baseStepPct может обновиться раньше безопасной перестановки. */
+    val gridStepPct: Double = 0.0,
     val stepUpdatedAtMs: Long = 0L,
     val sessionStartedMs: Long = 0L,
     val sessionMarginPerLeg: Double = 0.0,
@@ -346,7 +349,8 @@ fun ihg1StateToJson(s: Ihg1State): String = JSONObject().apply {
     put("rounds", JSONArray().also { a -> s.recentRounds.forEach { a.put(it.json()) } })
     put("events", JSONArray().also { a -> s.tradeEvents.forEach { a.put(it.json()) } })
     put("chartCandles", candlesToJson(s.chartCandles.takeLast(150))); put("anchorPrice", s.anchorPrice)
-    put("baseStepPct", s.baseStepPct); put("stepUpdatedAtMs", s.stepUpdatedAtMs); put("sessionStartedMs", s.sessionStartedMs)
+    put("baseStepPct", s.baseStepPct); put("gridStepPct", s.gridStepPct)
+    put("stepUpdatedAtMs", s.stepUpdatedAtMs); put("sessionStartedMs", s.sessionStartedMs)
     put("sessionMarginPerLeg", s.sessionMarginPerLeg); put("sessionLevels", s.sessionLevels); put("sessionLeverage", s.sessionLeverage)
     put("generation", s.generation); put("lastFillL", s.lastFillL); put("lastFillS", s.lastFillS)
     put("lastFundingMs", s.lastFundingMs); put("knife", s.knife)
@@ -378,7 +382,8 @@ fun ihg1StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg1State {
             e.getString("id"), Ihg1Side.valueOf(e.getString("side")), Ihg1EventType.valueOf(e.getString("type")), e.finite("price"),
             e.finite("qty"), e.getLong("atMs"), e.optInt("level", -1), e.finite("netPnl")) } },
         chartCandles = candlesFromJson(o.optJSONArray("chartCandles")), anchorPrice = o.finite("anchorPrice"),
-        baseStepPct = o.finite("baseStepPct"), stepUpdatedAtMs = o.optLong("stepUpdatedAtMs"), sessionStartedMs = o.optLong("sessionStartedMs"),
+        baseStepPct = o.finite("baseStepPct"), gridStepPct = o.finite("gridStepPct"),
+        stepUpdatedAtMs = o.optLong("stepUpdatedAtMs"), sessionStartedMs = o.optLong("sessionStartedMs"),
         sessionMarginPerLeg = o.finite("sessionMarginPerLeg"), sessionLevels = o.optInt("sessionLevels"), sessionLeverage = o.optInt("sessionLeverage"),
         generation = o.optLong("generation"), lastFillL = o.optLong("lastFillL"), lastFillS = o.optLong("lastFillS"),
         lastFundingMs = o.optLong("lastFundingMs"), knife = o.optBoolean("knife"),
