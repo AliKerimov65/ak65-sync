@@ -410,6 +410,10 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
             Spacer(Modifier.height(8.dp))
             Text(state.scenario, color = if (state.lockSide != null || tick < state.knifeUntilMs) IhgAmber else IhgMuted,
                 maxLines = 2, style = MaterialTheme.typography.bodySmall)
+            if (!state.running && state.migrationNote.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(state.migrationNote, color = IhgCoral, maxLines = 3, style = MaterialTheme.typography.bodySmall)
+            }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val action = if (state.running) "stop" else "start"
@@ -711,6 +715,16 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
         Box(Modifier.weight(1f)) { NumField("Max loss бота, USDT", draft.maxLoss) { draft.maxLoss = it } }
     }
     NumField("Дневной лимит убытка, %", draft.dailyLoss) { draft.dailyLoss = it }
+    val legNotional = draft.marginPerLeg.num(0.0) * draft.leverage.num(0.0)
+    val maxLossValue = draft.maxLoss.num(0.0)
+    if (legNotional > 0 && maxLossValue > 0) {
+        val adversePct = maxLossValue / legNotional * 100.0
+        Spacer(Modifier.height(6.dp))
+        Text("Max loss исчерпывается движением ${"%.3f".format(adversePct)}% против ОДНОЙ ноги без учёта издержек; при нескольких ногах — быстрее. " +
+            if (adversePct < 1.0) "КРИТИЧНО: сетка будет останавливаться на обычном рыночном шуме. Увеличьте maxLoss или уменьшите маржу/плечо."
+            else "Сопоставляйте лимит с числом ног и расстоянием до hedge.",
+            color = if (adversePct < 1.0) IhgCoral else IhgMuted, style = MaterialTheme.typography.bodySmall)
+    }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Text("При СТОП закрыть корзину сразу (иначе STOPPING до flat)", modifier = Modifier.weight(1f),
             color = IhgMuted, style = MaterialTheme.typography.bodySmall)

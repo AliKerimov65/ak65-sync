@@ -250,6 +250,8 @@ class Ihg3Manager private constructor() {
             }
             pushEvent(config.id, text)
         }
+        if (before.running && !after.running && after.migrationNote.isNotBlank())
+            pushEvent(config.id, "СТОП · ${after.migrationNote}")
         if ((before.anchorL != after.anchorL || before.anchorS != after.anchorS) && after.anchorL > 0)
             pushEvent(config.id, "Диапазон EMA20/ATR14: ${fmt(after.anchorL)}…${fmt(after.anchorS)} · центр ${fmt(after.bandCenter)}")
         if (before.lockSide == null && after.lockSide != null)

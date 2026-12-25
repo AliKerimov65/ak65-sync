@@ -235,6 +235,7 @@ class Ihg3EngineTest {
             config.copy(activationPrice = 200.0, maxLossUsdt = 1.0))
         maxLossEngine.onSnapshot(snap(90.0, t0 + 2_000), t0 + 2_000)
         assertFalse(maxLossEngine.state.value.running)
+        assertTrue(maxLossEngine.state.value.migrationNote.contains("MAX_BOT_LOSS"))
         assertTrue(maxLossEngine.state.value.recentRounds.any { it.reason == "MAX_BOT_LOSS" && it.netPnl < 0 })
 
         val dailyState = restoredState(listOf(openLeg(Ihg3Side.LONG, 0.01))).copy(dayNetPnl = -20.0)
