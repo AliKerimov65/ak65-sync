@@ -564,7 +564,8 @@ class Ihg3V2Test {
             "scenario=${afterTp.scenario}, rounds=${afterTp.recentRounds}",
             afterTp.legs.single { it.id == open.id }.openPosition)
         engine.onSnapshot(snap(100.0, t0 + 6_000), t0 + 6_000)
-        assertEquals(IHG3_GCX_ALGORITHM, engine.state.value.algorithm)
+        assertEquals("tick=${engine.state.value.tickError}, scenario=${engine.state.value.scenario}, " +
+            "riskBlocks=${engine.state.value.riskBlocks}", IHG3_GCX_ALGORITHM, engine.state.value.algorithm)
         assertTrue(engine.state.value.legs.any { it.gcxInitial && it.openPosition })
     }
 
