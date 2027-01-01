@@ -66,7 +66,9 @@ class Ihg3Engine(
     }
     private val _state = MutableStateFlow(migratedRestore?.copy(
         algorithm = IHG3_ALGORITHM, recoveryLegacy = legacyRecovery,
-        stopping = false, gridMode = config.gridMode,
+        stopping = false,
+        gridMode = if (config.directionAuto && migratedRestore.legs.any { it.openPosition })
+            migratedRestore.gridMode else config.gridMode,
     ) ?: Ihg3State(
         botId = config.id, symbol = config.symbol, equity = config.paperEquityUsdt,
         dayStartEquity = config.paperEquityUsdt, algorithm = IHG3_ALGORITHM,
@@ -143,6 +145,8 @@ class Ihg3Engine(
             val rules = snapshot.rules ?: defaultRules
             val closed1m = snapshot.candles1m.filter { it.startTime + 60_000L <= nowMs }
             val closed15m = snapshot.candles15m.filter { it.startTime + 900_000L <= nowMs }
+            val closed1h = snapshot.candles1h.filter { it.startTime + 3_600_000L <= nowMs }
+            val closed4h = snapshot.candles4h.filter { it.startTime + 14_400_000L <= nowMs }
             s = rollDay(s, nowMs)
             if (!s.running) { _state.value = s.copy(phase = Ihg3Phase.T4); return }
             s = applyFunding(s, snapshot, nowMs)
@@ -166,6 +170,7 @@ class Ihg3Engine(
             val knifeResult = updateKnife(s, snapshot, nowMs)
             s = knifeResult.first
             val knife = knifeResult.second
+            s = updateAutoDirection(s, closed1h, closed4h, closed15m, nowMs)
             s = updateBand(s, closed15m, rules, nowMs)
             if (s.stopping) {
                 s = fillGridTakeProfits(s, nowMs)
@@ -179,6 +184,9 @@ class Ihg3Engine(
                 return
             }
             s = fillGridTakeProfits(s, nowMs)
+            // TP мог завершить последнюю ногу: новое AUTO-направление применяется только на этом новом flat.
+            s = updateAutoDirection(s, closed1h, closed4h, closed15m, nowMs)
+            s = updateBand(s, closed15m, rules, nowMs)
             // Защитный гейт ДО новых fills/hedge. TP уже уменьшили риск, новая экспозиция ещё не создана.
             s = riskCheck(s, nowMs)
             if (!s.running) {
@@ -205,6 +213,24 @@ class Ihg3Engine(
         }
     }
 
+    private fun updateAutoDirection(s: Ihg3State, candles1h: List<Candle>, candles4h: List<Candle>,
+        candles15m: List<Candle>, nowMs: Long): Ihg3State {
+        val active = sessionConfig(s)
+        if (!active.directionAuto) return s.copy(autoTargetMode = "", autoEntriesAllowed = true, autoDirectionReason = "")
+        val band = IhgFloatingGrid.band(candles15m, active.bandAtrMult)
+        val decision = IhgAutoDirection.decide(candles1h, candles4h, nowMs, band, s.lastPrice)
+        if (s.legs.any { it.openPosition }) return s.copy(
+            autoTargetMode = decision.targetMode,
+            autoDirectionReason = decision.reason + "; фактическая сессия ${s.gridMode} и её риск сохранены до flat")
+        var out = s
+        if (out.gridMode != decision.targetMode) {
+            out = clearSession(cancelEntries(out, nowMs)).copy(gridMode = decision.targetMode)
+        }
+        out = out.copy(autoTargetMode = decision.targetMode, autoEntriesAllowed = decision.entriesAllowed,
+            autoDirectionReason = decision.reason)
+        return if (decision.entriesAllowed) out else cancelEntries(out, nowMs)
+    }
+
     private fun updateBand(s: Ihg3State, candles: List<Candle>, rules: Ihg3Rules, nowMs: Long): Ihg3State {
         val active = sessionConfig(s)
         val raw = IhgFloatingGrid.band(candles, active.bandAtrMult) ?: return s.copy(
@@ -218,16 +244,19 @@ class Ihg3Engine(
             val upper = raw.upper
             val disasterL = lower - config.breakoutAtrMult * raw.atr
             val disasterS = upper + config.breakoutAtrMult * raw.atr
-            val multiplier = reinvestMultiplier(out, config)
-            val plan = Ihg3Risk.plan(config, lower, upper, disasterL, disasterS, out.lastPrice, rules, multiplier)
+            val initialMode = if (config.directionAuto) out.autoTargetMode.takeIf { it.isNotBlank() } ?: "NEUTRAL"
+                else config.gridMode
+            val sessionCfg = config.copy(gridMode = initialMode)
+            val multiplier = reinvestMultiplier(out, sessionCfg)
+            val plan = Ihg3Risk.plan(sessionCfg, lower, upper, disasterL, disasterS, out.lastPrice, rules, multiplier)
             return applyRiskPlan(out.copy(anchorL = lower, anchorS = upper,
                 disasterL = disasterL, disasterS = disasterS,
                 bandCenter = raw.center, bandAtr = raw.atr, lastBandMs = candleMs, stable15m = 0,
-                sessionLevels = config.levels, sessionMargin = config.paperEquityUsdt * multiplier,
-                sessionLeverage = config.leverage, sessionStepPct = config.gridStepPct,
-                sessionStartedMs = if (config.activationPrice > 0) 0L else nowMs,
-                generation = cycleCounter, gridMode = config.gridMode,
-                migrationNote = "Плавающий EMA20/ATR14 · ${config.gridSpacing} · риск рассчитан до заявок"), config, plan)
+                sessionLevels = sessionCfg.levels, sessionMargin = sessionCfg.paperEquityUsdt * multiplier,
+                sessionLeverage = sessionCfg.leverage, sessionStepPct = sessionCfg.gridStepPct,
+                sessionStartedMs = if (sessionCfg.activationPrice > 0) 0L else nowMs,
+                generation = cycleCounter, gridMode = initialMode,
+                migrationNote = "Плавающий EMA20/ATR14 · ${sessionCfg.gridSpacing} · риск рассчитан до заявок"), sessionCfg, plan)
         }
         if (out.lockSide != null || out.breachSinceMs > 0 || active.followMode == "OFF") return out
         if (out.legs.any { it.openPosition }) return out.copy(riskBlocks = (out.riskBlocks +
@@ -277,7 +306,7 @@ class Ihg3Engine(
         val rawLevels = Ihg3Risk.levels(active, out.anchorL, out.anchorS)
         if (rawLevels.size != active.levels + 1) return out
         val levels = rawLevels.map { Ihg3Grid.roundPrice(it, rules.tickSize) }
-        val allowed = when (out.gridMode) {
+        val allowed = if (active.directionAuto && !out.autoEntriesAllowed) emptySet() else when (out.gridMode) {
             "LONG" -> setOf(Ihg3Side.LONG)
             "SHORT" -> setOf(Ihg3Side.SHORT)
             else -> Ihg3Side.entries.toSet()
@@ -350,6 +379,7 @@ class Ihg3Engine(
     }
 
     private fun fillGridEntries(s: Ihg3State, nowMs: Long): Ihg3State {
+        if (sessionConfig(s).directionAuto && !s.autoEntriesAllowed) return s
         var out = s
         out.legs.filter { !it.isLock && it.status == Ihg3LegStatus.PLACED }.forEach { leg ->
             val long = leg.side == Ihg3Side.LONG
@@ -623,6 +653,8 @@ class Ihg3Engine(
             out.stopping -> "STOPPING: новые входы запрещены; TP и снятие hedge продолжаются"
             out.lockSide != null -> "HEDGE ${out.lockSide} · ${if (out.lockArmed) "поэтапное снятие" else "ожидание подтверждения выхода"}"
             knife -> "НОЖ: новые входы приостановлены; TP работают"
+            out.autoTargetMode.isNotBlank() && !out.autoEntriesAllowed -> "AUTO WAIT · ${out.autoTargetMode} · новые входы запрещены"
+            out.autoTargetMode.isNotBlank() -> "AUTO ${out.gridMode} · цель ${out.autoTargetMode} · ${out.anchorL}…${out.anchorS}"
             out.anchorL <= 0 -> "Ожидание EMA20/ATR14 диапазона"
             else -> "RANGE ${out.gridMode} · ${out.anchorL}…${out.anchorS}"
         }

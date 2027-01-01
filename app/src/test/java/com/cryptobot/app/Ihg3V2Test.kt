@@ -157,7 +157,7 @@ class Ihg3V2Test {
     @Test
     fun `новые параметры и риск-план восстанавливаются из JSON`() {
         val cfg = config.copy(gridSpacing = "LINEAR", baseQtyPerLeg = 0.25, autoRiskSizing = false,
-            followMode = "OFF", followUpLimit = 110.0, followDownLimit = 90.0,
+            directionAuto = true, followMode = "OFF", followUpLimit = 110.0, followDownLimit = 90.0,
             trailingExit = true, trailingPct = 0.8, reinvest = true,
             campaignTakeProfitUsdt = 20.0, maxDrawdownUsdt = 8.0,
             stopAbovePrice = 108.0, stopBelowPrice = 92.0, stopInNeutral = true).normalized()
@@ -166,7 +166,8 @@ class Ihg3V2Test {
             sessionLegMargin = 12.0, sessionBaseQty = 0.2, riskLongUsdt = 30.0, riskShortUsdt = 40.0,
             riskBudgetLongUsdt = 50.0, riskBudgetShortUsdt = 60.0,
             allowedLongLevels = listOf(1, 2), allowedShortLevels = listOf(2, 3),
-            riskSizingNote = "test", campaignPeakPnl = 9.0, basketBaseRoundCount = 2)
+            riskSizingNote = "test", campaignPeakPnl = 9.0, basketBaseRoundCount = 2,
+            autoTargetMode = "SHORT", autoEntriesAllowed = false, autoDirectionReason = "AUTO WAIT test")
         val restored = ihg3StateFromJson(ihg3StateToJson(state))
         assertEquals(state, restored)
         val leg = openLeg().copy(trailingArmed = true, trailingExtreme = 103.0, trailingStopPrice = 102.0)
@@ -312,4 +313,132 @@ class Ihg3V2Test {
         assertEquals(0, parsed.statisticsEpoch)
         assertEquals(0.0, parsed.statisticsBaseRealized, 0.0)
     }
+
+    private fun timedSeries(now: Long, interval: Long, closes: List<Double>): List<Candle> =
+        closes.mapIndexed { i, close ->
+            Candle(now - (closes.size - i) * interval, close, close + 0.1, close - 0.1, close, 1000.0)
+        }
+
+    private fun autoSnap(price: Double, now: Long, oneHour: List<Double>, fourHour: List<Double>,
+        fifteen: List<Candle> = band15m(now)) = snap(price, now, fifteen).copy(
+        candles1h = timedSeries(now, 3_600_000L, oneHour),
+        candles4h = timedSeries(now, 14_400_000L, fourHour))
+
+    private val rising1h get() = (1..30).map { 100.0 + it }
+    private val rising4h get() = (1..30).map { 100.0 + it * 2 }
+    private val falling1h get() = (1..30).map { 200.0 - it }
+    private val falling4h get() = (1..30).map { 200.0 - it * 2 }
+
+    @Test
+    fun `AUTO LONG и SHORT требуют подтверждение двумя закрытыми 1H`() {
+        val band = IhgFloatingGrid.band(band15m(t0), 2.0)
+        val long = IhgAutoDirection.decide(timedSeries(t0, 3_600_000L, rising1h),
+            timedSeries(t0, 14_400_000L, rising4h), t0, band, 100.0)
+        assertEquals("LONG", long.targetMode)
+        assertTrue(long.entriesAllowed)
+        val short = IhgAutoDirection.decide(timedSeries(t0, 3_600_000L, falling1h),
+            timedSeries(t0, 14_400_000L, falling4h), t0, band, 100.0)
+        assertEquals("SHORT", short.targetMode)
+        assertTrue(short.entriesAllowed)
+        val unconfirmedCloses = (0 until 20).map { 200.0 - it } + listOf(300.0)
+        val wait = IhgAutoDirection.decide(timedSeries(t0, 3_600_000L, unconfirmedCloses),
+            timedSeries(t0, 14_400_000L, rising4h), t0, band, 100.0)
+        assertEquals("NEUTRAL", wait.targetMode)
+        assertFalse(wait.entriesAllowed)
+        assertTrue(wait.reason.contains("подтверждения"))
+    }
+
+    @Test
+    fun `AUTO разнобой разрешает RANGE а нехватка данных fail-closed WAIT`() {
+        val band = IhgFloatingGrid.band(band15m(t0), 2.0)
+        val range = IhgAutoDirection.decide(timedSeries(t0, 3_600_000L, rising1h),
+            timedSeries(t0, 14_400_000L, falling4h), t0, band, 100.0)
+        assertEquals("NEUTRAL", range.targetMode)
+        assertTrue(range.entriesAllowed)
+        val outside = IhgAutoDirection.decide(timedSeries(t0, 3_600_000L, rising1h),
+            timedSeries(t0, 14_400_000L, falling4h), t0, band, 110.0)
+        assertFalse(outside.entriesAllowed)
+        val missing = IhgAutoDirection.decide(emptyList(), emptyList(), t0, band, 100.0)
+        assertEquals("NEUTRAL", missing.targetMode)
+        assertFalse(missing.entriesAllowed)
+        assertTrue(missing.reason.contains("недостаточно"))
+    }
+
+    @Test
+    fun `AUTO меняет фактическую сессию только на flat и сохраняет открытый риск`() {
+        val engine = Ihg3Engine(config.copy(directionAuto = true), rules)
+        engine.start()
+        engine.onSnapshot(autoSnap(100.0, t0, rising1h, rising4h), t0)
+        assertEquals("LONG", engine.state.value.gridMode)
+        assertTrue(engine.state.value.legs.filter { it.activeEntry }.all { it.side == Ihg3Side.LONG })
+        val entry = engine.state.value.legs.filter { it.activeEntry }.maxBy { it.limitPrice }
+        engine.onSnapshot(autoSnap(entry.limitPrice, t0 + 2_000, rising1h, rising4h), t0 + 2_000)
+        assertTrue(engine.state.value.legs.any { it.openPosition })
+        val before = engine.state.value
+        engine.onSnapshot(autoSnap(100.0, t0 + 4_000, falling1h, falling4h), t0 + 4_000)
+        val after = engine.state.value
+        assertEquals("SHORT", after.autoTargetMode)
+        assertEquals(before.gridMode, after.gridMode)
+        assertEquals(before.sessionConfigJson, after.sessionConfigJson)
+        assertEquals(before.riskLongUsdt, after.riskLongUsdt, 0.0)
+        assertEquals(before.riskShortUsdt, after.riskShortUsdt, 0.0)
+        assertEquals(before.legs.filter { it.openPosition }, after.legs.filter { it.openPosition })
+        assertTrue(after.autoDirectionReason.contains("до flat"))
+    }
+
+    @Test
+    fun `AUTO после естественного TP применяет новое направление на новообразованном flat`() {
+        val engine = Ihg3Engine(config.copy(directionAuto = true), rules)
+        engine.start()
+        engine.onSnapshot(autoSnap(100.0, t0, rising1h, rising4h), t0)
+        val entry = engine.state.value.legs.filter { it.activeEntry }.maxBy { it.limitPrice }
+        engine.onSnapshot(autoSnap(entry.limitPrice, t0 + 2_000, rising1h, rising4h), t0 + 2_000)
+        assertTrue(engine.state.value.legs.single { it.id == entry.id }.openPosition)
+        engine.onSnapshot(autoSnap(entry.tpPrice, t0 + 4_000, falling1h, falling4h), t0 + 4_000)
+        val state = engine.state.value
+        assertFalse(state.legs.single { it.id == entry.id }.openPosition)
+        assertEquals("SHORT", state.gridMode)
+        assertEquals("SHORT", state.autoTargetMode)
+        assertTrue(state.legs.filter { it.activeEntry }.all { it.side == Ihg3Side.SHORT })
+    }
+
+    @Test
+    fun `AUTO WAIT отменяет resting и запрещает fill даже при касании лимита`() {
+        val engine = Ihg3Engine(config.copy(directionAuto = true), rules)
+        engine.start()
+        engine.onSnapshot(autoSnap(100.0, t0, rising1h, rising4h), t0)
+        val entry = engine.state.value.legs.filter { it.activeEntry }.maxBy { it.limitPrice }
+        engine.onSnapshot(autoSnap(entry.limitPrice, t0 + 2_000, emptyList(), emptyList()), t0 + 2_000)
+        val state = engine.state.value
+        assertFalse(state.autoEntriesAllowed)
+        assertTrue(state.legs.none { it.openPosition })
+        assertTrue(state.legs.none { it.activeEntry })
+        assertTrue(state.tradeEvents.none { it.type == Ihg3TradeEventType.ENTRY || it.type == Ihg3TradeEventType.ADD })
+    }
+
+    @Test
+    fun `ИИ советник возвращает полный проект diff и не повышает риск`() {
+        val state = Ihg3State(botId = "b", symbol = "BTCUSDT", equity = 1000.0)
+        val advice = Ihg3Advisor.analyze(config, state, autoSnap(100.0, t0, rising1h, rising4h))
+        val proposed = advice.proposedConfig
+        assertTrue(proposed.directionAuto)
+        assertEquals("LONG", proposed.gridMode)
+        assertTrue(proposed.autoRiskSizing)
+        assertEquals("FLAT_ONLY", proposed.followMode)
+        assertEquals(config.maxLossUsdt, proposed.maxLossUsdt, 0.0)
+        assertEquals(config.dailyLossPct, proposed.dailyLossPct, 0.0)
+        assertEquals(config.leverage, proposed.leverage)
+        assertEquals(config.paperEquityUsdt, proposed.paperEquityUsdt, 0.0)
+        assertTrue(proposed.marginPerLegUsdt <= config.marginPerLegUsdt)
+        assertTrue(proposed.baseQtyPerLeg <= config.baseQtyPerLeg)
+        assertEquals(proposed, ihg3ConfigFromJson(ihg3ConfigToJson(proposed)))
+        val json = advice.toJson()
+        assertFalse(json.getBoolean("executionAllowed"))
+        assertTrue(json.getBoolean("proposalValid"))
+        assertTrue(json.getString("regimeReason").isNotBlank())
+        assertTrue(json.getJSONArray("changes").length() > 0)
+        assertTrue(json.getJSONObject("proposedConfig").has("stopInNeutral"))
+        assertTrue(json.getJSONObject("proposedConfig").has("directionAuto"))
+    }
+
 }

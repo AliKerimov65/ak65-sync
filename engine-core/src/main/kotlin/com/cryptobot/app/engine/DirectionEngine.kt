@@ -1,6 +1,7 @@
 package com.cryptobot.app.engine
 
 import com.cryptobot.app.bybit.BybitApi
+import com.cryptobot.app.data.Candle
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -34,7 +35,9 @@ object DirectionEngine {
 
     /** dir: +1 — согласие ЛОНГ, −1 — согласие ШОРТ, 0 — разнобой ТФ. */
     data class State(val dir: Int, val c1h: Double, val e1h: Double,
-                     val c4h: Double, val e4h: Double, val atMs: Long)
+                     val c4h: Double, val e4h: Double, val atMs: Long,
+                     /** Для LONG/SHORT предыдущий закрытый 1H подтверждает текущий. */
+                     val confirmed: Boolean = false)
 
     private val cache = ConcurrentHashMap<String, State>()
 
@@ -91,19 +94,28 @@ object DirectionEngine {
             .getOrNull() ?: return null
         val k4 = runCatching { api.klines(symbol, "240", LIMIT_4H) }
             .getOrNull() ?: return null
-        // Bybit отдаёт newest-first с формирующимся баром — оставляем
-        // только ЗАКРЫТЫЕ бары (время закрытия ≤ now), хронология старый→новый
-        val c1 = k1.filter { it.startTime + 3_600_000L <= now }
+        return analyzeCandles(k1, k4, now)
+    }
+
+    /** Чистый расчёт по закрытым барам; IHG AUTO дополнительно требует confirmed для смены направления. */
+    fun analyzeCandles(candles1h: List<Candle>, candles4h: List<Candle>, nowMs: Long): State? {
+        // Bybit отдаёт newest-first с формирующимся баром — оставляем только закрытые бары.
+        val c1 = candles1h.filter { it.startTime + 3_600_000L <= nowMs }
             .sortedBy { it.startTime }.map { it.close }
-        val c4 = k4.filter { it.startTime + 14_400_000L <= now }
+        val c4 = candles4h.filter { it.startTime + 14_400_000L <= nowMs }
             .sortedBy { it.startTime }.map { it.close }
         if (c1.size < EMA_SPAN || c4.size < EMA_SPAN) return null
         val e1 = emaLast(c1)
         val e4 = emaLast(c4)
         val d1 = if (c1.last() > e1) 1 else -1
         val d4 = if (c4.last() > e4) 1 else -1
-        return State(if (d1 == d4) d1 else 0,
-            c1.last(), e1, c4.last(), e4, now)
+        val dir = if (d1 == d4) d1 else 0
+        val confirmed = dir != 0 && c1.size > EMA_SPAN && run {
+            val previous = c1.dropLast(1)
+            val previousDir = if (previous.last() > emaLast(previous)) 1 else -1
+            previousDir == dir
+        }
+        return State(dir, c1.last(), e1, c4.last(), e4, nowMs, confirmed)
     }
 
     /** EMA(span) по хронологической серии, прогрев от первого значения. */

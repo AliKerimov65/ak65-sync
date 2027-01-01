@@ -65,6 +65,8 @@ data class Ihg3Config(
     /** Цель положительного закрытия всей корзины, % от выделенной маржи. */
     val basketTargetPct: Double = 0.5,
     val gridMode: String = "NEUTRAL",
+    /** AUTO направления: локальные закрытые 1H/4H; смена сессии только на flat. */
+    val directionAuto: Boolean = false,
     val bandAtrMult: Double = 2.0,
     val breakoutAtrMult: Double = 0.5,
     val activationPrice: Double = 0.0,
@@ -432,6 +434,10 @@ data class Ihg3State(
     val statisticsBaseFeesPaid: Double = 0.0,
     val statisticsBaseFundingPnl: Double = 0.0,
     val statisticsResetMs: Long = 0L,
+    /** Целевой AUTO-режим; фактический gridMode открытой сессии неизменен до flat. */
+    val autoTargetMode: String = "",
+    val autoEntriesAllowed: Boolean = true,
+    val autoDirectionReason: String = "",
 ) {
     fun legsOf(side: Ihg3Side) = legs.filter { it.side == side }
     fun activeLegs(side: Ihg3Side) = legsOf(side).filter { it.activeEntry || it.openPosition }
@@ -510,7 +516,8 @@ fun ihg3ConfigToJson(c: Ihg3Config): JSONObject = JSONObject().apply {
     put("campaignRiskPct", c.campaignRiskPct); put("runnerRiskShare", c.runnerRiskShare)
     put("gridTargetNetTpUsdt", c.gridTargetNetTpUsdt)
     put("gridStepPct", c.gridStepPct); put("basketTargetPct", c.basketTargetPct)
-    put("gridMode", c.gridMode); put("bandAtrMult", c.bandAtrMult); put("breakoutAtrMult", c.breakoutAtrMult)
+    put("gridMode", c.gridMode); put("directionAuto", c.directionAuto)
+    put("bandAtrMult", c.bandAtrMult); put("breakoutAtrMult", c.breakoutAtrMult)
     put("activationPrice", c.activationPrice); put("maxLossUsdt", c.maxLossUsdt); put("closeOnStop", c.closeOnStop)
     put("gridSpacing", c.gridSpacing); put("followMode", c.followMode)
     put("followUpLimit", c.followUpLimit); put("followDownLimit", c.followDownLimit)
@@ -538,7 +545,8 @@ fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
         gridTargetNetTpUsdt = o.finiteDouble("gridTargetNetTpUsdt", 0.0),
         gridStepPct = o.finiteDouble("gridStepPct", 0.5),
         basketTargetPct = o.finiteDouble("basketTargetPct", 0.5),
-        gridMode = o.optString("gridMode", "NEUTRAL"), bandAtrMult = o.finiteDouble("bandAtrMult", 2.0),
+        gridMode = o.optString("gridMode", "NEUTRAL"), directionAuto = o.optBoolean("directionAuto", false),
+        bandAtrMult = o.finiteDouble("bandAtrMult", 2.0),
         breakoutAtrMult = o.finiteDouble("breakoutAtrMult", 0.5), activationPrice = o.finiteDouble("activationPrice", 0.0),
         maxLossUsdt = o.finiteDouble("maxLossUsdt", 100.0), closeOnStop = o.optBoolean("closeOnStop", false),
         gridSpacing = o.optString("gridSpacing", "LOG"), followMode = o.optString("followMode", "FLAT_ONLY"),
@@ -664,6 +672,8 @@ fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("statisticsEpoch", s.statisticsEpoch); put("statisticsBaseRealized", s.statisticsBaseRealized)
     put("statisticsBaseFeesPaid", s.statisticsBaseFeesPaid); put("statisticsBaseFundingPnl", s.statisticsBaseFundingPnl)
     put("statisticsResetMs", s.statisticsResetMs)
+    put("autoTargetMode", s.autoTargetMode); put("autoEntriesAllowed", s.autoEntriesAllowed)
+    put("autoDirectionReason", s.autoDirectionReason)
     put("runner", s.runner?.toJson() ?: JSONObject.NULL)
 }.toString()
 
@@ -759,6 +769,8 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
         statisticsBaseFeesPaid = o.finiteDouble("statisticsBaseFeesPaid"),
         statisticsBaseFundingPnl = o.finiteDouble("statisticsBaseFundingPnl"),
         statisticsResetMs = o.optLong("statisticsResetMs"),
+        autoTargetMode = o.optString("autoTargetMode"), autoEntriesAllowed = o.optBoolean("autoEntriesAllowed", true),
+        autoDirectionReason = o.optString("autoDirectionReason"),
         runner = ihg3RunnerFromJson(o.optJSONObject("runner")),
     )
     return parsed

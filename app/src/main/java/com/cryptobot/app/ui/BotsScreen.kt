@@ -508,7 +508,7 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                     if (state.migrationNote.isNotBlank()) Text(state.migrationNote, color = IhgAmber,
                         maxLines = 3, style = MaterialTheme.typography.labelSmall)
                 }
-                "ИИ" -> Ihg3AdvisorPanel(config.id)
+                "ИИ" -> Ihg3AdvisorPanel(config, manager, state)
                 "Параметры" -> {
                     Text("Изменения применяются на VPS. Открытый риск задним числом не пересчитывается.",
                         color = IhgMuted, style = MaterialTheme.typography.bodySmall)
@@ -574,29 +574,48 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
 }
 
 @Composable
-private fun Ihg3AdvisorPanel(botId: String) {
+private fun Ihg3AdvisorPanel(config: Ihg3Config, manager: Ihg3Manager, state: Ihg3State) {
+    val botId = config.id
     val scope = rememberCoroutineScope()
     var busy by remember(botId) { mutableStateOf(false) }
+    var saving by remember(botId) { mutableStateOf(false) }
     var error by remember(botId) { mutableStateOf("") }
+    var message by remember(botId) { mutableStateOf("") }
     var advice by remember(botId) { mutableStateOf<JSONObject?>(null) }
+    var draft by remember(botId, manager) { mutableStateOf<Ihg3Draft?>(null) }
     Surface(color = IhgPanel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, IhgStroke)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("СОБСТВЕННЫЙ ИИ-СОВЕТНИК · READ ONLY", color = IhgAccent, fontWeight = FontWeight.Bold,
+            Text("ИИ-КОНФИГУРАТОР · РУЧНОЕ СОХРАНЕНИЕ", color = IhgAccent, fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.labelMedium)
-            Text("Локальный расчёт выполняется всегда. Внешняя LLM подключается только на VPS и получает санитизированные данные. " +
-                "Советник не применяет параметры, не запускает бота и не участвует в тиках.",
+            Text("Локальный детерминированный расчёт предлагает полный проект. Внешняя LLM — только необязательное второе мнение. " +
+                "Ничего не сохраняется и не исполняется без вашей отдельной команды.",
                 color = IhgMuted, style = MaterialTheme.typography.bodySmall)
-            Button(enabled = !busy, onClick = {
+            if (config.directionAuto || state.autoTargetMode.isNotBlank()) {
+                Text("Сейчас: фактически ${state.gridMode} · цель ${state.autoTargetMode.ifBlank { state.gridMode }} · " +
+                    (if (state.autoEntriesAllowed) "входы разрешены" else "WAIT, входы запрещены"),
+                    color = if (state.autoEntriesAllowed) IhgAccent else IhgAmber,
+                    style = MaterialTheme.typography.bodySmall)
+                if (state.autoDirectionReason.isNotBlank()) Text(state.autoDirectionReason,
+                    color = IhgMuted, maxLines = 6, style = MaterialTheme.typography.bodySmall)
+            }
+            Button(enabled = !busy && !saving, onClick = {
                 scope.launch {
-                    busy = true; error = ""
+                    busy = true; error = ""; message = ""
                     val result = RemotePanel.postForJson("/api/ihg", mapOf("action" to "advise", "id" to botId))
-                    advice = result.getOrNull()?.optJSONObject("advice")
+                    val received = result.getOrNull()?.optJSONObject("advice")
+                    advice = received
+                    draft = received?.optJSONObject("proposedConfig")?.let { proposed ->
+                        runCatching {
+                            Ihg3Draft(com.cryptobot.app.engine.ihg3ConfigFromJson(proposed)
+                                .copy(id = config.id, symbol = config.symbol, paperMode = true))
+                        }.getOrNull()
+                    }
                     error = result.exceptionOrNull()?.message
-                        ?: if (advice == null) "Сервер не вернул анализ" else ""
+                        ?: if (received == null || draft == null) "Сервер не вернул валидный полный проект" else ""
                     busy = false
                 }
             }, colors = ButtonDefaults.buttonColors(containerColor = IhgAccent, contentColor = IhgBg)) {
-                Text(if (busy) "АНАЛИЗ…" else "Получить анализ и конфигурацию")
+                Text(if (busy) "РАСЧЁТ…" else "Настроить параметры с ИИ")
             }
             if (error.isNotBlank()) Text(error, color = IhgCoral, maxLines = 4,
                 style = MaterialTheme.typography.bodySmall)
@@ -605,20 +624,25 @@ private fun Ihg3AdvisorPanel(botId: String) {
                     style = MaterialTheme.typography.bodyMedium)
                 Text(a.optString("market"), color = IhgMuted, maxLines = 6,
                     style = MaterialTheme.typography.bodySmall)
-                Text("Риск после AUTO-RISK: LONG ${"%.2f".format(a.optDouble("riskLong"))} / " +
-                    "SHORT ${"%.2f".format(a.optDouble("riskShort"))} USDT", color = IhgAmber,
+                Text("AUTO ${a.optString("regimeMode", "NEUTRAL")} · " +
+                    (if (a.optBoolean("entriesAllowed")) "входы разрешены" else "WAIT, новые входы запрещены"),
+                    color = if (a.optBoolean("entriesAllowed")) IhgAccent else IhgAmber,
                     style = MaterialTheme.typography.bodySmall)
+                Text(a.optString("regimeReason"), color = IhgMuted, maxLines = 7,
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Риск после AUTO-RISK: LONG ${"%.2f".format(a.optDouble("riskLong"))} / " +
+                    "SHORT ${"%.2f".format(a.optDouble("riskShort"))} USDT · проект " +
+                    (if (a.optBoolean("proposalValid")) "численно валиден" else "только для просмотра"),
+                    color = IhgAmber, maxLines = 4, style = MaterialTheme.typography.bodySmall)
+                jsonStrings(a, "changes").forEach {
+                    Text("Было → Предложено: $it", color = IhgAccent, maxLines = 4,
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 jsonStrings(a, "warnings").forEach {
                     Text("Риск: $it", color = IhgCoral, maxLines = 6, style = MaterialTheme.typography.bodySmall)
                 }
                 jsonStrings(a, "suggestions").forEach {
                     Text("• $it", color = IhgMuted, maxLines = 6, style = MaterialTheme.typography.bodySmall)
-                }
-                a.optJSONObject("proposedConfig")?.let { proposed ->
-                    Text("Предложение для следующей flat-сессии (НЕ применено): AUTO-RISK + FLAT_ONLY · " +
-                        "маржа ноги ${"%.2f".format(proposed.optDouble("marginPerLegUsdt"))} USDT · " +
-                        "base qty ${"%.8f".format(proposed.optDouble("baseQtyPerLeg"))}",
-                        color = IhgAccent, maxLines = 6, style = MaterialTheme.typography.bodySmall)
                 }
                 a.optJSONObject("external")?.let { external ->
                     Text("Внешняя LLM: ${external.optString("status")}", color = IhgMuted,
@@ -628,6 +652,29 @@ private fun Ihg3AdvisorPanel(botId: String) {
                     }
                 }
             }
+            draft?.let { current ->
+                Text("РЕДАКТИРУЕМЫЙ ПРОЕКТ · ЕЩЁ НЕ СОХРАНЁН", color = IhgAmber,
+                    fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                Text("Проверьте и при необходимости измените любые параметры. При открытой корзине проект применится только после естественного flat.",
+                    color = IhgMuted, maxLines = 4, style = MaterialTheme.typography.bodySmall)
+                Ihg3Fields(current, includeSymbol = false)
+                Button(enabled = !saving && !busy, onClick = {
+                    val updated = current.config(config.id)
+                    scope.launch {
+                        saving = true; error = ""; message = ""
+                        val result = RemotePanel.post("/api/ihg", mapOf("action" to "update", "id" to config.id),
+                            com.cryptobot.app.engine.ihg3ConfigToJson(updated))
+                        message = result.fold({ "Проект сохранён на VPS · бот не запускался и не останавливался" },
+                            { it.message ?: "Ошибка сохранения" })
+                        saving = false
+                    }
+                }, modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = IhgAccent, contentColor = IhgBg)) {
+                    Text(if (saving) "СОХРАНЕНИЕ…" else "Сохранить на сервер", fontWeight = FontWeight.Bold)
+                }
+            }
+            if (message.isNotBlank()) Text(message, color = IhgAccent, maxLines = 4,
+                style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -749,6 +796,7 @@ private fun BotGold() = Color(0xFFF7A600)
 private class Ihg3Draft(private val original: Ihg3Config) {
     var symbol by mutableStateOf(original.symbol)
     var gridMode by mutableStateOf(original.gridMode)
+    var directionAuto by mutableStateOf(original.directionAuto)
     var equity by mutableStateOf(original.paperEquityUsdt.toString())
     var marginPerLeg by mutableStateOf(
         (original.marginPerLegUsdt.takeIf { it > 0 }
@@ -777,7 +825,7 @@ private class Ihg3Draft(private val original: Ihg3Config) {
     var stopInNeutral by mutableStateOf(original.stopInNeutral)
     fun config(id: String): Ihg3Config = original.copy(
         id = id, symbol = symbol.trim().uppercase(), paperMode = true, gridMode = gridMode,
-        paperEquityUsdt = equity.num(1000.0), marginPerLegUsdt = marginPerLeg.num(0.0),
+        directionAuto = directionAuto, paperEquityUsdt = equity.num(1000.0), marginPerLegUsdt = marginPerLeg.num(0.0),
         baseQtyPerLeg = baseQtyPerLeg.num(0.0), autoRiskSizing = autoRiskSizing, gridSpacing = gridSpacing,
         leverage = leverage.num(5.0).toInt(), levels = levels.num(8.0).toInt(),
         bandAtrMult = bandAtr.num(2.0), breakoutAtrMult = breakoutAtr.num(0.5),
@@ -842,6 +890,12 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
             Ihg3Segment(mode, draft.gridMode == mode, { draft.gridMode = mode }, Modifier.weight(1f))
         }
     }
+    Ihg3Switch("AUTO-направление по закрытым 1H/4H с защитным WAIT", draft.directionAuto) {
+        draft.directionAuto = it
+    }
+    if (draft.directionAuto) Text("Выбор LONG/SHORT/NEUTRAL выше — стартовый режим до первого AUTO-расчёта. " +
+        "Смена фактической сессии только на flat; при нехватке данных новые входы запрещены.",
+        color = IhgMuted, maxLines = 5, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(6.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("LOG", "LINEAR").forEach { spacing ->
