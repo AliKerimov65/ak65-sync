@@ -74,6 +74,21 @@ jobs:
       - name: JVM unit-тесты (барьер публикации)
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
+      - name: Подробности падения JVM-тестов
+        if: failure()
+        run: |
+          python3 - <<'EOF'
+          import glob
+          import xml.etree.ElementTree as ET
+          for path in glob.glob('app/build/test-results/testDebugUnitTest/*.xml'):
+              root = ET.parse(path).getroot()
+              for case in root.iter('testcase'):
+                  for failure in list(case):
+                      if failure.tag in {'failure', 'error'}:
+                          print(f"{case.get('classname')} > {case.get('name')}")
+                          print(failure.text or failure.get('message', ''))
+          EOF
+
       - name: Сборка debug-APK релизным ключом
         env:
           CRYPTOBOT_STORE_PASSWORD: ${{ secrets.CRYPTOBOT_STORE_PASSWORD }}
