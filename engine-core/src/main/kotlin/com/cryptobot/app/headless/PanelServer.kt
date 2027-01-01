@@ -351,6 +351,7 @@ object PanelServer {
                     symbol = sym, paperMode = true,
                     paperEquityUsdt = o.optDouble("paperEquityUsdt", 1000.0),
                     marginPerLegUsdt = o.optDouble("marginPerLegUsdt", 0.0),
+                    baseQtyPerLeg = o.optDouble("baseQtyPerLeg", 0.0), autoRiskSizing = o.optBoolean("autoRiskSizing", true),
                     leverage = o.optInt("leverage", 5),
                     levels = o.optInt("levels", Ihg3Grid.DEFAULT_LEVELS), legEquityPct = 0.25,
                     gridStepPct = o.optDouble("gridStepPct", 0.5),
@@ -368,6 +369,14 @@ object PanelServer {
                     gridMode = o.optString("gridMode", "NEUTRAL"), bandAtrMult = o.optDouble("bandAtrMult", 2.0),
                     breakoutAtrMult = o.optDouble("breakoutAtrMult", 0.5), activationPrice = o.optDouble("activationPrice", 0.0),
                     maxLossUsdt = o.optDouble("maxLossUsdt", 100.0), closeOnStop = o.optBoolean("closeOnStop", false),
+                    gridSpacing = o.optString("gridSpacing", "LOG"), followMode = o.optString("followMode", "FLAT_ONLY"),
+                    followUpLimit = o.optDouble("followUpLimit", 0.0), followDownLimit = o.optDouble("followDownLimit", 0.0),
+                    trailingExit = o.optBoolean("trailingExit", false), trailingPct = o.optDouble("trailingPct", 0.5),
+                    reinvest = o.optBoolean("reinvest", false),
+                    campaignTakeProfitUsdt = o.optDouble("campaignTakeProfitUsdt", 0.0),
+                    maxDrawdownUsdt = o.optDouble("maxDrawdownUsdt", 0.0),
+                    stopAbovePrice = o.optDouble("stopAbovePrice", 0.0), stopBelowPrice = o.optDouble("stopBelowPrice", 0.0),
+                    stopInNeutral = o.optBoolean("stopInNeutral", false),
                     algorithm = IHG3_ALGORITHM,
                 ).normalized()
                 if (mgr.addBot(cfg)) {
@@ -414,6 +423,17 @@ object PanelServer {
                 if (price == null) { jsonError(ex, 409, "нет свежей MAINNET-цены; корзина не изменена"); return }
                 if (mgr.manualClose(id, price)) respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
                 else jsonError(ex, 409, "нет открытой корзины или входных ордеров")
+            }
+            "advise" -> {
+                val id = queryParam(ex, "id") ?: ""
+                val cfg = mgr.bots.value.firstOrNull { it.id == id }
+                    ?: run { jsonError(ex, 404, "бот не найден"); return }
+                val state = mgr.statesOf(id)?.value
+                    ?: run { jsonError(ex, 404, "состояние бота не найдено"); return }
+                val local = com.cryptobot.app.engine.Ihg3Advisor.analyze(cfg, state, mgr.scanner().snapshot(id))
+                val advice = IhgAiAdvisor.enrich(local)
+                respond(ex, 200, JSONObject().put("ok", true).put("advice", advice).toString(),
+                    "application/json; charset=utf-8")
             }
             "refresh" -> {
                 val id = queryParam(ex, "id") ?: ""

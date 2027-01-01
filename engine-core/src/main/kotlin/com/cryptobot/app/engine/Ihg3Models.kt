@@ -39,6 +39,10 @@ data class Ihg3Config(
     val paperEquityUsdt: Double = 1000.0,
     /** >0 = прямая маржа одной ноги; 0 = совместимый расчёт paperEquity/(2N). */
     val marginPerLegUsdt: Double = 0.0,
+    /** Альтернативный размер ноги в базовой монете; имеет приоритет над маржой. */
+    val baseQtyPerLeg: Double = 0.0,
+    /** Автоматически только уменьшает ногу до утверждённого maxLoss; лимит никогда не повышает. */
+    val autoRiskSizing: Boolean = true,
     val leverage: Int = 5,
     val levels: Int = Ihg3Grid.DEFAULT_LEVELS,
     // Транспортное legacy-поле для старого UI; торговый риск задан campaignRiskPct.
@@ -64,12 +68,26 @@ data class Ihg3Config(
     val activationPrice: Double = 0.0,
     val maxLossUsdt: Double = 100.0,
     val closeOnStop: Boolean = false,
+    val gridSpacing: String = "LOG",
+    /** OFF = исходный диапазон; FLAT_ONLY = перенос только без открытых позиций. */
+    val followMode: String = "FLAT_ONLY",
+    val followUpLimit: Double = 0.0,
+    val followDownLimit: Double = 0.0,
+    val trailingExit: Boolean = false,
+    val trailingPct: Double = 0.5,
+    val reinvest: Boolean = false,
+    val campaignTakeProfitUsdt: Double = 0.0,
+    val maxDrawdownUsdt: Double = 0.0,
+    val stopAbovePrice: Double = 0.0,
+    val stopBelowPrice: Double = 0.0,
+    val stopInNeutral: Boolean = false,
     val algorithm: String = IHG3_ALGORITHM,
 ) {
     fun normalized(): Ihg3Config = copy(
         symbol = symbol.trim().uppercase(),
         paperEquityUsdt = paperEquityUsdt.coerceIn(100.0, 10_000_000.0),
         marginPerLegUsdt = marginPerLegUsdt.coerceIn(0.0, 10_000_000.0),
+        baseQtyPerLeg = baseQtyPerLeg.coerceIn(0.0, 1_000_000_000.0),
         // Внутреннего потолка 25x больше нет: PanelServer сверяет leverageFilter Bybit.
         leverage = leverage.coerceAtLeast(1), levels = levels.coerceIn(2, 20),
         legEquityPct = legEquityPct.coerceIn(0.1, 10.0),
@@ -88,6 +106,13 @@ data class Ihg3Config(
         gridMode = gridMode.uppercase().let { if (it in setOf("NEUTRAL", "LONG", "SHORT")) it else "NEUTRAL" },
         bandAtrMult = bandAtrMult.coerceIn(0.5, 5.0), breakoutAtrMult = breakoutAtrMult.coerceIn(0.1, 2.0),
         activationPrice = activationPrice.coerceAtLeast(0.0), maxLossUsdt = maxLossUsdt.coerceIn(1.0, 1_000_000.0),
+        gridSpacing = gridSpacing.uppercase().let { if (it in setOf("LOG", "LINEAR")) it else "LOG" },
+        followMode = followMode.uppercase().let { if (it in setOf("OFF", "FLAT_ONLY")) it else "FLAT_ONLY" },
+        followUpLimit = followUpLimit.coerceAtLeast(0.0), followDownLimit = followDownLimit.coerceAtLeast(0.0),
+        trailingPct = trailingPct.coerceIn(0.05, 20.0), reinvest = reinvest,
+        campaignTakeProfitUsdt = campaignTakeProfitUsdt.coerceIn(0.0, 1_000_000.0),
+        maxDrawdownUsdt = maxDrawdownUsdt.coerceIn(0.0, 1_000_000.0),
+        stopAbovePrice = stopAbovePrice.coerceAtLeast(0.0), stopBelowPrice = stopBelowPrice.coerceAtLeast(0.0),
         algorithm = IHG3_ALGORITHM,
     )
 }
@@ -233,6 +258,9 @@ data class Ihg3Leg(
     val mfePrice: Double = 0.0,
     val maePrice: Double = 0.0,
     val riskUsdt: Double = 0.0,
+    val trailingArmed: Boolean = false,
+    val trailingExtreme: Double = 0.0,
+    val trailingStopPrice: Double = 0.0,
 ) {
     val activeEntry: Boolean get() = status == Ihg3LegStatus.PLANNED || status == Ihg3LegStatus.PLACED
     val openPosition: Boolean get() = status == Ihg3LegStatus.FILLED || status == Ihg3LegStatus.TP_PLACED
@@ -383,6 +411,20 @@ data class Ihg3State(
     val lastHedgeUnwindMs: Long = 0L,
     val recoveryLegacy: Boolean = false,
     val stopping: Boolean = false,
+    // Снимок параметров и риск-план неизменны до естественного flat.
+    val sessionConfigJson: String = "",
+    val sessionLegMargin: Double = 0.0,
+    val sessionBaseQty: Double = 0.0,
+    val riskLongUsdt: Double = 0.0,
+    val riskShortUsdt: Double = 0.0,
+    val riskBudgetLongUsdt: Double = 0.0,
+    val riskBudgetShortUsdt: Double = 0.0,
+    val allowedLongLevels: List<Int> = emptyList(),
+    val allowedShortLevels: List<Int> = emptyList(),
+    val riskSizingNote: String = "",
+    val campaignPeakPnl: Double = 0.0,
+    val basketBaseRoundCount: Int = 0,
+    val reinvestCreditUsdt: Double = 0.0,
 ) {
     fun legsOf(side: Ihg3Side) = legs.filter { it.side == side }
     fun activeLegs(side: Ihg3Side) = legsOf(side).filter { it.activeEntry || it.openPosition }
@@ -392,6 +434,7 @@ data class Ihg3State(
     fun qty(side: Ihg3Side) = openLegs(side).sumOf { it.qty }
     fun gridQty(side: Ihg3Side) = openGridLegs(side).sumOf { it.qty }
     fun basketRealized(): Double = realizedPnl - basketBaseRealized
+    fun basketRounds(): List<Ihg3Round> = recentRounds.drop(basketBaseRoundCount.coerceIn(0, recentRounds.size))
 
     /** vc417 (п.3): доля времени TRANSITION (стазис) за наблюдаемое окно, 0..1. */
     fun stasisRatio(nowMs: Long): Double {
@@ -431,7 +474,8 @@ private fun JSONObject.finiteDouble(key: String, fallback: Double = 0.0): Double
 fun ihg3ConfigToJson(c: Ihg3Config): JSONObject = JSONObject().apply {
     put("schema", IHG3_CONFIG_SCHEMA); put("id", c.id); put("symbol", c.symbol)
     put("paperMode", c.paperMode); put("paperEquityUsdt", c.paperEquityUsdt)
-    put("marginPerLegUsdt", c.marginPerLegUsdt)
+    put("marginPerLegUsdt", c.marginPerLegUsdt); put("baseQtyPerLeg", c.baseQtyPerLeg)
+    put("autoRiskSizing", c.autoRiskSizing)
     put("leverage", c.leverage); put("levels", c.levels); put("legEquityPct", c.legEquityPct)
     put("stepAtrMult", c.stepAtrMult); put("stopAtrMult", c.stopAtrMult)
     put("tpAtrMult", c.tpAtrMult)
@@ -442,6 +486,11 @@ fun ihg3ConfigToJson(c: Ihg3Config): JSONObject = JSONObject().apply {
     put("gridStepPct", c.gridStepPct); put("basketTargetPct", c.basketTargetPct)
     put("gridMode", c.gridMode); put("bandAtrMult", c.bandAtrMult); put("breakoutAtrMult", c.breakoutAtrMult)
     put("activationPrice", c.activationPrice); put("maxLossUsdt", c.maxLossUsdt); put("closeOnStop", c.closeOnStop)
+    put("gridSpacing", c.gridSpacing); put("followMode", c.followMode)
+    put("followUpLimit", c.followUpLimit); put("followDownLimit", c.followDownLimit)
+    put("trailingExit", c.trailingExit); put("trailingPct", c.trailingPct); put("reinvest", c.reinvest)
+    put("campaignTakeProfitUsdt", c.campaignTakeProfitUsdt); put("maxDrawdownUsdt", c.maxDrawdownUsdt)
+    put("stopAbovePrice", c.stopAbovePrice); put("stopBelowPrice", c.stopBelowPrice); put("stopInNeutral", c.stopInNeutral)
     put("algorithm", c.algorithm)
 }
 
@@ -451,6 +500,7 @@ fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
         id = o.getString("id"), symbol = o.getString("symbol"),
         paperMode = o.optBoolean("paperMode", true), paperEquityUsdt = o.finiteDouble("paperEquityUsdt", 1000.0),
         marginPerLegUsdt = o.finiteDouble("marginPerLegUsdt", 0.0),
+        baseQtyPerLeg = o.finiteDouble("baseQtyPerLeg", 0.0), autoRiskSizing = o.optBoolean("autoRiskSizing", true),
         leverage = o.optInt("leverage", 5), levels = o.optInt("levels", 3),
         legEquityPct = o.finiteDouble("legEquityPct", 0.25), stepAtrMult = o.finiteDouble("stepAtrMult", 0.5),
         stopAtrMult = o.finiteDouble("stopAtrMult", 1.5), tpAtrMult = o.finiteDouble("tpAtrMult", 1.0),
@@ -465,6 +515,14 @@ fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
         gridMode = o.optString("gridMode", "NEUTRAL"), bandAtrMult = o.finiteDouble("bandAtrMult", 2.0),
         breakoutAtrMult = o.finiteDouble("breakoutAtrMult", 0.5), activationPrice = o.finiteDouble("activationPrice", 0.0),
         maxLossUsdt = o.finiteDouble("maxLossUsdt", 100.0), closeOnStop = o.optBoolean("closeOnStop", false),
+        gridSpacing = o.optString("gridSpacing", "LOG"), followMode = o.optString("followMode", "FLAT_ONLY"),
+        followUpLimit = o.finiteDouble("followUpLimit", 0.0), followDownLimit = o.finiteDouble("followDownLimit", 0.0),
+        trailingExit = o.optBoolean("trailingExit", false), trailingPct = o.finiteDouble("trailingPct", 0.5),
+        reinvest = o.optBoolean("reinvest", false),
+        campaignTakeProfitUsdt = o.finiteDouble("campaignTakeProfitUsdt", 0.0),
+        maxDrawdownUsdt = o.finiteDouble("maxDrawdownUsdt", 0.0),
+        stopAbovePrice = o.finiteDouble("stopAbovePrice", 0.0), stopBelowPrice = o.finiteDouble("stopBelowPrice", 0.0),
+        stopInNeutral = o.optBoolean("stopInNeutral", false),
         algorithm = o.optString("algorithm", ""),
     ).normalized()
 }
@@ -476,6 +534,7 @@ fun Ihg3Leg.toJson(): JSONObject = JSONObject().apply {
     put("fillPrice", fillPrice); put("filledMs", filledMs); put("closePrice", closePrice)
     put("closedMs", closedMs); put("entryFee", entryFee); put("netPnl", netPnl); put("clientOrderId", clientOrderId)
     put("mfePrice", mfePrice); put("maePrice", maePrice); put("riskUsdt", riskUsdt)
+    put("trailingArmed", trailingArmed); put("trailingExtreme", trailingExtreme); put("trailingStopPrice", trailingStopPrice)
 }
 
 fun ihg3LegFromJson(o: JSONObject): Ihg3Leg = Ihg3Leg(
@@ -487,6 +546,8 @@ fun ihg3LegFromJson(o: JSONObject): Ihg3Leg = Ihg3Leg(
     filledMs = o.optLong("filledMs"), closePrice = o.finiteDouble("closePrice"), closedMs = o.optLong("closedMs"),
     entryFee = o.finiteDouble("entryFee"), netPnl = o.finiteDouble("netPnl"), clientOrderId = o.optString("clientOrderId"),
     mfePrice = o.finiteDouble("mfePrice"), maePrice = o.finiteDouble("maePrice"), riskUsdt = o.finiteDouble("riskUsdt"),
+    trailingArmed = o.optBoolean("trailingArmed", false), trailingExtreme = o.finiteDouble("trailingExtreme"),
+    trailingStopPrice = o.finiteDouble("trailingStopPrice"),
 )
 
 private fun Ihg3Round.toJson(): JSONObject = JSONObject().apply {
@@ -568,6 +629,12 @@ fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("gridMode", s.gridMode); put("bandCenter", s.bandCenter); put("bandAtr", s.bandAtr)
     put("lastBandMs", s.lastBandMs); put("stable15m", s.stable15m)
     put("lastHedgeUnwindMs", s.lastHedgeUnwindMs); put("recoveryLegacy", s.recoveryLegacy); put("stopping", s.stopping)
+    put("sessionConfigJson", s.sessionConfigJson); put("sessionLegMargin", s.sessionLegMargin); put("sessionBaseQty", s.sessionBaseQty)
+    put("riskLongUsdt", s.riskLongUsdt); put("riskShortUsdt", s.riskShortUsdt)
+    put("riskBudgetLongUsdt", s.riskBudgetLongUsdt); put("riskBudgetShortUsdt", s.riskBudgetShortUsdt)
+    put("allowedLongLevels", JSONArray(s.allowedLongLevels)); put("allowedShortLevels", JSONArray(s.allowedShortLevels))
+    put("riskSizingNote", s.riskSizingNote); put("campaignPeakPnl", s.campaignPeakPnl)
+    put("basketBaseRoundCount", s.basketBaseRoundCount); put("reinvestCreditUsdt", s.reinvestCreditUsdt)
     put("runner", s.runner?.toJson() ?: JSONObject.NULL)
 }.toString()
 
@@ -648,6 +715,16 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
         bandAtr = o.finiteDouble("bandAtr"), lastBandMs = o.optLong("lastBandMs"), stable15m = o.optInt("stable15m"),
         lastHedgeUnwindMs = o.optLong("lastHedgeUnwindMs"), recoveryLegacy = o.optBoolean("recoveryLegacy"),
         stopping = o.optBoolean("stopping"),
+        sessionConfigJson = o.optString("sessionConfigJson"), sessionLegMargin = o.finiteDouble("sessionLegMargin"),
+        sessionBaseQty = o.finiteDouble("sessionBaseQty"), riskLongUsdt = o.finiteDouble("riskLongUsdt"),
+        riskShortUsdt = o.finiteDouble("riskShortUsdt"), riskBudgetLongUsdt = o.finiteDouble("riskBudgetLongUsdt"),
+        riskBudgetShortUsdt = o.finiteDouble("riskBudgetShortUsdt"),
+        allowedLongLevels = (o.optJSONArray("allowedLongLevels") ?: JSONArray()).let { a -> (0 until a.length()).map { a.optInt(it) } },
+        allowedShortLevels = (o.optJSONArray("allowedShortLevels") ?: JSONArray()).let { a -> (0 until a.length()).map { a.optInt(it) } },
+        riskSizingNote = o.optString("riskSizingNote"), campaignPeakPnl = o.finiteDouble("campaignPeakPnl"),
+        basketBaseRoundCount = o.optInt("basketBaseRoundCount",
+            if (o.finiteDouble("basketBaseRealized") != 0.0) ra.length() else 0),
+        reinvestCreditUsdt = o.finiteDouble("reinvestCreditUsdt"),
         runner = ihg3RunnerFromJson(o.optJSONObject("runner")),
     )
     return parsed

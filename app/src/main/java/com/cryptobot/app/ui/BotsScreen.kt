@@ -30,6 +30,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.abs
 
@@ -302,9 +303,8 @@ private fun Ihg3KernelCard(states: List<Ihg3State>, manager: Ihg3Manager) {
         Text("Работают ${states.count { it.running }}/${states.size} · ошибки такта $errors · " +
             if (scannerStatus.trafficZero) "сканер T4 · трафик 0" else "заданий ${scannerStatus.tasks.size}",
             color = if (errors > 0) BotRed else BotMuted)
-        Text("Логарифмическая сетка в плавающем диапазоне EMA20 ± ATR14 на закрытых 15m. " +
-            "После трёх 1m за границей открывается hedge только на чистый дисбаланс; снятие — частями по 25%. " +
-            "MAX_BOT_LOSS и DAILY_LOSS закрывают риск, включая убыток.",
+        Text("LOG/LINEAR-сетка в диапазоне EMA20 ± ATR14 на закрытых 15m. Полный риск рассчитывается до заявок; " +
+            "Follow только на flat. Hedge открывается на чистый дисбаланс, а защитные лимиты закрывают риск без автоперезапуска.",
             color = BotMuted, style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -380,8 +380,8 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
             Spacer(Modifier.height(12.dp))
             Surface(color = IhgPanel, shape = RoundedCornerShape(14.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-                    Ihg3Value("НЕТТО", usd(state.realizedPnl), ihgPnlColor(state.realizedPnl), Modifier.weight(1f))
-                    Ihg3Value("ПЛАВАЮЩИЙ", usd(state.floatingPnl), ihgPnlColor(state.floatingPnl), Modifier.weight(1f))
+                    Ihg3Value("КОРЗИНА НЕТТО", usd(basketNet), ihgPnlColor(basketNet), Modifier.weight(1f))
+                    Ihg3Value("НАКОПЛЕННЫЙ", usd(state.realizedPnl), ihgPnlColor(state.realizedPnl), Modifier.weight(1f))
                     Ihg3Value("НОГИ / ЗАЯВКИ",
                         "${state.legs.count { it.openPosition }} / ${state.legs.count { it.activeEntry }}",
                         IhgText, Modifier.weight(1f))
@@ -393,7 +393,7 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("ПЛАВАЮЩИЙ ДИАПАЗОН", color = IhgMuted, modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.labelSmall)
-                        Ihg3Badge("LOG", IhgAccent)
+                        Ihg3Badge(config.gridSpacing, IhgAccent)
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth()) {
@@ -455,7 +455,7 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("График", "Ноги", "Риск", "Параметры", "Данные").forEach { tab ->
+                listOf("График", "Ноги", "Риск", "ИИ", "Параметры", "Данные").forEach { tab ->
                     Ihg3Segment(tab, section == tab, { section = tab })
                 }
             }
@@ -470,6 +470,8 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                     Ihg3LockCard(state)
                 }
                 "Риск" -> {
+                    val components = state.basketRounds().groupBy { it.component }
+                        .mapValues { (_, rounds) -> rounds.sumOf { it.netPnl } }
                     Surface(color = IhgPanel, shape = RoundedCornerShape(14.dp)) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Text("РИСК И ЛИКВИДАЦИЯ", color = IhgAmber, fontWeight = FontWeight.Bold,
@@ -478,6 +480,11 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                                 style = MaterialTheme.typography.bodyMedium)
                             Text("Max loss ${config.maxLossUsdt} USDT · дневной ${config.dailyLossPct}%",
                                 color = IhgText, style = MaterialTheme.typography.bodySmall)
+                            Text("Worst-case полной сетки: LONG ${"%.2f".format(state.riskLongUsdt)} / SHORT ${"%.2f".format(state.riskShortUsdt)} USDT",
+                                color = if (maxOf(state.riskLongUsdt, state.riskShortUsdt) > config.maxLossUsdt) IhgCoral else IhgAccent,
+                                style = MaterialTheme.typography.bodySmall)
+                            Text("Пик корзины ${usd(state.campaignPeakPnl)} · max DD ${config.maxDrawdownUsdt} · campaign TP ${config.campaignTakeProfitUsdt}",
+                                color = IhgMuted, style = MaterialTheme.typography.bodySmall)
                             Text("Пробой ${pf(state.disasterL)}…${pf(state.disasterS)} · 3 закрытые 1m",
                                 color = IhgMuted, style = MaterialTheme.typography.bodySmall)
                             Text("Hedge ${state.lockSide ?: "нет"} · armed=${state.lockArmed} · 15m=${state.stable15m} · " +
@@ -486,6 +493,10 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                         }
                     }
                     Spacer(Modifier.height(8.dp))
+                    Text("PnL корзины по компонентам: " + listOf("GRID", "HEDGE", "STOP", "RECENTER").joinToString(" · ") {
+                        "$it ${usd(components[it] ?: 0.0)}"
+                    }, color = IhgMuted, style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.height(8.dp))
                     if (state.riskBlocks.isEmpty()) Text("● Активных запретов нет", color = IhgAccent)
                     else state.riskBlocks.takeLast(8).forEach {
                         Text("• $it", color = IhgAmber, maxLines = 3, style = MaterialTheme.typography.bodySmall)
@@ -493,6 +504,7 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                     if (state.migrationNote.isNotBlank()) Text(state.migrationNote, color = IhgAmber,
                         maxLines = 3, style = MaterialTheme.typography.labelSmall)
                 }
+                "ИИ" -> Ihg3AdvisorPanel(config.id)
                 "Параметры" -> {
                     Text("Изменения применяются на VPS. Открытый риск задним числом не пересчитывается.",
                         color = IhgMuted, style = MaterialTheme.typography.bodySmall)
@@ -520,6 +532,70 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
             }
         }
     }
+}
+
+@Composable
+private fun Ihg3AdvisorPanel(botId: String) {
+    val scope = rememberCoroutineScope()
+    var busy by remember(botId) { mutableStateOf(false) }
+    var error by remember(botId) { mutableStateOf("") }
+    var advice by remember(botId) { mutableStateOf<JSONObject?>(null) }
+    Surface(color = IhgPanel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, IhgStroke)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("СОБСТВЕННЫЙ ИИ-СОВЕТНИК · READ ONLY", color = IhgAccent, fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelMedium)
+            Text("Локальный расчёт выполняется всегда. Внешняя LLM подключается только на VPS и получает санитизированные данные. " +
+                "Советник не применяет параметры, не запускает бота и не участвует в тиках.",
+                color = IhgMuted, style = MaterialTheme.typography.bodySmall)
+            Button(enabled = !busy, onClick = {
+                scope.launch {
+                    busy = true; error = ""
+                    val result = RemotePanel.postForJson("/api/ihg", mapOf("action" to "advise", "id" to botId))
+                    advice = result.getOrNull()?.optJSONObject("advice")
+                    error = result.exceptionOrNull()?.message
+                        ?: if (advice == null) "Сервер не вернул анализ" else ""
+                    busy = false
+                }
+            }, colors = ButtonDefaults.buttonColors(containerColor = IhgAccent, contentColor = IhgBg)) {
+                Text(if (busy) "АНАЛИЗ…" else "Получить анализ и конфигурацию")
+            }
+            if (error.isNotBlank()) Text(error, color = IhgCoral, maxLines = 4,
+                style = MaterialTheme.typography.bodySmall)
+            advice?.let { a ->
+                Text(a.optString("summary"), color = IhgText, maxLines = 8,
+                    style = MaterialTheme.typography.bodyMedium)
+                Text(a.optString("market"), color = IhgMuted, maxLines = 6,
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Риск после AUTO-RISK: LONG ${"%.2f".format(a.optDouble("riskLong"))} / " +
+                    "SHORT ${"%.2f".format(a.optDouble("riskShort"))} USDT", color = IhgAmber,
+                    style = MaterialTheme.typography.bodySmall)
+                jsonStrings(a, "warnings").forEach {
+                    Text("Риск: $it", color = IhgCoral, maxLines = 6, style = MaterialTheme.typography.bodySmall)
+                }
+                jsonStrings(a, "suggestions").forEach {
+                    Text("• $it", color = IhgMuted, maxLines = 6, style = MaterialTheme.typography.bodySmall)
+                }
+                a.optJSONObject("proposedConfig")?.let { proposed ->
+                    Text("Предложение для следующей flat-сессии (НЕ применено): AUTO-RISK + FLAT_ONLY · " +
+                        "маржа ноги ${"%.2f".format(proposed.optDouble("marginPerLegUsdt"))} USDT · " +
+                        "base qty ${"%.8f".format(proposed.optDouble("baseQtyPerLeg"))}",
+                        color = IhgAccent, maxLines = 6, style = MaterialTheme.typography.bodySmall)
+                }
+                a.optJSONObject("external")?.let { external ->
+                    Text("Внешняя LLM: ${external.optString("status")}", color = IhgMuted,
+                        style = MaterialTheme.typography.labelSmall)
+                    external.optString("text").take(6_000).takeIf { it.isNotBlank() }?.let {
+                        Text(it, color = IhgText, maxLines = 24, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun jsonStrings(root: JSONObject, key: String): List<String> {
+    val array = root.optJSONArray(key) ?: return emptyList()
+    return (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }.take(12)
 }
 
 private val IhgBg = Color(0xFF0A1A1D)
@@ -638,6 +714,9 @@ private class Ihg3Draft(private val original: Ihg3Config) {
     var marginPerLeg by mutableStateOf(
         (original.marginPerLegUsdt.takeIf { it > 0 }
             ?: original.paperEquityUsdt / (2.0 * original.levels.coerceAtLeast(1))).toString())
+    var baseQtyPerLeg by mutableStateOf(original.baseQtyPerLeg.toString())
+    var autoRiskSizing by mutableStateOf(original.autoRiskSizing)
+    var gridSpacing by mutableStateOf(original.gridSpacing)
     var leverage by mutableStateOf(original.leverage.toString())
     var levels by mutableStateOf(original.levels.toString())
     var bandAtr by mutableStateOf(original.bandAtrMult.toString())
@@ -646,16 +725,43 @@ private class Ihg3Draft(private val original: Ihg3Config) {
     var maxLoss by mutableStateOf(original.maxLossUsdt.toString())
     var dailyLoss by mutableStateOf(original.dailyLossPct.toString())
     var closeOnStop by mutableStateOf(original.closeOnStop)
+    var followMode by mutableStateOf(original.followMode)
+    var followUpLimit by mutableStateOf(original.followUpLimit.toString())
+    var followDownLimit by mutableStateOf(original.followDownLimit.toString())
+    var trailingExit by mutableStateOf(original.trailingExit)
+    var trailingPct by mutableStateOf(original.trailingPct.toString())
+    var reinvest by mutableStateOf(original.reinvest)
+    var campaignTakeProfit by mutableStateOf(original.campaignTakeProfitUsdt.toString())
+    var maxDrawdown by mutableStateOf(original.maxDrawdownUsdt.toString())
+    var stopAbove by mutableStateOf(original.stopAbovePrice.toString())
+    var stopBelow by mutableStateOf(original.stopBelowPrice.toString())
+    var stopInNeutral by mutableStateOf(original.stopInNeutral)
     fun config(id: String): Ihg3Config = original.copy(
         id = id, symbol = symbol.trim().uppercase(), paperMode = true, gridMode = gridMode,
         paperEquityUsdt = equity.num(1000.0), marginPerLegUsdt = marginPerLeg.num(0.0),
+        baseQtyPerLeg = baseQtyPerLeg.num(0.0), autoRiskSizing = autoRiskSizing, gridSpacing = gridSpacing,
         leverage = leverage.num(5.0).toInt(), levels = levels.num(8.0).toInt(),
         bandAtrMult = bandAtr.num(2.0), breakoutAtrMult = breakoutAtr.num(0.5),
         activationPrice = activation.num(0.0), maxLossUsdt = maxLoss.num(100.0),
-        dailyLossPct = dailyLoss.num(1.0), closeOnStop = closeOnStop, algorithm = IHG3_ALGORITHM,
+        dailyLossPct = dailyLoss.num(1.0), closeOnStop = closeOnStop,
+        followMode = followMode, followUpLimit = followUpLimit.num(0.0), followDownLimit = followDownLimit.num(0.0),
+        trailingExit = trailingExit, trailingPct = trailingPct.num(0.5), reinvest = reinvest,
+        campaignTakeProfitUsdt = campaignTakeProfit.num(0.0), maxDrawdownUsdt = maxDrawdown.num(0.0),
+        stopAbovePrice = stopAbove.num(0.0), stopBelowPrice = stopBelow.num(0.0),
+        stopInNeutral = stopInNeutral, algorithm = IHG3_ALGORITHM,
     ).normalized()
 }
 private fun String.num(fallback: Double) = replace(",", ".").toDoubleOrNull() ?: fallback
+
+@Composable
+private fun Ihg3Switch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(label, modifier = Modifier.weight(1f), color = IhgMuted, style = MaterialTheme.typography.bodySmall)
+        Switch(checked = checked, onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = IhgAccent, checkedThumbColor = IhgBg,
+                uncheckedTrackColor = IhgSelected, uncheckedThumbColor = IhgMuted))
+    }
+}
 
 @Composable
 private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbols: List<String> = emptyList()) {
@@ -688,8 +794,8 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
         }
         Spacer(Modifier.height(6.dp))
     }
-    Text("Диапазон C=EMA20(15m), A=ATR14(15m), L=C−mA, U=C+mA. Уровни логарифмические; " +
-        "TP каждой ноги — соседний уровень с положительным нетто после издержек.",
+    Text("Диапазон C=EMA20(15m), A=ATR14(15m), L=C−mA, U=C+mA. LOG/LINEAR задаёт геометрию уровней; " +
+        "TP — соседний уровень с положительным нетто после издержек. Риск полной сетки рассчитывается до заявок.",
         color = IhgMuted, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(6.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -699,9 +805,25 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
     }
     Spacer(Modifier.height(6.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("LOG", "LINEAR").forEach { spacing ->
+            Ihg3Segment(spacing, draft.gridSpacing == spacing, { draft.gridSpacing = spacing }, Modifier.weight(1f))
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) { NumField("Маржа SIM-сессии, USDT", draft.equity) { draft.equity = it } }
         Box(Modifier.weight(1f)) { NumField("Маржа ноги, USDT", draft.marginPerLeg) { draft.marginPerLeg = it } }
     }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text("AUTO-RISK: уменьшать ногу до maxLoss (лимит не повышается)", modifier = Modifier.weight(1f),
+            color = IhgMuted, style = MaterialTheme.typography.bodySmall)
+        Switch(checked = draft.autoRiskSizing, onCheckedChange = { draft.autoRiskSizing = it },
+            colors = SwitchDefaults.colors(checkedTrackColor = IhgAccent, checkedThumbColor = IhgBg,
+                uncheckedTrackColor = IhgSelected, uncheckedThumbColor = IhgMuted))
+    }
+    NumField("Размер ноги в базовой монете (0=по марже)", draft.baseQtyPerLeg) { draft.baseQtyPerLeg = it }
+    if (draft.baseQtyPerLeg.num(0.0) > 0) Text("Base qty имеет приоритет над маржой ноги; плечо используется для учёта маржи позиции.",
+        color = IhgAmber, style = MaterialTheme.typography.bodySmall)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) { NumField("Плечо × (максимум Bybit)", draft.leverage) { draft.leverage = it } }
         Box(Modifier.weight(1f)) { NumField("Интервалы N (2–20)", draft.levels) { draft.levels = it } }
@@ -715,6 +837,30 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
         Box(Modifier.weight(1f)) { NumField("Max loss бота, USDT", draft.maxLoss) { draft.maxLoss = it } }
     }
     NumField("Дневной лимит убытка, %", draft.dailyLoss) { draft.dailyLoss = it }
+    Spacer(Modifier.height(6.dp))
+    Text("Follow диапазона: без принудительного закрытия позиций и без торговой комиссии за перенос.",
+        color = IhgMuted, style = MaterialTheme.typography.bodySmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("OFF", "FLAT_ONLY").forEach { mode ->
+            Ihg3Segment(mode, draft.followMode == mode, { draft.followMode = mode }, Modifier.weight(1f))
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) { NumField("Follow вверх до цены (0=нет)", draft.followUpLimit) { draft.followUpLimit = it } }
+        Box(Modifier.weight(1f)) { NumField("Follow вниз до цены (0=нет)", draft.followDownLimit) { draft.followDownLimit = it } }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) { NumField("Campaign TP, USDT (0=выкл)", draft.campaignTakeProfit) { draft.campaignTakeProfit = it } }
+        Box(Modifier.weight(1f)) { NumField("Max drawdown корзины, USDT", draft.maxDrawdown) { draft.maxDrawdown = it } }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) { NumField("Стоп выше цены (0=выкл)", draft.stopAbove) { draft.stopAbove = it } }
+        Box(Modifier.weight(1f)) { NumField("Стоп ниже цены (0=выкл)", draft.stopBelow) { draft.stopBelow = it } }
+    }
+    NumField("Trailing откат, %", draft.trailingPct) { draft.trailingPct = it }
+    Ihg3Switch("Trailing TP: активация на соседнем уровне, выход по откату", draft.trailingExit) { draft.trailingExit = it }
+    Ihg3Switch("Reinvest положительного PnL в следующую flat-сессию", draft.reinvest) { draft.reinvest = it }
+    Ihg3Switch("Neutral stop при выходе цены за L/U", draft.stopInNeutral) { draft.stopInNeutral = it }
     val legNotional = draft.marginPerLeg.num(0.0) * draft.leverage.num(0.0)
     val maxLossValue = draft.maxLoss.num(0.0)
     if (legNotional > 0 && maxLossValue > 0) {

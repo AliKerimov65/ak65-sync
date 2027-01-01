@@ -157,6 +157,15 @@ object RemotePanel {
         }.onSuccess { refreshNow() }
     }
 
+    /** Read-only ответ пульта без автоматического повторного опроса и без изменения конфигурации. */
+    suspend fun postForJson(
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        body: JSONObject? = null,
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        runCatching { request(path, "POST", params, body) }
+    }
+
     private fun parseStatus(root: JSONObject): ServerStatus {
         val contours = mutableMapOf<String, JSONObject>()
         val ca = root.optJSONArray("contours") ?: JSONArray()

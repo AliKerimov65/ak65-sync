@@ -2,7 +2,7 @@ package com.cryptobot.app.engine
 
 import kotlin.math.abs
 
-/** Чек-листы только запрещают/сжимают риск; вызываются и для плана, и для каждого fill. */
+/** Предрасчёт полной сетки до выставления заявок. Hedge не уменьшает этот консервативный worst-case. */
 object Ihg3Risk {
     data class Verdict(
         val scenarioCode: Ihg3ScenarioCode,
@@ -87,5 +87,123 @@ object Ihg3Risk {
         if (c.resolvedMs > 0 || nowMs - c.createdMs < 3_600_000L) return c
         val move = if (c.side == Ihg3Side.LONG) price - c.entry else c.entry - price
         return c.copy(resolvedMs = nowMs, outcome = if (move >= c.step) "упущен потенциальный TP" else "блок сохранил от риска")
+    }
+
+    const val COST_RESERVE_SHARE = 0.10
+
+    data class Plan(
+        val legMargin: Double,
+        val baseQty: Double,
+        val riskLong: Double,
+        val riskShort: Double,
+        val budgetLong: Double,
+        val budgetShort: Double,
+        val allowedLong: Set<Int>,
+        val allowedShort: Set<Int>,
+        val note: String,
+    )
+
+    fun levels(config: Ihg3Config, lower: Double, upper: Double): List<Double> =
+        IhgFloatingGrid.levels(lower, upper, config.levels, config.gridSpacing)
+
+    fun plan(
+        config: Ihg3Config,
+        lower: Double,
+        upper: Double,
+        disasterL: Double,
+        disasterS: Double,
+        marketPrice: Double,
+        rules: Ihg3Rules,
+        sizeMultiplier: Double = 1.0,
+    ): Plan {
+        val levels = levels(config, lower, upper)
+        if (levels.size != config.levels + 1 || disasterL <= 0 || disasterS <= 0) return Plan(
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, emptySet(), emptySet(), "RISK: диапазон недоступен")
+        val longLevels = levels.indices.filter { it + 1 in levels.indices }.toSet()
+        val shortLevels = levels.indices.filter { it - 1 in levels.indices }.toSet()
+        val multiplier = sizeMultiplier.coerceIn(1.0, 10.0)
+        val margin = (config.marginPerLegUsdt.takeIf { it > 0 }
+            ?: config.paperEquityUsdt / (2.0 * config.levels.coerceAtLeast(1))) * multiplier
+        val baseQty = config.baseQtyPerLeg.coerceAtLeast(0.0) * multiplier
+
+        fun qty(price: Double, scale: Double): Double = if (baseQty > 0)
+            Ihg3Grid.roundDown(baseQty * scale, rules.qtyStep)
+        else Ihg3Grid.roundDown(margin * scale * config.leverage / price, rules.qtyStep)
+
+        fun risk(side: Ihg3Side, selected: Set<Int>, scale: Double): Double = selected.sumOf { index ->
+            val entry = levels[index]
+            val q = qty(entry, scale)
+            if (q <= 0) 0.0 else positionRisk(side, entry, q,
+                if (side == Ihg3Side.LONG) disasterL else disasterS)
+        }
+        val budgetLong = risk(Ihg3Side.LONG, longLevels, 1.0)
+        val budgetShort = risk(Ihg3Side.SHORT, shortLevels, 1.0)
+        val worst = maxOf(budgetLong, budgetShort)
+
+        if (config.autoRiskSizing) {
+            var scale = 1.0
+            if (worst > config.maxLossUsdt) {
+                var low = 0.0
+                var high = 1.0
+                repeat(24) {
+                    val middle = (low + high) / 2.0
+                    val candidate = maxOf(risk(Ihg3Side.LONG, longLevels, middle),
+                        risk(Ihg3Side.SHORT, shortLevels, middle))
+                    if (candidate <= config.maxLossUsdt) low = middle else high = middle
+                }
+                scale = low
+            }
+            val long = risk(Ihg3Side.LONG, longLevels, scale)
+            val short = risk(Ihg3Side.SHORT, shortLevels, scale)
+            val actualMargin = margin * scale
+            val actualBase = baseQty * scale
+            val validScale = scale > 0 && levels.any { price ->
+                val q = qty(price, scale)
+                q >= rules.minQty && price * q >= rules.minNotional
+            }
+            val allowed = validScale
+            val note = when {
+                !allowed -> "RISK: maxLoss недостижим даже минимальным ордером Bybit; новые входы запрещены"
+                scale < 0.999999 -> "AUTO-RISK: нога уменьшена до ${"%.4f".format(scale * 100)}% · worst-case ≤ maxLoss"
+                else -> "AUTO-RISK: полная сетка LONG/SHORT вписывается в maxLoss с учётом издержек"
+            }
+            return Plan(actualMargin, actualBase, long, short, budgetLong, budgetShort,
+                if (allowed) longLevels else emptySet(), if (allowed) shortLevels else emptySet(), note)
+        }
+
+        val allowedLong = mutableSetOf<Int>()
+        val allowedShort = mutableSetOf<Int>()
+        longLevels.sortedBy { abs(levels[it] - marketPrice) }.forEach { index ->
+            val candidate = allowedLong + index
+            if (risk(Ihg3Side.LONG, candidate, 1.0) <= config.maxLossUsdt) allowedLong += index
+        }
+        shortLevels.sortedBy { abs(levels[it] - marketPrice) }.forEach { index ->
+            val candidate = allowedShort + index
+            if (risk(Ihg3Side.SHORT, candidate, 1.0) <= config.maxLossUsdt) allowedShort += index
+        }
+        val long = risk(Ihg3Side.LONG, allowedLong, 1.0)
+        val short = risk(Ihg3Side.SHORT, allowedShort, 1.0)
+        val rejected = (longLevels.size - allowedLong.size) + (shortLevels.size - allowedShort.size)
+        return Plan(margin, baseQty, long, short, budgetLong, budgetShort, allowedLong, allowedShort,
+            if (rejected > 0) "MANUAL-RISK: ближайшие уровни сохранены, избыточных заявок отклонено $rejected; maxLoss не изменён"
+            else "MANUAL-RISK: все уровни вписываются в maxLoss с учётом издержек")
+    }
+
+    /** Убыток позиции до защитного выхода + maker вход + taker/slippage выход + 10% резерва издержек. */
+    fun positionRisk(side: Ihg3Side, entry: Double, qty: Double, stop: Double): Double {
+        if (entry <= 0 || qty <= 0 || stop <= 0) return 0.0
+        val exit = SimFillModel.takerFill(side == Ihg3Side.SHORT, stop).price
+        val gross = (if (side == Ihg3Side.LONG) exit - entry else entry - exit) * qty
+        val entryFee = entry * qty * IHG3_MAKER
+        val exitFee = exit * qty * IHG3_TAKER
+        return (-(gross - entryFee - exitFee) + (entryFee + exitFee) * COST_RESERVE_SHARE).coerceAtLeast(0.0)
+    }
+
+    /** Консервативный риск открытых и resting ног одной стороны перед новым fill. */
+    fun projectedRisk(state: Ihg3State, side: Ihg3Side): Double {
+        val stop = if (side == Ihg3Side.LONG) state.disasterL else state.disasterS
+        return state.legs.filter { !it.isLock && it.side == side && (it.openPosition || it.activeEntry) }.sumOf {
+            positionRisk(side, if (it.openPosition) it.fillPrice else it.limitPrice, it.qty, stop)
+        }
     }
 }
