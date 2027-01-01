@@ -549,7 +549,7 @@ class Ihg3V2Test {
     @Test
     fun `старая открытая сессия сохраняет LEGACY до flat и затем переходит на GCX`() {
         val open = openLeg(tp = 101.0)
-        val old = restoredState(listOf(open))
+        val old = restoredState(listOf(open)).copy(gridMode = "LONG")
         val engine = Ihg3Engine(gcxConfig("LONG"), rules, old)
         engine.start()
         engine.onSnapshot(snap(100.0, t0), t0) // restore-gap: только сверка
