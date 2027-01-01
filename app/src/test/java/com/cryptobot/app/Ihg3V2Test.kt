@@ -542,7 +542,7 @@ class Ihg3V2Test {
         assertTrue(restored.gcxInitialized)
         assertTrue(restored.legs.filter { it.gcxInitial }.isNotEmpty())
         assertEquals(engine.state.value, restored)
-        val oldJson = JSONObject(ihg3ConfigToJson(cfg)).apply { remove("gridStyle") }
+        val oldJson = JSONObject(ihg3ConfigToJson(cfg).toString()).apply { remove("gridStyle") }
         assertEquals("GCX", ihg3ConfigFromJson(oldJson).gridStyle)
     }
 
@@ -558,7 +558,7 @@ class Ihg3V2Test {
         assertTrue(preserved.openPosition)
         assertEquals(open.fillPrice, preserved.fillPrice, 0.0)
         assertEquals(IHG3_ALGORITHM, engine.state.value.algorithm)
-        engine.onSnapshot(snap(101.0, t0 + 4_000), t0 + 4_000)
+        engine.onSnapshot(snap(preserved.tpPrice, t0 + 4_000), t0 + 4_000)
         val afterTp = engine.state.value
         assertFalse("leg=${afterTp.legs.single { it.id == open.id }}, tick=${afterTp.tickError}, " +
             "scenario=${afterTp.scenario}, rounds=${afterTp.recentRounds}",
@@ -578,7 +578,13 @@ class Ihg3V2Test {
             disasterL, disasterS, 100.0, rules)
         val legacy = Ihg3Risk.plan(base.copy(gridStyle = "LEGACY"), band.lower, band.upper,
             disasterL, disasterS, 100.0, rules)
-        assertTrue(gcx.budgetLong > legacy.budgetLong)
+        val initialLevel = Ihg3Risk.levels(base, band.lower, band.upper).first { it >= 100.0 }
+        val qty = Ihg3Grid.roundDown(base.marginPerLegUsdt * base.leverage / initialLevel, rules.qtyStep)
+        val makerOnly = Ihg3Risk.positionRisk(Ihg3Side.LONG, initialLevel, qty, disasterL)
+        val actualTaker = Ihg3Risk.positionRisk(Ihg3Side.LONG,
+            SimFillModel.takerFill(true, 100.0).price, qty, disasterL, entryTaker = true)
+        assertEquals(legacy.budgetLong - makerOnly + actualTaker, gcx.budgetLong, 1e-9)
+        assertNotEquals(makerOnly, actualTaker, 0.0)
     }
 
 }
