@@ -447,7 +447,7 @@ class Ihg3V2Test {
     }
 
     private fun gcxConfig(mode: String) = config.copy(gridStyle = "GCX", gridMode = mode,
-        directionAuto = false, bandAtrMult = 0.25, maxLossUsdt = 1000.0)
+        directionAuto = false, bandAtrMult = 0.25, maxLossUsdt = 1000.0).normalized()
 
     @Test
     fun `GCX LONG создаёт стартовую позицию из marketable уровней с taker комиссией`() {
@@ -559,7 +559,10 @@ class Ihg3V2Test {
         assertEquals(open.fillPrice, preserved.fillPrice, 0.0)
         assertEquals(IHG3_ALGORITHM, engine.state.value.algorithm)
         engine.onSnapshot(snap(101.0, t0 + 4_000), t0 + 4_000)
-        assertFalse(engine.state.value.legs.single { it.id == open.id }.openPosition)
+        val afterTp = engine.state.value
+        assertFalse("leg=${afterTp.legs.single { it.id == open.id }}, tick=${afterTp.tickError}, " +
+            "scenario=${afterTp.scenario}, rounds=${afterTp.recentRounds}",
+            afterTp.legs.single { it.id == open.id }.openPosition)
         engine.onSnapshot(snap(100.0, t0 + 6_000), t0 + 6_000)
         assertEquals(IHG3_GCX_ALGORITHM, engine.state.value.algorithm)
         assertTrue(engine.state.value.legs.any { it.gcxInitial && it.openPosition })
@@ -575,7 +578,7 @@ class Ihg3V2Test {
             disasterL, disasterS, 100.0, rules)
         val legacy = Ihg3Risk.plan(base.copy(gridStyle = "LEGACY"), band.lower, band.upper,
             disasterL, disasterS, 100.0, rules)
-        assertTrue(gcx.riskLong > legacy.riskLong)
+        assertTrue(gcx.budgetLong > legacy.budgetLong)
     }
 
 }
