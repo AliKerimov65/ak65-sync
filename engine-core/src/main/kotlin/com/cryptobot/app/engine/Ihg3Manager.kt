@@ -177,7 +177,7 @@ class Ihg3Manager private constructor() {
         persister.save(engine.state.value)
         prefs.gridBotsWereRunning = engines.values.any { it.state.value.running }
         pushEvent(id, if (stopping) "STOPPING · новые входы запрещены · TP" +
-            (if (config.gridStyle == "GCX") " открытых ног" else " и снятие hedge") + " продолжаются до flat"
+            (if (engine.state.value.algorithm == IHG3_GCX_ALGORITHM) " открытых ног" else " и снятие hedge") + " продолжаются до flat"
             else "Остановлен · входы сняты · задание удалено · трафик 0")
         updatePortfolio()
     }
