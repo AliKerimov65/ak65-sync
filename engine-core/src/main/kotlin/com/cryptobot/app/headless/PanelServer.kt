@@ -378,6 +378,7 @@ object PanelServer {
                     maxDrawdownUsdt = o.optDouble("maxDrawdownUsdt", 0.0),
                     stopAbovePrice = o.optDouble("stopAbovePrice", 0.0), stopBelowPrice = o.optDouble("stopBelowPrice", 0.0),
                     stopInNeutral = o.optBoolean("stopInNeutral", false),
+                    gridStyle = o.optString("gridStyle", "GCX"),
                     algorithm = IHG3_ALGORITHM,
                 ).normalized()
                 if (mgr.addBot(cfg)) {

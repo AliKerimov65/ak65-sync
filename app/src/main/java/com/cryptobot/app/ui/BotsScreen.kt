@@ -128,7 +128,7 @@ fun BotsScreen() {
             Ihg3BotCard(config, manager, allEvents[config.id] ?: emptyList())
         }
         item {
-            BotCardBlock("＋ Новый IHG-3 бот", "Bounded Grid 3+1 · AdvisorGate · только SIM", "create",
+            BotCardBlock("＋ Новый IHG-3 бот", "GCX Fixed Grid · автонастройка до старта · только SIM", "create",
                 if (createOpen) "create" else null, { createOpen = !createOpen }, BotGreen) {
                 CreateIhg3Card(manager) { createOpen = false }
             }
@@ -147,7 +147,7 @@ private fun Ihg3CommandHeader(states: List<Ihg3State>) {
                 Column(Modifier.weight(1f)) {
                     Text("IHG-3 · ЦЕНТР УПРАВЛЕНИЯ", color = BotBlue, fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.titleSmall, letterSpacing = 0.8.sp)
-                    Text("Bounded Grid 3+1 + AdvisorGate · движок на VPS · команды с телефона", color = BotMuted,
+                    Text("GCX Fixed Grid для новых сессий · старый риск до flat · движок на VPS", color = BotMuted,
                         style = MaterialTheme.typography.bodySmall)
                 }
                 Surface(color = BotGreen.copy(alpha = 0.12f), shape = MaterialTheme.shapes.small) {
@@ -299,13 +299,13 @@ private fun Ihg3StatsHeader(states: List<Ihg3State>) {
 private fun Ihg3KernelCard(states: List<Ihg3State>, manager: Ihg3Manager) {
     val scannerStatus by manager.scanner().status.collectAsState()
     val errors = states.count { it.tickError.isNotBlank() }
-    BotCardBlock("Состояние ядра IHG-3", "FLOATING_LOG_GRID_DELTA_HEDGE · EMA20/ATR14 · Neutral/Long/Short",
+    BotCardBlock("Состояние ядра IHG-3", "GCX_FIXED_GRID_NO_HEDGE_V1 · прежние открытые сессии сохранены до flat",
         "kernel", "kernel", { }, BotBlue) {
         Text("Работают ${states.count { it.running }}/${states.size} · ошибки такта $errors · " +
             if (scannerStatus.trafficZero) "сканер T4 · трафик 0" else "заданий ${scannerStatus.tasks.size}",
             color = if (errors > 0) BotRed else BotMuted)
-        Text("LOG/LINEAR-сетка в диапазоне EMA20 ± ATR14 на закрытых 15m. Полный риск рассчитывается до заявок; " +
-            "Follow только на flat. Hedge открывается на чистый дисбаланс, а защитные лимиты закрывают риск без автоперезапуска.",
+        Text("Новые сессии: фиксированный диапазон по закрытым 15m, стартовая LONG/SHORT-позиция с taker-учётом, " +
+            "положительный нетто уровня и отсутствие delta-hedge. Защитные лимиты закрывают риск без автоперезапуска.",
             color = BotMuted, style = MaterialTheme.typography.bodySmall)
     }
 }
@@ -395,14 +395,15 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
             Surface(color = IhgPanel, shape = RoundedCornerShape(14.dp)) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("ПЛАВАЮЩИЙ ДИАПАЗОН", color = IhgMuted, modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.labelSmall)
+                        Text(if (state.algorithm == IHG3_GCX_ALGORITHM) "ФИКСИРОВАННЫЙ GCX-ДИАПАЗОН" else "ПЛАВАЮЩИЙ ДИАПАЗОН · LEGACY",
+                            color = IhgMuted, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                         Ihg3Badge(config.gridSpacing, IhgAccent)
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth()) {
                         Ihg3Value("НИЖНЯЯ L", pf(state.anchorL), IhgAccent, Modifier.weight(1f), alignStart = true)
-                        Ihg3Value("ЦЕНТР EMA20", pf(state.bandCenter), IhgText, Modifier.weight(1f), alignStart = true)
+                        Ihg3Value(if (state.algorithm == IHG3_GCX_ALGORITHM) "ЦЕНТР L/U" else "ЦЕНТР EMA20",
+                            pf(state.bandCenter), IhgText, Modifier.weight(1f), alignStart = true)
                         Ihg3Value("ВЕРХНЯЯ U", pf(state.anchorS), IhgCoral, Modifier.weight(1f), alignStart = true)
                     }
                     Spacer(Modifier.height(6.dp))
@@ -489,10 +490,14 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                                 style = MaterialTheme.typography.bodySmall)
                             Text("Пик корзины ${usd(state.campaignPeakPnl)} · max DD ${config.maxDrawdownUsdt} · campaign TP ${config.campaignTakeProfitUsdt}",
                                 color = IhgMuted, style = MaterialTheme.typography.bodySmall)
-                            Text("Пробой ${pf(state.disasterL)}…${pf(state.disasterS)} · 3 закрытые 1m",
+                            Text("Стоп-границы ${pf(state.disasterL)}…${pf(state.disasterS)}" +
+                                if (state.algorithm == IHG3_GCX_ALGORITHM) " · без breakout-hedge" else " · 3 закрытые 1m",
                                 color = IhgMuted, style = MaterialTheme.typography.bodySmall)
-                            Text("Hedge ${state.lockSide ?: "нет"} · armed=${state.lockArmed} · 15m=${state.stable15m} · " +
-                                (if (state.stopping) "STOPPING" else if (state.recoveryLegacy) "RECOVERY" else "ACTIVE"),
+                            Text(if (state.algorithm == IHG3_GCX_ALGORITHM)
+                                "Hedge отключён · стартовая позиция=${state.gcxInitialized} · " +
+                                    (if (state.stopping) "STOPPING" else "ACTIVE")
+                                else "Hedge ${state.lockSide ?: "нет"} · armed=${state.lockArmed} · 15m=${state.stable15m} · " +
+                                    (if (state.stopping) "STOPPING" else if (state.recoveryLegacy) "RECOVERY" else "ACTIVE"),
                                 color = IhgMuted, style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -634,6 +639,15 @@ private fun Ihg3AdvisorPanel(config: Ihg3Config, manager: Ihg3Manager, state: Ih
                     "SHORT ${"%.2f".format(a.optDouble("riskShort"))} USDT · проект " +
                     (if (a.optBoolean("proposalValid")) "численно валиден" else "только для просмотра"),
                     color = IhgAmber, maxLines = 4, style = MaterialTheme.typography.bodySmall)
+                a.optJSONObject("gcx")?.let { g ->
+                    Text("Предстартовый GCX-расчёт: стартовых ордеров ${g.optInt("initialOrders")} · " +
+                        "Q ${"%.8f".format(g.optDouble("initialQty"))} · номинал ${"%.2f".format(g.optDouble("initialNotionalUsdt"))} USDT · " +
+                        "маржа ${"%.2f".format(g.optDouble("initialMarginUsdt"))} USDT",
+                        color = IhgText, maxLines = 5, style = MaterialTheme.typography.bodySmall)
+                    Text("Минимальный нетто уровня ${"%.4f".format(g.optDouble("minCycleNetUsdt"))} USDT · ${g.optString("reason")}",
+                        color = if (g.optBoolean("valid")) IhgAccent else IhgCoral,
+                        maxLines = 5, style = MaterialTheme.typography.bodySmall)
+                }
                 jsonStrings(a, "changes").forEach {
                     Text("Было → Предложено: $it", color = IhgAccent, maxLines = 4,
                         style = MaterialTheme.typography.bodySmall)
@@ -758,9 +772,11 @@ private fun Ihg3SideCard(state: Ihg3State, side: Ihg3Side, config: Ihg3Config) {
                 val entry = if (leg.openPosition) leg.fillPrice else leg.limitPrice
                 val notional = entry * leg.qty
                 val margin = notional / (state.sessionLeverage.takeIf { it > 0 } ?: config.leverage)
-                val expectedNet = Ihg3Grid.economicRoundNet(side, entry, leg.tpPrice, leg.qty)
-                Text("L${leg.level + 1} · ${leg.status} · вход ${pf(entry)} · TP ${pf(leg.tpPrice)} · Q ${"%.8f".format(leg.qty)}",
-                    color = if (leg.openPosition) IhgAmber else IhgMuted, style = MaterialTheme.typography.labelSmall)
+                val expectedNet = if (state.algorithm == IHG3_GCX_ALGORITHM)
+                    Ihg3Gcx.cycleNet(side, entry, leg.tpPrice, leg.qty, leg.gcxInitial)
+                    else Ihg3Grid.economicRoundNet(side, entry, leg.tpPrice, leg.qty)
+                Text("L${leg.level + 1} · ${leg.status}${if (leg.gcxInitial) " · TAKER СТАРТ" else ""} · вход ${pf(entry)} · TP ${pf(leg.tpPrice)} · Q ${"%.8f".format(leg.qty)}",
+                    color = if (leg.openPosition) IhgAmber else IhgMuted, maxLines = 2, style = MaterialTheme.typography.labelSmall)
                 Text("номинал ${"%.2f".format(notional)} · маржа ${"%.2f".format(margin)} USDT · " +
                     "TP нетто ≈${"%.2f".format(expectedNet)} USDT",
                     color = IhgMuted, style = MaterialTheme.typography.labelSmall)
@@ -775,8 +791,12 @@ private fun Ihg3LockCard(state: Ihg3State) {
     val leg = side?.let { state.openLockLeg(it) }
     Surface(color = IhgPanel, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, IhgStroke)) {
         Column(Modifier.padding(10.dp)) {
-            Text("DELTA-HEDGE", fontWeight = FontWeight.Bold, color = IhgAccent)
-            if (side == null || leg == null) {
+            Text(if (state.algorithm == IHG3_GCX_ALGORITHM) "GCX · БЕЗ DELTA-HEDGE" else "DELTA-HEDGE · LEGACY",
+                fontWeight = FontWeight.Bold, color = IhgAccent)
+            if (state.algorithm == IHG3_GCX_ALGORITHM) {
+                Text("Не используется. Убыточные серии taker hedge/unwind в новую сессию не переносятся; остаются только grid-TP и заданные защитные стопы.",
+                    color = IhgMuted, maxLines = 4, style = MaterialTheme.typography.bodySmall)
+            } else if (side == null || leg == null) {
                 Text("Нет. После трёх 1m за порогом откроется только на чистый дисбаланс LONG−SHORT.",
                     color = IhgMuted, style = MaterialTheme.typography.bodySmall)
             } else {
@@ -795,6 +815,7 @@ private fun BotGold() = Color(0xFFF7A600)
 
 private class Ihg3Draft(private val original: Ihg3Config) {
     var symbol by mutableStateOf(original.symbol)
+    var gridStyle by mutableStateOf(original.gridStyle)
     var gridMode by mutableStateOf(original.gridMode)
     var directionAuto by mutableStateOf(original.directionAuto)
     var equity by mutableStateOf(original.paperEquityUsdt.toString())
@@ -835,7 +856,7 @@ private class Ihg3Draft(private val original: Ihg3Config) {
         trailingExit = trailingExit, trailingPct = trailingPct.num(0.5), reinvest = reinvest,
         campaignTakeProfitUsdt = campaignTakeProfit.num(0.0), maxDrawdownUsdt = maxDrawdown.num(0.0),
         stopAbovePrice = stopAbove.num(0.0), stopBelowPrice = stopBelow.num(0.0),
-        stopInNeutral = stopInNeutral, algorithm = IHG3_ALGORITHM,
+        stopInNeutral = stopInNeutral, gridStyle = gridStyle, algorithm = original.algorithm,
     ).normalized()
 }
 private fun String.num(fallback: Double) = replace(",", ".").toDoubleOrNull() ?: fallback
@@ -881,21 +902,27 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
         }
         Spacer(Modifier.height(6.dp))
     }
-    Text("Диапазон C=EMA20(15m), A=ATR14(15m), L=C−mA, U=C+mA. LOG/LINEAR задаёт геометрию уровней; " +
-        "TP — соседний уровень с положительным нетто после издержек. Риск полной сетки рассчитывается до заявок.",
-        color = IhgMuted, style = MaterialTheme.typography.bodySmall)
+    Text(if (draft.gridStyle == "GCX")
+        "GCX FIXED GRID: фактические экстремумы закрытых 15m + ATR-буфер. LONG/SHORT создают стартовую позицию " +
+        "из marketable уровней с taker-издержками; диапазон не переносится, delta-hedge отсутствует. TP — соседний уровень с положительным нетто."
+        else "Прежняя сессия: диапазон C=EMA20(15m), A=ATR14(15m), L=C−mA, U=C+mA. " +
+        "Открытый риск сохраняется до естественного flat; новые сессии используют GCX.",
+        color = IhgMuted, maxLines = 6, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(6.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf("NEUTRAL", "LONG", "SHORT").forEach { mode ->
             Ihg3Segment(mode, draft.gridMode == mode, { draft.gridMode = mode }, Modifier.weight(1f))
         }
     }
-    Ihg3Switch("AUTO-направление по закрытым 1H/4H с защитным WAIT", draft.directionAuto) {
+    Ihg3Switch(if (draft.gridStyle == "GCX") "Необязательный AUTO-фильтр направления 1H/4H"
+        else "AUTO-направление по закрытым 1H/4H с защитным WAIT", draft.directionAuto) {
         draft.directionAuto = it
     }
     if (draft.directionAuto) Text("Выбор LONG/SHORT/NEUTRAL выше — стартовый режим до первого AUTO-расчёта. " +
-        "Смена фактической сессии только на flat; при нехватке данных новые входы запрещены.",
+        "Смена фактической сессии только на flat; при нехватке данных новые входы запрещены. Это фильтр, а не доказанный прогноз прибыли.",
         color = IhgMuted, maxLines = 5, style = MaterialTheme.typography.bodySmall)
+    else if (draft.gridStyle == "GCX") Text("Без AUTO-фильтра режим остаётся ручным; автонастройка рассчитывает диапазон, N, стартовую позицию и издержки, но не угадывает направление.",
+        color = IhgMuted, maxLines = 4, style = MaterialTheme.typography.bodySmall)
     Spacer(Modifier.height(6.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("LOG", "LINEAR").forEach { spacing ->
@@ -922,8 +949,8 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
         Box(Modifier.weight(1f)) { NumField("Интервалы N (2–20)", draft.levels) { draft.levels = it } }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.weight(1f)) { NumField("Границы, ×ATR (0,5–5)", draft.bandAtr) { draft.bandAtr = it } }
-        Box(Modifier.weight(1f)) { NumField("Пробой за L/U, ×ATR", draft.breakoutAtr) { draft.breakoutAtr = it } }
+        Box(Modifier.weight(1f)) { NumField(if (draft.gridStyle == "GCX") "ATR-буфер диапазона ×" else "Границы, ×ATR", draft.bandAtr) { draft.bandAtr = it } }
+        Box(Modifier.weight(1f)) { NumField("Стоп за L/U, ×ATR", draft.breakoutAtr) { draft.breakoutAtr = it } }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) { NumField("Цена активации (0=сразу)", draft.activation) { draft.activation = it } }
@@ -931,16 +958,22 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
     }
     NumField("Дневной лимит убытка, %", draft.dailyLoss) { draft.dailyLoss = it }
     Spacer(Modifier.height(6.dp))
-    Text("Follow диапазона: без принудительного закрытия позиций и без торговой комиссии за перенос.",
-        color = IhgMuted, style = MaterialTheme.typography.bodySmall)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf("OFF", "FLAT_ONLY").forEach { mode ->
-            Ihg3Segment(mode, draft.followMode == mode, { draft.followMode = mode }, Modifier.weight(1f))
+    if (draft.gridStyle == "GCX") {
+        draft.followMode = "OFF"
+        Text("Диапазон FIXED/OFF: перенос и платное закрытие ради recenter отключены.",
+            color = IhgMuted, style = MaterialTheme.typography.bodySmall)
+    } else {
+        Text("Follow диапазона: без принудительного закрытия позиций и без торговой комиссии за перенос.",
+            color = IhgMuted, style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("OFF", "FLAT_ONLY").forEach { mode ->
+                Ihg3Segment(mode, draft.followMode == mode, { draft.followMode = mode }, Modifier.weight(1f))
+            }
         }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.weight(1f)) { NumField("Follow вверх до цены (0=нет)", draft.followUpLimit) { draft.followUpLimit = it } }
-        Box(Modifier.weight(1f)) { NumField("Follow вниз до цены (0=нет)", draft.followDownLimit) { draft.followDownLimit = it } }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f)) { NumField("Follow вверх до цены (0=нет)", draft.followUpLimit) { draft.followUpLimit = it } }
+            Box(Modifier.weight(1f)) { NumField("Follow вниз до цены (0=нет)", draft.followDownLimit) { draft.followDownLimit = it } }
+        }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.weight(1f)) { NumField("Campaign TP, USDT (0=выкл)", draft.campaignTakeProfit) { draft.campaignTakeProfit = it } }
@@ -975,7 +1008,7 @@ private fun Ihg3Fields(draft: Ihg3Draft, includeSymbol: Boolean, availableSymbol
 
 @Composable
 private fun CreateIhg3Card(manager: Ihg3Manager, onDone: () -> Unit) {
-    val draft = remember { Ihg3Draft(Ihg3Config("", "BTCUSDT")) }
+    val draft = remember { Ihg3Draft(Ihg3Config("", "BTCUSDT", gridStyle = "GCX")) }
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }

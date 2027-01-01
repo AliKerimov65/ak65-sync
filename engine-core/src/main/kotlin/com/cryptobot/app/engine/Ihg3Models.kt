@@ -7,10 +7,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
 
-/** FLOATING LOG GRID + DELTA HEDGE: нейтральная сетка с плавающим EMA/ATR-диапазоном. */
+/** IHG: GCX-style фиксированная сетка для новых сессий; прежний контур только до flat открытого риска. */
 const val IHG3_CONFIG_SCHEMA = 1
 const val IHG3_SCHEMA = 3
 const val IHG3_ALGORITHM = "FLOATING_LOG_GRID_DELTA_HEDGE"
+const val IHG3_GCX_ALGORITHM = "GCX_FIXED_GRID_NO_HEDGE_V1"
 const val IHG3_LEGACY_ALGORITHM = "FIXED_HEDGE_GRID_LOCK"
 const val IHG3_MAKER = 0.0002
 const val IHG3_TAKER = 0.00055
@@ -85,6 +86,8 @@ data class Ihg3Config(
     val stopAbovePrice: Double = 0.0,
     val stopBelowPrice: Double = 0.0,
     val stopInNeutral: Boolean = false,
+    /** GCX = новая фиксированная сетка; LEGACY = только сохранение прежней открытой сессии. */
+    val gridStyle: String = "LEGACY",
     val algorithm: String = IHG3_ALGORITHM,
 ) {
     fun normalized(): Ihg3Config = copy(
@@ -108,7 +111,7 @@ data class Ihg3Config(
         gridStepPct = gridStepPct.coerceIn(0.3, 20.0),
         basketTargetPct = basketTargetPct.coerceIn(0.01, 20.0),
         gridMode = gridMode.uppercase().let { if (it in setOf("NEUTRAL", "LONG", "SHORT")) it else "NEUTRAL" },
-        bandAtrMult = bandAtrMult.coerceIn(0.5, 5.0), breakoutAtrMult = breakoutAtrMult.coerceIn(0.1, 2.0),
+        bandAtrMult = bandAtrMult.coerceIn(0.1, 5.0), breakoutAtrMult = breakoutAtrMult.coerceIn(0.1, 2.0),
         activationPrice = activationPrice.coerceAtLeast(0.0), maxLossUsdt = maxLossUsdt.coerceIn(1.0, 1_000_000.0),
         gridSpacing = gridSpacing.uppercase().let { if (it in setOf("LOG", "LINEAR")) it else "LOG" },
         followMode = followMode.uppercase().let { if (it in setOf("OFF", "FLAT_ONLY")) it else "FLAT_ONLY" },
@@ -117,7 +120,8 @@ data class Ihg3Config(
         campaignTakeProfitUsdt = campaignTakeProfitUsdt.coerceIn(0.0, 1_000_000.0),
         maxDrawdownUsdt = maxDrawdownUsdt.coerceIn(0.0, 1_000_000.0),
         stopAbovePrice = stopAbovePrice.coerceAtLeast(0.0), stopBelowPrice = stopBelowPrice.coerceAtLeast(0.0),
-        algorithm = IHG3_ALGORITHM,
+        gridStyle = gridStyle.uppercase().let { if (it == "GCX") "GCX" else "LEGACY" },
+        algorithm = if (gridStyle.uppercase() == "GCX") IHG3_GCX_ALGORITHM else IHG3_ALGORITHM,
     )
 }
 
@@ -265,6 +269,8 @@ data class Ihg3Leg(
     val trailingArmed: Boolean = false,
     val trailingExtreme: Double = 0.0,
     val trailingStopPrice: Double = 0.0,
+    /** Стартовый marketable уровень LONG/SHORT GCX: исполнение и комиссия taker. */
+    val gcxInitial: Boolean = false,
 ) {
     val activeEntry: Boolean get() = status == Ihg3LegStatus.PLANNED || status == Ihg3LegStatus.PLACED
     val openPosition: Boolean get() = status == Ihg3LegStatus.FILLED || status == Ihg3LegStatus.TP_PLACED
@@ -438,6 +444,8 @@ data class Ihg3State(
     val autoTargetMode: String = "",
     val autoEntriesAllowed: Boolean = true,
     val autoDirectionReason: String = "",
+    /** Стартовая GCX-позиция создаётся один раз на сессию, а не заново после каждого flat. */
+    val gcxInitialized: Boolean = false,
 ) {
     fun legsOf(side: Ihg3Side) = legs.filter { it.side == side }
     fun activeLegs(side: Ihg3Side) = legsOf(side).filter { it.activeEntry || it.openPosition }
@@ -524,10 +532,11 @@ fun ihg3ConfigToJson(c: Ihg3Config): JSONObject = JSONObject().apply {
     put("trailingExit", c.trailingExit); put("trailingPct", c.trailingPct); put("reinvest", c.reinvest)
     put("campaignTakeProfitUsdt", c.campaignTakeProfitUsdt); put("maxDrawdownUsdt", c.maxDrawdownUsdt)
     put("stopAbovePrice", c.stopAbovePrice); put("stopBelowPrice", c.stopBelowPrice); put("stopInNeutral", c.stopInNeutral)
+    put("gridStyle", c.gridStyle)
     put("algorithm", c.algorithm)
 }
 
-fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
+fun ihg3ConfigFromJson(o: JSONObject, defaultGridStyle: String = "GCX"): Ihg3Config {
     require(o.optInt("schema", 0) == IHG3_CONFIG_SCHEMA) { "legacy IHG config rejected" }
     return Ihg3Config(
         id = o.getString("id"), symbol = o.getString("symbol"),
@@ -557,6 +566,7 @@ fun ihg3ConfigFromJson(o: JSONObject): Ihg3Config {
         maxDrawdownUsdt = o.finiteDouble("maxDrawdownUsdt", 0.0),
         stopAbovePrice = o.finiteDouble("stopAbovePrice", 0.0), stopBelowPrice = o.finiteDouble("stopBelowPrice", 0.0),
         stopInNeutral = o.optBoolean("stopInNeutral", false),
+        gridStyle = o.optString("gridStyle", defaultGridStyle),
         algorithm = o.optString("algorithm", ""),
     ).normalized()
 }
@@ -569,6 +579,7 @@ fun Ihg3Leg.toJson(): JSONObject = JSONObject().apply {
     put("closedMs", closedMs); put("entryFee", entryFee); put("netPnl", netPnl); put("clientOrderId", clientOrderId)
     put("mfePrice", mfePrice); put("maePrice", maePrice); put("riskUsdt", riskUsdt)
     put("trailingArmed", trailingArmed); put("trailingExtreme", trailingExtreme); put("trailingStopPrice", trailingStopPrice)
+    put("gcxInitial", gcxInitial)
 }
 
 fun ihg3LegFromJson(o: JSONObject): Ihg3Leg = Ihg3Leg(
@@ -582,6 +593,7 @@ fun ihg3LegFromJson(o: JSONObject): Ihg3Leg = Ihg3Leg(
     mfePrice = o.finiteDouble("mfePrice"), maePrice = o.finiteDouble("maePrice"), riskUsdt = o.finiteDouble("riskUsdt"),
     trailingArmed = o.optBoolean("trailingArmed", false), trailingExtreme = o.finiteDouble("trailingExtreme"),
     trailingStopPrice = o.finiteDouble("trailingStopPrice"),
+    gcxInitial = o.optBoolean("gcxInitial", false),
 )
 
 private fun Ihg3Round.toJson(): JSONObject = JSONObject().apply {
@@ -673,7 +685,7 @@ fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("statisticsBaseFeesPaid", s.statisticsBaseFeesPaid); put("statisticsBaseFundingPnl", s.statisticsBaseFundingPnl)
     put("statisticsResetMs", s.statisticsResetMs)
     put("autoTargetMode", s.autoTargetMode); put("autoEntriesAllowed", s.autoEntriesAllowed)
-    put("autoDirectionReason", s.autoDirectionReason)
+    put("autoDirectionReason", s.autoDirectionReason); put("gcxInitialized", s.gcxInitialized)
     put("runner", s.runner?.toJson() ?: JSONObject.NULL)
 }.toString()
 
@@ -771,6 +783,7 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
         statisticsResetMs = o.optLong("statisticsResetMs"),
         autoTargetMode = o.optString("autoTargetMode"), autoEntriesAllowed = o.optBoolean("autoEntriesAllowed", true),
         autoDirectionReason = o.optString("autoDirectionReason"),
+        gcxInitialized = o.optBoolean("gcxInitialized", false),
         runner = ihg3RunnerFromJson(o.optJSONObject("runner")),
     )
     return parsed

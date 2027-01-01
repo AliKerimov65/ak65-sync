@@ -446,4 +446,136 @@ class Ihg3V2Test {
         assertTrue(json.getJSONObject("proposedConfig").has("directionAuto"))
     }
 
+    private fun gcxConfig(mode: String) = config.copy(gridStyle = "GCX", gridMode = mode,
+        directionAuto = false, bandAtrMult = 0.25, maxLossUsdt = 1000.0)
+
+    @Test
+    fun `GCX LONG создаёт стартовую позицию из marketable уровней с taker комиссией`() {
+        val engine = started(gcxConfig("LONG"))
+        val state = engine.state.value
+        val initial = state.legs.filter { it.gcxInitial }
+        assertEquals(IHG3_GCX_ALGORITHM, state.algorithm)
+        assertTrue(state.gcxInitialized)
+        assertTrue(initial.isNotEmpty())
+        assertTrue(initial.all { it.openPosition && it.side == Ihg3Side.LONG })
+        initial.forEach {
+            assertEquals(it.fillPrice * it.qty * IHG3_TAKER, it.entryFee, 1e-9)
+            assertTrue(it.fillPrice > 100.0)
+        }
+        assertTrue(state.legs.any { it.activeEntry && !it.gcxInitial })
+        assertNull(state.lockSide)
+    }
+
+    @Test
+    fun `GCX SHORT зеркален а Neutral не создаёт стартовую позицию`() {
+        val short = started(gcxConfig("SHORT")).state.value
+        val initial = short.legs.filter { it.gcxInitial }
+        assertTrue(initial.isNotEmpty())
+        assertTrue(initial.all { it.openPosition && it.side == Ihg3Side.SHORT })
+        initial.forEach {
+            assertEquals(it.fillPrice * it.qty * IHG3_TAKER, it.entryFee, 1e-9)
+            assertTrue(it.fillPrice < 100.0)
+        }
+        val neutral = started(gcxConfig("NEUTRAL")).state.value
+        assertTrue(neutral.legs.none { it.openPosition })
+        assertTrue(neutral.legs.none { it.gcxInitial })
+        assertTrue(neutral.legs.any { it.activeEntry && it.side == Ihg3Side.LONG })
+        assertTrue(neutral.legs.any { it.activeEntry && it.side == Ihg3Side.SHORT })
+    }
+
+    @Test
+    fun `GCX стартовая позиция создаётся один раз а диапазон не переносится`() {
+        val engine = started(gcxConfig("LONG"))
+        val initial = engine.state.value.legs.filter { it.gcxInitial }
+        val before = engine.state.value
+        val highestTp = initial.maxOf { it.tpPrice }
+        engine.onSnapshot(snap(highestTp, t0 + 2_000), t0 + 2_000)
+        val after = engine.state.value
+        assertTrue(initial.all { id -> after.legs.single { it.id == id.id }.openPosition.not() })
+        assertEquals(initial.size, after.tradeEvents.count { it.type == Ihg3TradeEventType.ENTRY || it.type == Ihg3TradeEventType.ADD })
+        assertTrue(after.legs.none { it.gcxInitial && it.openPosition })
+        assertEquals(before.anchorL, after.anchorL, 0.0)
+        assertEquals(before.anchorS, after.anchorS, 0.0)
+        assertTrue(after.recentRounds.isNotEmpty())
+        assertTrue(after.recentRounds.all { it.component == "GRID" })
+        assertNull(after.lockSide)
+    }
+
+    @Test
+    fun `GCX защитный стоп закрывает риск без автоперезапуска и hedge`() {
+        val engine = started(gcxConfig("LONG").copy(stopBelowPrice = 99.0))
+        assertTrue(engine.state.value.legs.any { it.openPosition })
+        engine.onSnapshot(snap(98.0, t0 + 2_000), t0 + 2_000)
+        val state = engine.state.value
+        assertFalse(state.running)
+        assertTrue(state.migrationNote.contains("PRICE_STOP_BELOW"))
+        assertTrue(state.legs.none { it.openPosition })
+        assertTrue(state.recentRounds.all { it.component != "HEDGE" })
+        assertNull(state.lockSide)
+    }
+
+    @Test
+    fun `GCX советник показывает стартовую позицию нетто и не повышает риск`() {
+        val state = Ihg3State(botId = "b", symbol = "BTCUSDT", equity = 1000.0)
+        val cfg = gcxConfig("LONG")
+        val advice = Ihg3Advisor.analyze(cfg, state, snap(100.0, t0))
+        assertTrue(advice.proposalValid)
+        assertTrue(advice.entriesAllowed)
+        val preview = requireNotNull(advice.gcx)
+        assertTrue(preview.initialOrders > 0)
+        assertTrue(preview.initialNotionalUsdt > 0)
+        assertTrue(preview.minCycleNetUsdt > 0)
+        assertEquals("OFF", advice.proposedConfig.followMode)
+        assertFalse(advice.proposedConfig.directionAuto)
+        assertEquals(cfg.maxLossUsdt, advice.proposedConfig.maxLossUsdt, 0.0)
+        assertEquals(cfg.leverage, advice.proposedConfig.leverage)
+        assertFalse(advice.toJson().getBoolean("executionAllowed"))
+        assertEquals(advice.proposedConfig, ihg3ConfigFromJson(ihg3ConfigToJson(advice.proposedConfig)))
+    }
+
+    @Test
+    fun `GCX сериализует стартовый признак и однократную инициализацию`() {
+        val cfg = gcxConfig("LONG")
+        assertEquals(cfg, ihg3ConfigFromJson(ihg3ConfigToJson(cfg)))
+        val engine = started(cfg)
+        val restored = ihg3StateFromJson(ihg3StateToJson(engine.state.value))
+        assertTrue(restored.gcxInitialized)
+        assertTrue(restored.legs.filter { it.gcxInitial }.isNotEmpty())
+        assertEquals(engine.state.value, restored)
+        val oldJson = JSONObject(ihg3ConfigToJson(cfg)).apply { remove("gridStyle") }
+        assertEquals("GCX", ihg3ConfigFromJson(oldJson).gridStyle)
+    }
+
+    @Test
+    fun `старая открытая сессия сохраняет LEGACY до flat и затем переходит на GCX`() {
+        val open = openLeg(tp = 101.0)
+        val old = restoredState(listOf(open))
+        val engine = Ihg3Engine(gcxConfig("LONG"), rules, old)
+        engine.start()
+        engine.onSnapshot(snap(100.0, t0), t0) // restore-gap: только сверка
+        engine.onSnapshot(snap(100.0, t0 + 2_000), t0 + 2_000)
+        val preserved = engine.state.value.legs.single { it.id == open.id }
+        assertTrue(preserved.openPosition)
+        assertEquals(open.fillPrice, preserved.fillPrice, 0.0)
+        assertEquals(IHG3_ALGORITHM, engine.state.value.algorithm)
+        engine.onSnapshot(snap(101.0, t0 + 4_000), t0 + 4_000)
+        assertFalse(engine.state.value.legs.single { it.id == open.id }.openPosition)
+        engine.onSnapshot(snap(100.0, t0 + 6_000), t0 + 6_000)
+        assertEquals(IHG3_GCX_ALGORITHM, engine.state.value.algorithm)
+        assertTrue(engine.state.value.legs.any { it.gcxInitial && it.openPosition })
+    }
+
+    @Test
+    fun `GCX риск плана учитывает taker стартовых уровней`() {
+        val base = config.copy(gridMode = "LONG", bandAtrMult = 0.25)
+        val band = Ihg3Gcx.band(band15m(t0), 100.0, 0.25)!!
+        val disasterL = band.lower - 0.5 * band.atr
+        val disasterS = band.upper + 0.5 * band.atr
+        val gcx = Ihg3Risk.plan(base.copy(gridStyle = "GCX"), band.lower, band.upper,
+            disasterL, disasterS, 100.0, rules)
+        val legacy = Ihg3Risk.plan(base.copy(gridStyle = "LEGACY"), band.lower, band.upper,
+            disasterL, disasterS, 100.0, rules)
+        assertTrue(gcx.riskLong > legacy.riskLong)
+    }
+
 }

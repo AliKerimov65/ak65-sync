@@ -2,6 +2,7 @@ package com.cryptobot.app
 
 import com.cryptobot.app.data.Candle
 import com.cryptobot.app.engine.IHG3_ALGORITHM
+import com.cryptobot.app.engine.IHG3_GCX_ALGORITHM
 import com.cryptobot.app.engine.Ihg3Grid
 import com.cryptobot.app.engine.Ihg3Rules
 import com.cryptobot.app.engine.Ihg3Side
@@ -15,6 +16,7 @@ import com.cryptobot.app.research.ProfitabilityReport
 import com.cryptobot.app.research.ReplayCursor
 import com.cryptobot.app.research.ReplayHistory
 import com.cryptobot.app.research.aggregateClosed
+import com.cryptobot.app.research.replayIhg
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -86,5 +88,19 @@ class ProfitabilityLabTest {
         assertEquals(100.0, leg.tpPrice, 1e-12)
         assertTrue(leg.riskUsdt > 0)
         assertEquals(0.05, Ihg3Grid.maxBoundaryLoss(100.0, 0.1, 2, 0.5), 1e-12)
+    }
+
+    @Test
+    fun `GCX replay использует то же ядро и не создаёт hedge записей`() {
+        val bars = (0 until 2_400).map { i ->
+            val price = 100.0 + 3.0 * kotlin.math.sin(i / 35.0) + 0.4 * kotlin.math.sin(i / 7.0)
+            Candle(t0 + i * 60_000L, price, price + 0.08, price - 0.08, price, 100.0)
+        }
+        val result = replayIhg("BTCUSDT", ReplayHistory(bars, emptyList()),
+            Ihg3Rules(tickSize = 0.01, qtyStep = 0.001), 2.0, 1000.0, "GCX")
+        assertEquals(IHG3_GCX_ALGORITHM, result.state.algorithm)
+        assertTrue(result.state.gcxInitialized)
+        assertTrue(result.trades.all { it.component != "HEDGE" })
+        assertTrue(result.state.legs.none { it.isLock && it.openPosition })
     }
 }

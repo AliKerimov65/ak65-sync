@@ -131,10 +131,13 @@ object Ihg3Risk {
         else Ihg3Grid.roundDown(margin * scale * config.leverage / price, rules.qtyStep)
 
         fun risk(side: Ihg3Side, selected: Set<Int>, scale: Double): Double = selected.sumOf { index ->
-            val entry = levels[index]
-            val q = qty(entry, scale)
+            val limit = levels[index]
+            val initialTaker = config.gridStyle == "GCX" &&
+                ((side == Ihg3Side.LONG && limit >= marketPrice) || (side == Ihg3Side.SHORT && limit <= marketPrice))
+            val entry = if (initialTaker) SimFillModel.takerFill(side == Ihg3Side.LONG, marketPrice).price else limit
+            val q = qty(limit, scale)
             if (q <= 0) 0.0 else positionRisk(side, entry, q,
-                if (side == Ihg3Side.LONG) disasterL else disasterS)
+                if (side == Ihg3Side.LONG) disasterL else disasterS, entryTaker = initialTaker)
         }
         val budgetLong = risk(Ihg3Side.LONG, longLevels, 1.0)
         val budgetShort = risk(Ihg3Side.SHORT, shortLevels, 1.0)
@@ -190,11 +193,11 @@ object Ihg3Risk {
     }
 
     /** Убыток позиции до защитного выхода + maker вход + taker/slippage выход + 10% резерва издержек. */
-    fun positionRisk(side: Ihg3Side, entry: Double, qty: Double, stop: Double): Double {
+    fun positionRisk(side: Ihg3Side, entry: Double, qty: Double, stop: Double, entryTaker: Boolean = false): Double {
         if (entry <= 0 || qty <= 0 || stop <= 0) return 0.0
         val exit = SimFillModel.takerFill(side == Ihg3Side.SHORT, stop).price
         val gross = (if (side == Ihg3Side.LONG) exit - entry else entry - exit) * qty
-        val entryFee = entry * qty * IHG3_MAKER
+        val entryFee = entry * qty * (if (entryTaker) IHG3_TAKER else IHG3_MAKER)
         val exitFee = exit * qty * IHG3_TAKER
         return (-(gross - entryFee - exitFee) + (entryFee + exitFee) * COST_RESERVE_SHARE).coerceAtLeast(0.0)
     }
@@ -203,7 +206,7 @@ object Ihg3Risk {
     fun projectedRisk(state: Ihg3State, side: Ihg3Side): Double {
         val stop = if (side == Ihg3Side.LONG) state.disasterL else state.disasterS
         return state.legs.filter { !it.isLock && it.side == side && (it.openPosition || it.activeEntry) }.sumOf {
-            positionRisk(side, if (it.openPosition) it.fillPrice else it.limitPrice, it.qty, stop)
+            positionRisk(side, if (it.openPosition) it.fillPrice else it.limitPrice, it.qty, stop, it.gcxInitial)
         }
     }
 }

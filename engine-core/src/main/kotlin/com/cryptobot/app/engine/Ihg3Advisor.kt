@@ -19,6 +19,7 @@ data class Ihg3Advice(
     val entriesAllowed: Boolean = false,
     val proposalValid: Boolean = false,
     val changes: List<String> = emptyList(),
+    val gcx: Ihg3Gcx.Preview? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("source", "LOCAL_DETERMINISTIC")
@@ -30,6 +31,7 @@ data class Ihg3Advice(
         put("regimeMode", regimeMode); put("regimeReason", regimeReason)
         put("entriesAllowed", entriesAllowed); put("proposalValid", proposalValid)
         put("changes", JSONArray(changes))
+        gcx?.let { put("gcx", it.toJson()) }
         put("executionAllowed", false)
     }
 }
@@ -37,6 +39,7 @@ data class Ihg3Advice(
 object Ihg3Advisor {
     fun analyze(config: Ihg3Config, state: Ihg3State, snapshot: Ihg3Snapshot?): Ihg3Advice {
         val cfg = config.normalized()
+        if (cfg.gridStyle == "GCX") return analyzeGcx(cfg, state, snapshot)
         val rules = snapshot?.rules ?: Ihg3Rules()
         val nowMs = snapshot?.priceAtMs ?: state.lastPriceMs
         val closed15m = snapshot?.candles15m?.filter { it.startTime + 900_000L <= nowMs }.orEmpty()
@@ -123,5 +126,72 @@ object Ihg3Advisor {
         return Ihg3Advice(summary, market, warnings.distinct(), suggestions.distinct(), proposed,
             plan?.riskLong ?: 0.0, plan?.riskShort ?: 0.0, plan?.budgetLong ?: 0.0, plan?.budgetShort ?: 0.0,
             auto.targetMode, auto.reason, auto.entriesAllowed, proposalValid, changes)
+    }
+
+    private fun analyzeGcx(config: Ihg3Config, state: Ihg3State, snapshot: Ihg3Snapshot?): Ihg3Advice {
+        val rules = snapshot?.rules ?: Ihg3Rules()
+        val nowMs = snapshot?.priceAtMs ?: state.lastPriceMs
+        val price = snapshot?.price?.takeIf { it > 0 } ?: state.lastPrice
+        val closed15m = snapshot?.candles15m?.filter { it.startTime + 900_000L <= nowMs }.orEmpty()
+        val closed1h = snapshot?.candles1h?.filter { it.startTime + 3_600_000L <= nowMs }.orEmpty()
+        val closed4h = snapshot?.candles4h?.filter { it.startTime + 14_400_000L <= nowMs }.orEmpty()
+        val band = Ihg3Gcx.band(closed15m, price, config.bandAtrMult)
+        val auto = IhgAutoDirection.decide(closed1h, closed4h, nowMs, band, price)
+        val mode = if (config.directionAuto) auto.targetMode else config.gridMode
+        val candidate = band?.let { Ihg3Gcx.autoCandidate(config, mode, it, price, rules) }
+        val fallback = band?.let { Ihg3Gcx.candidate(config, mode, it, price, rules) }
+        val selected = candidate ?: fallback
+        val preview = selected?.preview
+        val warnings = mutableListOf<String>()
+        val suggestions = mutableListOf<String>()
+        if (band == null) warnings += "Нужны закрытые 15m и свежая цена: фактический диапазон GCX пока не рассчитан."
+        if (state.legs.any { it.openPosition }) warnings += "Открытая корзина не изменяется: проект относится только к следующей сессии после естественного flat."
+        if (config.directionAuto && !auto.entriesAllowed) warnings += auto.reason
+        if (preview != null && !preview.valid) warnings += preview.reason
+        if (candidate == null && fallback != null)
+            warnings += "Ни одно N 2–20 не прошло одновременно нетто уровня, minQty/minNotional и maxLoss; запуск должен быть запрещён."
+        suggestions += "Диапазон фиксируется по экстремумам последних закрытых 15m с ATR-буфером; recenter и delta-hedge отсутствуют."
+        suggestions += "LONG/SHORT создают стартовую позицию только из marketable уровней с taker-комиссией и проскальзыванием; Neutral не создаёт её."
+        suggestions += "N выбирается ближайшим к запрошенному среди вариантов с положительным нетто каждого допустимого уровня после издержек."
+        suggestions += "Перед любым LIVE нужна отдельная положительная SIM-эпоха; этот предрасчёт не доказывает прибыльность."
+
+        val proposed = (selected?.config ?: config).copy(
+            gridStyle = "GCX", gridMode = mode, autoRiskSizing = true, followMode = "OFF", trailingExit = false,
+            marginPerLegUsdt = if (config.baseQtyPerLeg <= 0 && selected != null) selected.plan.legMargin else config.marginPerLegUsdt,
+            baseQtyPerLeg = if (config.baseQtyPerLeg > 0 && selected != null) selected.plan.baseQty else config.baseQtyPerLeg,
+            stopAbovePrice = if (mode != "LONG" && selected != null)
+                selected.band.upper + config.breakoutAtrMult * selected.band.atr else config.stopAbovePrice,
+            stopBelowPrice = if (mode != "SHORT" && selected != null)
+                selected.band.lower - config.breakoutAtrMult * selected.band.atr else config.stopBelowPrice,
+            stopInNeutral = mode == "NEUTRAL",
+        ).normalized()
+        val changes = buildList {
+            if (config.gridStyle != proposed.gridStyle) add("Механика: ${config.gridStyle} → GCX FIXED GRID без hedge")
+            if (config.gridMode != proposed.gridMode) add("Стартовый режим: ${config.gridMode} → ${proposed.gridMode}")
+            if (config.levels != proposed.levels) add("Число интервалов: ${config.levels} → ${proposed.levels}")
+            if (config.marginPerLegUsdt != proposed.marginPerLegUsdt)
+                add("Маржа ноги: ${"%.8f".format(config.marginPerLegUsdt)} → ${"%.8f".format(proposed.marginPerLegUsdt)} USDT")
+            if (config.baseQtyPerLeg != proposed.baseQtyPerLeg)
+                add("Base qty: ${"%.8f".format(config.baseQtyPerLeg)} → ${"%.8f".format(proposed.baseQtyPerLeg)}")
+            if (config.stopAbovePrice != proposed.stopAbovePrice)
+                add("Stop Above: ${"%.8f".format(config.stopAbovePrice)} → ${"%.8f".format(proposed.stopAbovePrice)}")
+            if (config.stopBelowPrice != proposed.stopBelowPrice)
+                add("Stop Below: ${"%.8f".format(config.stopBelowPrice)} → ${"%.8f".format(proposed.stopBelowPrice)}")
+            if (config.followMode != proposed.followMode) add("Диапазон: ${config.followMode} → FIXED/OFF")
+            if (isEmpty()) add("Числовые параметры подтверждены без повышения риска")
+        }
+        val entriesAllowed = preview?.valid == true && (!config.directionAuto || auto.entriesAllowed)
+        val reason = if (config.directionAuto) auto.reason
+            else "GCX: направление задано вручную; автонастройка рассчитывает диапазон и экономику, а не прогнозирует рынок"
+        val summary = if (entriesAllowed && preview != null)
+            "Проект GCX ${preview.mode}: N=${preview.levels}, стартовых ордеров ${preview.initialOrders}, " +
+                "минимальный нетто уровня ${"%.4f".format(preview.minCycleNetUsdt)} USDT; сохранение только вручную."
+            else "Запуск не разрешён: нет валидного GCX-предрасчёта. Проект доступен только для просмотра и ручного исправления."
+        val market = if (preview == null) "Фактический диапазон недоступен."
+            else "L=${"%.8f".format(preview.lowerPrice)}, U=${"%.8f".format(preview.upperPrice)}, ATR14=${"%.8f".format(preview.atr)}; цена ${price}."
+        return Ihg3Advice(summary, market, warnings.distinct(), suggestions.distinct(), proposed,
+            preview?.riskLongUsdt ?: 0.0, preview?.riskShortUsdt ?: 0.0,
+            selected?.plan?.budgetLong ?: 0.0, selected?.plan?.budgetShort ?: 0.0,
+            mode, reason, entriesAllowed, entriesAllowed, changes, preview)
     }
 }

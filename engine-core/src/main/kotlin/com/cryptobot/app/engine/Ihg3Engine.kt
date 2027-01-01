@@ -57,7 +57,7 @@ class Ihg3Engine(
     @Volatile var config: Ihg3Config = config.normalized()
         private set
     private val acceptedRestore = restored?.takeIf {
-        it.algorithm == IHG3_ALGORITHM || it.algorithm == IHG3_LEGACY_ALGORITHM
+        it.algorithm == IHG3_ALGORITHM || it.algorithm == IHG3_GCX_ALGORITHM || it.algorithm == IHG3_LEGACY_ALGORITHM
     }
     private val legacyRecovery = acceptedRestore?.algorithm == IHG3_LEGACY_ALGORITHM &&
         acceptedRestore.legs.any { it.openPosition }
@@ -65,15 +65,16 @@ class Ihg3Engine(
         if (it.statisticsEpoch < IHG3_STATISTICS_EPOCH) it.clearedStatistics(System.currentTimeMillis()) else it
     }
     private val _state = MutableStateFlow(migratedRestore?.copy(
-        algorithm = IHG3_ALGORITHM, recoveryLegacy = legacyRecovery,
+        algorithm = migratedRestore.algorithm, recoveryLegacy = legacyRecovery,
         stopping = false,
-        gridMode = if (config.directionAuto && migratedRestore.legs.any { it.openPosition })
-            migratedRestore.gridMode else config.gridMode,
+        gridMode = if (migratedRestore.legs.any { it.openPosition }) migratedRestore.gridMode else config.gridMode,
     ) ?: Ihg3State(
         botId = config.id, symbol = config.symbol, equity = config.paperEquityUsdt,
-        dayStartEquity = config.paperEquityUsdt, algorithm = IHG3_ALGORITHM,
+        dayStartEquity = config.paperEquityUsdt, algorithm = config.algorithm,
         gridMode = config.gridMode,
-        migrationNote = "FLOATING LOG GRID: новая SIM-эпоха; прежний fixed-lock не используется",
+        migrationNote = if (config.gridStyle == "GCX")
+            "GCX FIXED GRID: фиксированный диапазон · стартовая позиция LONG/SHORT · без hedge"
+            else "FLOATING LOG GRID: прежняя SIM-сессия сохранена до естественного flat",
     ))
     val state: StateFlow<Ihg3State> = _state
     private var cycleCounter = acceptedRestore?.generation ?: 0L
@@ -170,6 +171,13 @@ class Ihg3Engine(
             val knifeResult = updateKnife(s, snapshot, nowMs)
             s = knifeResult.first
             val knife = knifeResult.second
+            if (config.gridStyle == "GCX" && s.algorithm == IHG3_ALGORITHM && s.legs.none { it.openPosition }) {
+                s = clearSession(cancelEntries(s, nowMs)).copy(gridMode = config.gridMode)
+            }
+            if (sessionConfig(s).gridStyle == "GCX") {
+                onGcxSnapshot(s, closed15m, closed1h, closed4h, rules, nowMs, knife)
+                return
+            }
             s = updateAutoDirection(s, closed1h, closed4h, closed15m, nowMs)
             s = updateBand(s, closed15m, rules, nowMs)
             if (s.stopping) {
@@ -213,11 +221,205 @@ class Ihg3Engine(
         }
     }
 
+    private fun onGcxSnapshot(
+        source: Ihg3State,
+        candles15m: List<Candle>,
+        candles1h: List<Candle>,
+        candles4h: List<Candle>,
+        rules: Ihg3Rules,
+        nowMs: Long,
+        knife: Boolean,
+    ) {
+        var s = updateAutoDirection(source, candles1h, candles4h, candles15m, nowMs)
+        s = updateGcxBand(s, candles15m, rules, nowMs)
+        if (s.stopping) {
+            s = fillGridTakeProfits(s, nowMs)
+            if (s.legs.none { it.openPosition }) {
+                s = clearSession(s).copy(running = false, stopping = false, phase = Ihg3Phase.T4)
+            } else s = riskCheck(s, nowMs)
+            _state.value = finish(s, knife)
+            return
+        }
+        s = fillGridTakeProfits(s, nowMs)
+        s = updateAutoDirection(s, candles1h, candles4h, candles15m, nowMs)
+        s = updateGcxBand(s, candles15m, rules, nowMs)
+        s = riskCheck(s, nowMs)
+        if (!s.running) {
+            _state.value = finish(s, knife)
+            return
+        }
+        if (knife) {
+            s = cancelEntries(s, nowMs).copy(riskBlocks = (s.riskBlocks +
+                "НОЖ: новые GCX-входы запрещены; TP открытых ног работают").distinct())
+        } else {
+            s = fillGcxEntries(s, nowMs)
+            s = reconcileGcxGrid(s, rules, nowMs)
+            // LONG/SHORT marketable уровни исполняются сразу после создания сессии.
+            s = fillGcxEntries(s, nowMs)
+            s = reconcileGcxGrid(s, rules, nowMs)
+        }
+        s = riskCheck(s, nowMs)
+        _state.value = finish(s, knife)
+    }
+
+    private fun updateGcxBand(s: Ihg3State, candles: List<Candle>, rules: Ihg3Rules, nowMs: Long): Ihg3State {
+        val active = sessionConfig(s)
+        var out = if (s.algorithm != IHG3_GCX_ALGORITHM && s.legs.none { it.openPosition })
+            cancelEntries(s, nowMs).copy(algorithm = IHG3_GCX_ALGORITHM, anchorL = 0.0, anchorS = 0.0,
+                disasterL = 0.0, disasterS = 0.0, sessionConfigJson = "", gcxInitialized = false) else s
+        if (out.anchorL > 0 && out.anchorS > out.anchorL) return out
+        if (active.activationPrice > 0 && out.lastPrice < active.activationPrice) return out.copy(
+            riskBlocks = (out.riskBlocks + "АКТИВАЦИЯ: жду цену ${active.activationPrice}").distinct())
+        val raw = Ihg3Gcx.band(candles, out.lastPrice, active.bandAtrMult) ?: return out.copy(
+            riskBlocks = (out.riskBlocks + "GCX: нужны закрытые 15m для фактического диапазона и ATR14").distinct())
+        cycleCounter += 1
+        val initialMode = if (active.directionAuto)
+            out.autoTargetMode.takeIf { it.isNotBlank() } ?: "NEUTRAL" else active.gridMode
+        val sessionCfg = active.copy(gridStyle = "GCX", gridMode = initialMode, followMode = "OFF").normalized()
+        val disasterL = raw.lower - sessionCfg.breakoutAtrMult * raw.atr
+        val disasterS = raw.upper + sessionCfg.breakoutAtrMult * raw.atr
+        val multiplier = reinvestMultiplier(out, sessionCfg)
+        val plan = Ihg3Risk.plan(sessionCfg, raw.lower, raw.upper, disasterL, disasterS, out.lastPrice, rules, multiplier)
+        val inside = out.lastPrice in raw.lower..raw.upper
+        val prepared = out.copy(anchorL = raw.lower, anchorS = raw.upper,
+            disasterL = disasterL, disasterS = disasterS, bandCenter = raw.center, bandAtr = raw.atr,
+            lastBandMs = candles.last().startTime, stable15m = 0,
+            sessionLevels = sessionCfg.levels, sessionMargin = sessionCfg.paperEquityUsdt * multiplier,
+            sessionLeverage = sessionCfg.leverage, sessionStepPct = sessionCfg.gridStepPct,
+            sessionStartedMs = nowMs, generation = cycleCounter, gridMode = initialMode,
+            gcxInitialized = false,
+            autoEntriesAllowed = if (sessionCfg.directionAuto) out.autoEntriesAllowed else inside,
+            autoDirectionReason = if (!sessionCfg.directionAuto && !inside)
+                "GCX WAIT: цена вне фиксированного диапазона; новые входы запрещены" else out.autoDirectionReason,
+            migrationNote = "GCX FIXED GRID · экстремумы закрытых 15m + ATR-буфер · без recenter и delta-hedge")
+        return applyRiskPlan(prepared, sessionCfg, plan)
+    }
+
+    private fun reconcileGcxGrid(s: Ihg3State, rules: Ihg3Rules, nowMs: Long): Ihg3State {
+        var out = s
+        val active = sessionConfig(s)
+        if (out.anchorL <= 0 || out.anchorS <= out.anchorL || !out.autoEntriesAllowed) return out
+        if (out.lastPrice !in out.anchorL..out.anchorS) return out.copy(
+            autoEntriesAllowed = false,
+            riskBlocks = (out.riskBlocks + "GCX WAIT: цена вне диапазона; стартовая позиция не создаётся").distinct())
+        val rawLevels = Ihg3Risk.levels(active, out.anchorL, out.anchorS)
+        if (rawLevels.size != active.levels + 1) return out
+        val levels = rawLevels.map { Ihg3Grid.roundPrice(it, rules.tickSize) }
+        val allowed = when (out.gridMode) {
+            "LONG" -> setOf(Ihg3Side.LONG)
+            "SHORT" -> setOf(Ihg3Side.SHORT)
+            else -> Ihg3Side.entries.toSet()
+        }
+        val orderLevels = mutableMapOf<Pair<Ihg3Side, Int>, Double>()
+        val candidates = mutableMapOf<Pair<Ihg3Side, Int>, Pair<Double, Boolean>>()
+        Ihg3Side.entries.filter { it in allowed }.forEach { side ->
+            levels.forEachIndexed { index, price ->
+                val tpIndex = if (side == Ihg3Side.LONG) index + 1 else index - 1
+                if (tpIndex !in levels.indices) return@forEachIndexed
+                val key = side to index
+                val riskAllowed = out.sessionConfigJson.isBlank() || when (side) {
+                    Ihg3Side.LONG -> index in out.allowedLongLevels
+                    Ihg3Side.SHORT -> index in out.allowedShortLevels
+                }
+                if (riskAllowed) orderLevels[key] = price
+                val initial = !out.gcxInitialized && out.gridMode != "NEUTRAL" && riskAllowed &&
+                    ((side == Ihg3Side.LONG && price >= out.lastPrice) || (side == Ihg3Side.SHORT && price <= out.lastPrice))
+                val distance = maxOf(rules.tickSize * 4, price * 0.0005)
+                val resting = riskAllowed && if (side == Ihg3Side.LONG)
+                    out.lastPrice > price + distance else out.lastPrice < price - distance
+                if (initial || resting) candidates[key] = price to initial
+            }
+        }
+        out = out.copy(legs = out.legs.map { leg ->
+            if (leg.isLock || !leg.activeEntry) leg
+            else if (orderLevels[leg.side to leg.level] == null)
+                leg.copy(status = Ihg3LegStatus.CANCELLED, updatedMs = nowMs) else leg
+        })
+        val margin = out.sessionLegMargin.takeIf { it > 0 } ?: active.marginPerLegUsdt.takeIf { it > 0 }
+            ?: active.paperEquityUsdt / (2.0 * active.levels)
+        val leverage = out.sessionLeverage.takeIf { it > 0 } ?: active.leverage
+        candidates.forEach { (key, candidate) ->
+            val (side, level) = key
+            val (price, initial) = candidate
+            if (out.openGridLegs(side).any { it.level == level }) return@forEach
+            val existing = out.legs.firstOrNull { !it.isLock && it.activeEntry && it.side == side && it.level == level }
+            if (existing != null && abs(existing.limitPrice - price) < maxOf(rules.tickSize * 4, price * 0.0005)) return@forEach
+            if (existing != null) out = out.copy(legs = out.legs.map {
+                if (it.id == existing.id) it.copy(status = Ihg3LegStatus.CANCELLED, updatedMs = nowMs) else it
+            })
+            val qty = if (out.sessionBaseQty > 0) Ihg3Grid.roundDown(out.sessionBaseQty, rules.qtyStep)
+                else Ihg3Grid.roundDown(margin * leverage / price, rules.qtyStep)
+            val tp = levels[if (side == Ihg3Side.LONG) level + 1 else level - 1]
+            val actualEntry = if (initial) SimFillModel.takerFill(side == Ihg3Side.LONG, out.lastPrice).price else price
+            val net = Ihg3Gcx.cycleNet(side, actualEntry, tp, qty, initial)
+            if (qty < rules.minQty || price * qty < rules.minNotional || net <= 0) {
+                out = out.copy(riskBlocks = (out.riskBlocks +
+                    "GCX $side L${level + 1}: отклонён minQty/minNotional/нетто≤0").distinct())
+                return@forEach
+            }
+            val id = "${config.id}-x${out.generation}-${side.name.take(1)}-$level-$nowMs-${out.legs.size}"
+            val risk = Ihg3Risk.positionRisk(side, actualEntry, qty,
+                if (side == Ihg3Side.LONG) out.disasterL else out.disasterS, initial)
+            val leg = Ihg3Leg(id, out.generation.toString(), side, level, out.generation.toInt(), qty, price, tp,
+                Ihg3LegStatus.PLACED, nowMs, clientOrderId = id.take(36), riskUsdt = risk, gcxInitial = initial)
+            out = out.copy(legs = out.legs + leg)
+        }
+        out = out.copy(gcxInitialized = true, legs = out.legs.map { leg ->
+            if (leg.isLock || !leg.openPosition || leg.level !in levels.indices) leg else {
+                val tpIndex = if (leg.side == Ihg3Side.LONG) leg.level + 1 else leg.level - 1
+                if (tpIndex !in levels.indices) leg else {
+                    val tp = levels[tpIndex]
+                    if (Ihg3Gcx.cycleNet(leg.side, leg.fillPrice, tp, leg.qty, leg.gcxInitial) > 0)
+                        leg.copy(tpPrice = tp, status = Ihg3LegStatus.TP_PLACED, updatedMs = nowMs) else leg
+                }
+            }
+        })
+        return out.copy(riskBlocks = if (out.riskSizingNote.isBlank()) out.riskBlocks
+            else (out.riskBlocks + out.riskSizingNote).distinct())
+    }
+
+    private fun fillGcxEntries(s: Ihg3State, nowMs: Long): Ihg3State {
+        if (!s.autoEntriesAllowed || s.lastPrice !in s.anchorL..s.anchorS) return s
+        var out = s
+        out.legs.filter { !it.isLock && it.status == Ihg3LegStatus.PLACED }.forEach { leg ->
+            val long = leg.side == Ihg3Side.LONG
+            val budget = sessionConfig(out).maxLossUsdt
+            val projected = Ihg3Risk.projectedRisk(out, leg.side)
+            if (projected > budget && out.disasterL > 0 && out.disasterS > 0) {
+                out = out.copy(riskBlocks = (out.riskBlocks +
+                    "RISK-FILL ${leg.side}: полный worst-case ${"%.2f".format(projected)} > $budget; вход запрещён").distinct())
+                return@forEach
+            }
+            val fill = if (leg.gcxInitial) SimFillModel.takerFill(long, out.lastPrice) else {
+                if (!SimFillModel.touched(long, leg.limitPrice, out.lastPrice)) return@forEach
+                val resting = SimFillModel.limitFill(long, leg.limitPrice, out.lastPrice)
+                if (resting.kind != SimFillModel.Kind.RESTING) {
+                    out = out.copy(riskBlocks = (out.riskBlocks + "POSTONLY: рыночный с рождения вход отклонён").distinct(),
+                        legs = out.legs.map { item -> if (item.id == leg.id) item.copy(status = Ihg3LegStatus.CANCELLED, updatedMs = nowMs) else item })
+                    return@forEach
+                }
+                resting
+            }
+            val maker = !leg.gcxInitial
+            val fee = fill.price * leg.qty * (if (maker) IHG3_MAKER else IHG3_TAKER)
+            val type = if (out.openGridLegs(leg.side).isEmpty()) Ihg3TradeEventType.ENTRY else Ihg3TradeEventType.ADD
+            val event = Ihg3TradeEvent("${config.id}-${nowMs}-${leg.side}-X${leg.level}",
+                leg.side, type, fill.price, leg.qty, nowMs, leg.level)
+            out = out.copy(equity = out.equity - fee, realizedPnl = out.realizedPnl - fee,
+                feesPaid = out.feesPaid + fee, dayNetPnl = out.dayNetPnl - fee,
+                legs = out.legs.map { if (it.id == leg.id) it.copy(status = Ihg3LegStatus.FILLED,
+                    fillPrice = fill.price, filledMs = nowMs, entryFee = fee, updatedMs = nowMs) else it },
+                tradeEvents = out.tradeEvents + event)
+        }
+        return recalc(out)
+    }
+
     private fun updateAutoDirection(s: Ihg3State, candles1h: List<Candle>, candles4h: List<Candle>,
         candles15m: List<Candle>, nowMs: Long): Ihg3State {
         val active = sessionConfig(s)
         if (!active.directionAuto) return s.copy(autoTargetMode = "", autoEntriesAllowed = true, autoDirectionReason = "")
-        val band = IhgFloatingGrid.band(candles15m, active.bandAtrMult)
+        val band = if (active.gridStyle == "GCX") Ihg3Gcx.band(candles15m, s.lastPrice, active.bandAtrMult)
+            else IhgFloatingGrid.band(candles15m, active.bandAtrMult)
         val decision = IhgAutoDirection.decide(candles1h, candles4h, nowMs, band, s.lastPrice)
         if (s.legs.any { it.openPosition }) return s.copy(
             autoTargetMode = decision.targetMode,
@@ -291,7 +493,11 @@ class Ihg3Engine(
         riskSizingNote = plan.note, reinvestCreditUsdt = 0.0)
 
     private fun sessionConfig(s: Ihg3State): Ihg3Config = runCatching {
-        if (s.sessionConfigJson.isNotBlank()) ihg3ConfigFromJson(JSONObject(s.sessionConfigJson)) else config
+        if (s.sessionConfigJson.isNotBlank())
+            ihg3ConfigFromJson(JSONObject(s.sessionConfigJson), defaultGridStyle = "LEGACY")
+        else if (s.legs.any { it.openPosition } && s.algorithm == IHG3_ALGORITHM)
+            config.copy(gridStyle = "LEGACY").normalized()
+        else config
     }.getOrDefault(config)
 
     private fun reconcileGrid(s: Ihg3State, rules: Ihg3Rules, nowMs: Long): Ihg3State {
@@ -526,7 +732,8 @@ class Ihg3Engine(
         }
         val closed = closeAll(cancelEntries(s, nowMs), s.lastPrice, nowMs, Ihg3TradeEventType.DISASTER, reason)
         return clearSession(closed).copy(running = false, stopping = false, phase = Ihg3Phase.T4,
-            migrationNote = "$reason: сетка и hedge закрыты по заданному защитному правилу; автоматический перезапуск запрещён")
+            migrationNote = "$reason: " + (if (active.gridStyle == "GCX") "фиксированная сетка закрыта"
+                else "сетка и hedge закрыты") + " по заданному защитному правилу; автоматический перезапуск запрещён")
     }
 
     private fun closeAll(s: Ihg3State, price: Double, nowMs: Long,
@@ -626,7 +833,7 @@ class Ihg3Engine(
         cycleStartedL = 0L, cycleStartedS = 0L, basketBaseRealized = s.realizedPnl,
         breachSinceMs = 0L, knifeUntilMs = 0L, bandCenter = 0.0, bandAtr = 0.0,
         lastBandMs = 0L, stable15m = 0, lastHedgeUnwindMs = 0L,
-        recoveryLegacy = false, stopping = false, algorithm = IHG3_ALGORITHM,
+        recoveryLegacy = false, stopping = false, algorithm = config.algorithm, gcxInitialized = false,
         sessionConfigJson = "", sessionLegMargin = 0.0, sessionBaseQty = 0.0,
         riskLongUsdt = 0.0, riskShortUsdt = 0.0, riskBudgetLongUsdt = 0.0, riskBudgetShortUsdt = 0.0,
         allowedLongLevels = emptyList(), allowedShortLevels = emptyList(), riskSizingNote = "",
@@ -655,6 +862,9 @@ class Ihg3Engine(
             knife -> "НОЖ: новые входы приостановлены; TP работают"
             out.autoTargetMode.isNotBlank() && !out.autoEntriesAllowed -> "AUTO WAIT · ${out.autoTargetMode} · новые входы запрещены"
             out.autoTargetMode.isNotBlank() -> "AUTO ${out.gridMode} · цель ${out.autoTargetMode} · ${out.anchorL}…${out.anchorS}"
+            out.algorithm == IHG3_GCX_ALGORITHM && !out.autoEntriesAllowed -> "GCX WAIT · ${out.gridMode} · цена вне диапазона или риск не валиден"
+            out.algorithm == IHG3_GCX_ALGORITHM && out.anchorL <= 0 -> "Ожидание фактического GCX-диапазона 15m"
+            out.algorithm == IHG3_GCX_ALGORITHM -> "GCX ${out.gridMode} · фиксированные ${out.anchorL}…${out.anchorS} · без hedge"
             out.anchorL <= 0 -> "Ожидание EMA20/ATR14 диапазона"
             else -> "RANGE ${out.gridMode} · ${out.anchorL}…${out.anchorS}"
         }

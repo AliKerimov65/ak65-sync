@@ -18,8 +18,9 @@ fun replayIhg(
     rules: Ihg3Rules,
     spreadBps: Double,
     equity: Double,
+    gridStyle: String = "LEGACY",
 ): IhgReplayResult {
-    val config = Ihg3Config("lab-ihg-$symbol", symbol, paperEquityUsdt = equity).normalized()
+    val config = Ihg3Config("lab-ihg-$symbol", symbol, paperEquityUsdt = equity, gridStyle = gridStyle).normalized()
     val engine = Ihg3Engine(config, rules)
     engine.start()
     val cursor = ReplayCursor(history)

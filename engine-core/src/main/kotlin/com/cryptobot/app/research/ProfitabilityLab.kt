@@ -3,6 +3,8 @@ package com.cryptobot.app.research
 import com.cryptobot.app.bybit.BybitApi
 import com.cryptobot.app.bybit.BybitEnv
 import com.cryptobot.app.capsule.B1PumpDumpLogic
+import com.cryptobot.app.engine.IHG3_ALGORITHM
+import com.cryptobot.app.engine.IHG3_GCX_ALGORITHM
 import com.cryptobot.app.engine.Ihg3Rules
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -24,6 +26,12 @@ fun main(args: Array<String>) = runBlocking {
     require(symbols.isNotEmpty()) { "empty symbols" }
     val spreadBps = options["spread-bps"]?.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 2.0
     val equity = options["equity"]?.toDoubleOrNull()?.takeIf { it > 0 } ?: 1000.0
+    val styleOption = (options["ihg-style"] ?: "LEGACY").uppercase()
+    val ihgStyles = when (styleOption) {
+        "BOTH" -> listOf("LEGACY", "GCX")
+        "GCX" -> listOf("GCX")
+        else -> listOf("LEGACY")
+    }
     val out = File(options["out"] ?: "build/reports/profitability").apply { mkdirs() }
     val api = HistoricalBybit()
     val instrumentApi = BybitApi("", "", BybitEnv.MAINNET)
@@ -40,18 +48,26 @@ fun main(args: Array<String>) = runBlocking {
         val rules = instrumentApi.instrumentRules(symbol)
             ?: error("$symbol: no active instrument rules on MAINNET")
         val history = ReplayHistory(candles, funding)
-        val ihg = replayIhg(symbol, history,
-            Ihg3Rules(rules.tickSize, rules.qtyStep, rules.minOrderQty, rules.minNotionalValue), spreadBps, equity)
+        val ihgResults = ihgStyles.map { style ->
+            style to replayIhg(symbol, history,
+                Ihg3Rules(rules.tickSize, rules.qtyStep, rules.minOrderQty, rules.minNotionalValue), spreadBps, equity, style)
+        }
         val b1 = replayB1(symbol, history,
             B1PumpDumpLogic.Rules(rules.tickSize, rules.minOrderQty, rules.maxMktOrderQty,
                 rules.qtyStep, rules.minNotionalValue), spreadBps, equity, 0.5)
-        trades += ihg.trades
+        ihgResults.forEach { (style, ihg) ->
+            trades += ihg.trades
+            summaries += ProfitabilityReport.summarize(if (ihgStyles.size > 1) "IHG_$style" else "IHG", symbol, ihg.trades)
+        }
         trades += b1.trades
-        summaries += ProfitabilityReport.summarize("IHG", symbol, ihg.trades)
         summaries += ProfitabilityReport.summarize("B1", symbol, b1.trades)
         finalStates.put(symbol, JSONObject().apply {
-            put("ihgRealizedPnl", ihg.state.realizedPnl); put("ihgFloatingPnl", ihg.state.floatingPnl)
-            put("ihgOpenLegs", ihg.state.legs.count { it.openPosition }); put("b1OpenPositions", b1.openPositions)
+            ihgResults.forEach { (style, ihg) ->
+                put("ihg${style}RealizedPnl", ihg.state.realizedPnl); put("ihg${style}FloatingPnl", ihg.state.floatingPnl)
+                put("ihg${style}OpenLegs", ihg.state.legs.count { it.openPosition })
+                put("ihg${style}HedgeRounds", ihg.state.recentRounds.count { it.component == "HEDGE" })
+            }
+            put("b1OpenPositions", b1.openPositions)
         })
         symbolReports.put(JSONObject().apply {
             put("symbol", symbol); put("bars1m", candles.size); put("fundingPoints", funding.size)
@@ -61,18 +77,20 @@ fun main(args: Array<String>) = runBlocking {
             put("bars1h", history.candles1h.size); put("bars4h", history.candles4h.size)
             put("b1Funnel", JSONObject(b1.funnel))
         })
-        println("P0 $symbol: IHG n=${ihg.trades.size} net=${ihg.state.realizedPnl}; B1 n=${b1.trades.size}; funnel=${b1.funnel}")
+        val ihgText = ihgResults.joinToString(" · ") { (style, ihg) ->
+            "$style n=${ihg.trades.size} net=${ihg.state.realizedPnl}" }
+        println("P0 $symbol: $ihgText; B1 n=${b1.trades.size}; funnel=${b1.funnel}")
     }
 
-    listOf("IHG", "B1").forEach { algorithm ->
-        summaries += ProfitabilityReport.summarize(algorithm, "ALL", trades.filter {
-            (algorithm == "IHG") != it.algorithm.startsWith("B1_")
-        })
+    ihgStyles.forEach { style ->
+        summaries += ProfitabilityReport.summarize(if (ihgStyles.size > 1) "IHG_$style" else "IHG", "ALL",
+            trades.filter { it.algorithm == if (style == "GCX") IHG3_GCX_ALGORITHM else IHG3_ALGORITHM })
     }
+    summaries += ProfitabilityReport.summarize("B1", "ALL", trades.filter { it.algorithm.startsWith("B1_") })
     val notes = listOf(
         "Источник: публичный Bybit V5 MAINNET, закрытые 1m и funding/history; testnet/demo не используются.",
         "Диапазон: ${Instant.ofEpochMilli(startMs)} — ${Instant.ofEpochMilli(endMs)}; символы: ${symbols.joinToString()}.",
-        "IHG replay вызывает действующий Ihg3Engine. Б1 использует действующие B1PumpDumpLogic detect/confirmed/buildEntry/BE/Chandelier.",
+        "IHG replay вызывает действующий Ihg3Engine в режиме ${ihgStyles.joinToString("+")}; обе ветки используют одинаковые бары и издержки. Б1 использует действующие B1PumpDumpLogic detect/confirmed/buildEntry/BE/Chandelier.",
         "Исторического стакана нет: bid/ask моделируются спредом $spreadBps bps, bookDepthUsdt=2000000 только для прохождения существующих risk-гейтов. Это не фактическая ликвидность.",
         "Б1 PositionManager в replay проходит по закрытым 1m, а не каждые 20 секунд. Внутрибарная последовательность OHLC неизвестна; результаты являются приближением, не tick-backtest.",
         "Каждый символ исследуется изолированно с equity=$equity USDT; портфельные слоты и корреляции не моделируются. ALL — сумма изолированных результатов, не доходность единого портфеля.",
@@ -82,7 +100,7 @@ fun main(args: Array<String>) = runBlocking {
         put("schema", 1); put("generatedAt", Instant.now().toString())
         put("startMs", startMs); put("endMs", endMs)
         put("startAt", Instant.ofEpochMilli(startMs).toString()); put("endAt", Instant.ofEpochMilli(endMs).toString())
-        put("spreadBps", spreadBps); put("equityPerSymbol", equity)
+        put("spreadBps", spreadBps); put("equityPerSymbol", equity); put("ihgStyles", JSONArray(ihgStyles))
         put("notes", JSONArray(notes)); put("symbols", symbolReports)
         put("summaries", JSONArray().also { a -> summaries.forEach { a.put(it.toJson()) } })
         put("finalStates", finalStates)

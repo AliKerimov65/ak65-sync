@@ -32,7 +32,7 @@ fun hedgeGridIhgConfig(source: Ihg3Config, resetParameters: Boolean = false): Ih
         paperMode = true,
         levels = source.levels.coerceIn(2, 20),
         legEquityPct = 0.25,
-        algorithm = IHG3_ALGORITHM,
+        algorithm = base.algorithm,
     ).normalized()
 }
 
@@ -62,7 +62,7 @@ class Ihg3Manager private constructor() {
             val loaded = prefs.loadIhgBots().map { old ->
                 val previous = persister.load(old)
                 val wasRunning = persister.wasRunning(old)
-                val supported = setOf(IHG3_ALGORITHM, IHG3_LEGACY_ALGORITHM)
+                val supported = setOf(IHG3_ALGORITHM, IHG3_GCX_ALGORITHM, IHG3_LEGACY_ALGORITHM)
                 val replace = old.algorithm !in supported || (previous != null && previous.algorithm !in supported)
                 val config = hedgeGridIhgConfig(old, resetParameters = replace)
                 if (replace) {
@@ -98,7 +98,8 @@ class Ihg3Manager private constructor() {
         _bots.value = _bots.value + c
         engines[c.id] = Ihg3Engine(c)
         prefs.saveIhgBots(_bots.value)
-        pushEvent(c.id, "FLOATING LOG GRID создан · SIM · задание появится после ручного старта")
+        pushEvent(c.id, if (c.gridStyle == "GCX") "GCX FIXED GRID создан · SIM · задание после ручного старта"
+            else "FLOATING LOG GRID создан · SIM · задание появится после ручного старта")
         return true
     }
 
@@ -110,7 +111,7 @@ class Ihg3Manager private constructor() {
         _bots.value = _bots.value.map { if (it.id == c.id) c else it }
         engine.updateConfig(c)
         prefs.saveIhgBots(_bots.value)
-        pushEvent(c.id, "Настройки FLOATING LOG GRID сохранены · открытый риск не пересчитан")
+        pushEvent(c.id, "Настройки ${c.algorithm} сохранены · открытый риск не пересчитан")
         return true
     }
 
@@ -175,7 +176,8 @@ class Ihg3Manager private constructor() {
         }
         persister.save(engine.state.value)
         prefs.gridBotsWereRunning = engines.values.any { it.state.value.running }
-        pushEvent(id, if (stopping) "STOPPING · новые входы запрещены · TP и снятие hedge продолжаются до flat"
+        pushEvent(id, if (stopping) "STOPPING · новые входы запрещены · TP" +
+            (if (config.gridStyle == "GCX") " открытых ног" else " и снятие hedge") + " продолжаются до flat"
             else "Остановлен · входы сняты · задание удалено · трафик 0")
         updatePortfolio()
     }
