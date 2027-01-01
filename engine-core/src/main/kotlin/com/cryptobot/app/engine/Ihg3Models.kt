@@ -14,6 +14,8 @@ const val IHG3_ALGORITHM = "FLOATING_LOG_GRID_DELTA_HEDGE"
 const val IHG3_LEGACY_ALGORITHM = "FIXED_HEDGE_GRID_LOCK"
 const val IHG3_MAKER = 0.0002
 const val IHG3_TAKER = 0.00055
+/** Эпоха аналитики IHG; бухгалтерский realized/fees/funding и открытый риск не сбрасываются. */
+const val IHG3_STATISTICS_EPOCH = 1
 
 enum class Ihg3Side { LONG, SHORT }
 enum class Ihg3Direction { LONG, SHORT, MIXED }
@@ -425,6 +427,11 @@ data class Ihg3State(
     val campaignPeakPnl: Double = 0.0,
     val basketBaseRoundCount: Int = 0,
     val reinvestCreditUsdt: Double = 0.0,
+    val statisticsEpoch: Int = IHG3_STATISTICS_EPOCH,
+    val statisticsBaseRealized: Double = 0.0,
+    val statisticsBaseFeesPaid: Double = 0.0,
+    val statisticsBaseFundingPnl: Double = 0.0,
+    val statisticsResetMs: Long = 0L,
 ) {
     fun legsOf(side: Ihg3Side) = legs.filter { it.side == side }
     fun activeLegs(side: Ihg3Side) = legsOf(side).filter { it.activeEntry || it.openPosition }
@@ -458,12 +465,31 @@ data class Ihg3State(
     fun netExposure(price: Double = lastPrice): Double = (qty(Ihg3Side.LONG) - qty(Ihg3Side.SHORT)) * price
     fun equityDelta(): Double = realizedPnl + floatingPnl
     fun totalClosed(): Int = recentRounds.size
-    fun netPnl(): Double = realizedPnl
+    fun netPnl(): Double = statisticsRealizedPnl()
+    fun statisticsRealizedPnl(): Double = realizedPnl - statisticsBaseRealized
+    fun statisticsFeesPaid(): Double = feesPaid - statisticsBaseFeesPaid
+    fun statisticsFundingPnl(): Double = fundingPnl - statisticsBaseFundingPnl
     fun nearestEntryAtr(side: Ihg3Side, atr: Double): Double? {
         if (atr <= 0) return null
         return activeLegs(side).filter { it.activeEntry }.minOfOrNull { abs(it.limitPrice - lastPrice) / atr }
     }
 }
+
+/** Очищает аналитику, сохраняя сырой учёт, дневной риск и все активные/открытые ноги. */
+fun Ihg3State.clearedStatistics(nowMs: Long): Ihg3State = copy(
+    statisticsEpoch = IHG3_STATISTICS_EPOCH,
+    statisticsBaseRealized = realizedPnl,
+    statisticsBaseFeesPaid = feesPaid,
+    statisticsBaseFundingPnl = fundingPnl,
+    statisticsResetMs = nowMs,
+    recentRounds = emptyList(),
+    tradeEvents = emptyList(),
+    counterfactuals = emptyList(),
+    legs = legs.filter { it.activeEntry || it.openPosition },
+    basketBaseRoundCount = 0,
+    dayDeals = 0,
+    dayWins = 0,
+)
 
 /** Restore-граница: отсутствующие, текстовые NaN/Infinity и повреждённые числа получают безопасный fallback. */
 private fun JSONObject.finiteDouble(key: String, fallback: Double = 0.0): Double {
@@ -635,6 +661,9 @@ fun ihg3StateToJson(s: Ihg3State): String = JSONObject().apply {
     put("allowedLongLevels", JSONArray(s.allowedLongLevels)); put("allowedShortLevels", JSONArray(s.allowedShortLevels))
     put("riskSizingNote", s.riskSizingNote); put("campaignPeakPnl", s.campaignPeakPnl)
     put("basketBaseRoundCount", s.basketBaseRoundCount); put("reinvestCreditUsdt", s.reinvestCreditUsdt)
+    put("statisticsEpoch", s.statisticsEpoch); put("statisticsBaseRealized", s.statisticsBaseRealized)
+    put("statisticsBaseFeesPaid", s.statisticsBaseFeesPaid); put("statisticsBaseFundingPnl", s.statisticsBaseFundingPnl)
+    put("statisticsResetMs", s.statisticsResetMs)
     put("runner", s.runner?.toJson() ?: JSONObject.NULL)
 }.toString()
 
@@ -725,6 +754,11 @@ fun ihg3StateFromJson(raw: String, fallbackEquity: Double = 1000.0): Ihg3State {
         basketBaseRoundCount = o.optInt("basketBaseRoundCount",
             if (o.finiteDouble("basketBaseRealized") != 0.0) ra.length() else 0),
         reinvestCreditUsdt = o.finiteDouble("reinvestCreditUsdt"),
+        statisticsEpoch = o.optInt("statisticsEpoch", 0),
+        statisticsBaseRealized = o.finiteDouble("statisticsBaseRealized"),
+        statisticsBaseFeesPaid = o.finiteDouble("statisticsBaseFeesPaid"),
+        statisticsBaseFundingPnl = o.finiteDouble("statisticsBaseFundingPnl"),
+        statisticsResetMs = o.optLong("statisticsResetMs"),
         runner = ihg3RunnerFromJson(o.optJSONObject("runner")),
     )
     return parsed

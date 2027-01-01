@@ -424,6 +424,11 @@ object PanelServer {
                 if (mgr.manualClose(id, price)) respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
                 else jsonError(ex, 409, "нет открытой корзины или входных ордеров")
             }
+            "clear-stats" -> {
+                val id = queryParam(ex, "id") ?: ""
+                if (mgr.clearStatistics(id)) respond(ex, 200, "{\"ok\":true}", "application/json; charset=utf-8")
+                else jsonError(ex, 400, "бот не найден или статистика не сохранена")
+            }
             "advise" -> {
                 val id = queryParam(ex, "id") ?: ""
                 val cfg = mgr.bots.value.firstOrNull { it.id == id }

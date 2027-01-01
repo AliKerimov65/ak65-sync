@@ -246,7 +246,7 @@ private fun Ihg3StatsHeader(states: List<Ihg3State>) {
     val profit = rounds.filter { it.netPnl > 0 }.sumOf { it.netPnl }
     val loss = -rounds.filter { it.netPnl < 0 }.sumOf { it.netPnl }
     val profitFactor = if (loss > 0) profit / loss else if (profit > 0) Double.POSITIVE_INFINITY else 0.0
-    val net = states.sumOf { it.realizedPnl }
+    val net = states.sumOf { it.statisticsRealizedPnl() }
     val floating = states.sumOf { it.floatingPnl }
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -279,10 +279,11 @@ private fun Ihg3StatsHeader(states: List<Ihg3State>) {
                 Ihg3MetricTile("Плавающий", usd(floating), pnlColor(floating), Modifier.weight(1f))
             }
             Spacer(Modifier.height(8.dp))
-            Text("Изменение эквити (realized + floating): ${usd(net + floating)} USDT",
+            Text("Реализованный + плавающий от точки очистки: ${usd(net + floating)} USDT",
                 color = pnlColor(net + floating), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(6.dp))
-            Text("Комиссии %.2f · funding %.2f USDT".format(states.sumOf { it.feesPaid }, states.sumOf { it.fundingPnl }),
+            Text("Комиссии %.2f · funding %.2f USDT".format(
+                states.sumOf { it.statisticsFeesPaid() }, states.sumOf { it.statisticsFundingPnl() }),
                 color = BotMuted, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(6.dp))
             Text("Порог эпохи: EV ≥ +0.10R · PF ≥ 1.3 · n ≥ 100. " +
@@ -313,6 +314,8 @@ private fun Ihg3KernelCard(states: List<Ihg3State>, manager: Ihg3Manager) {
 private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<String>) {
     val scope = rememberCoroutineScope()
     var commandError by remember(config.id) { mutableStateOf("") }
+    var confirmStatsClear by remember(config.id) { mutableStateOf(false) }
+    var statsClearBusy by remember(config.id) { mutableStateOf(false) }
     val flow = remember(config.id, config) { manager.statesOf(config.id) } ?: return
     val engineState by flow.collectAsState()
     val scanner = remember { manager.scanner() }
@@ -381,7 +384,8 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
             Surface(color = IhgPanel, shape = RoundedCornerShape(14.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                     Ihg3Value("КОРЗИНА НЕТТО", usd(basketNet), ihgPnlColor(basketNet), Modifier.weight(1f))
-                    Ihg3Value("НАКОПЛЕННЫЙ", usd(state.realizedPnl), ihgPnlColor(state.realizedPnl), Modifier.weight(1f))
+                    val statisticsPnl = state.statisticsRealizedPnl()
+                    Ihg3Value("НАКОПЛЕННЫЙ", usd(statisticsPnl), ihgPnlColor(statisticsPnl), Modifier.weight(1f))
                     Ihg3Value("НОГИ / ЗАЯВКИ",
                         "${state.legs.count { it.openPosition }} / ${state.legs.count { it.activeEntry }}",
                         IhgText, Modifier.weight(1f))
@@ -516,10 +520,19 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                     Spacer(Modifier.height(8.dp))
                     Row(Modifier.fillMaxWidth()) {
                         Ihg3Value("PF", ihg3ProfitFactorText(state), IhgText, Modifier.weight(1f), alignStart = true)
-                        Ihg3Value("КОМИССИИ", "%.4f".format(state.feesPaid), IhgText, Modifier.weight(1f), alignStart = true)
-                        Ihg3Value("FUNDING", "%.4f".format(state.fundingPnl), IhgText, Modifier.weight(1f), alignStart = true)
+                        Ihg3Value("КОМИССИИ", "%.4f".format(state.statisticsFeesPaid()), IhgText, Modifier.weight(1f), alignStart = true)
+                        Ihg3Value("FUNDING", "%.4f".format(state.statisticsFundingPnl()), IhgText, Modifier.weight(1f), alignStart = true)
                     }
                     Spacer(Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = { confirmStatsClear = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, IhgStroke),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = IhgText),
+                    ) { Text("Очистить статистику") }
+                    Text("Удаляются только закрытые записи и журнал сделок. Позиции, заявки, equity и риск-лимиты сохраняются.",
+                        color = IhgMuted, maxLines = 3, style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.height(8.dp))
                     Text("ЖУРНАЛ · ${state.recentRounds.size} закрытых записей", color = IhgMuted,
                         style = MaterialTheme.typography.labelSmall)
                     Spacer(Modifier.height(6.dp))
@@ -527,6 +540,32 @@ private fun Ihg3BotCard(config: Ihg3Config, manager: Ihg3Manager, events: List<S
                     else events.takeLast(8).asReversed().forEach {
                         Text(it, color = IhgMuted, maxLines = 3, style = MaterialTheme.typography.bodySmall)
                         Spacer(Modifier.height(5.dp))
+                    }
+                    if (confirmStatsClear) {
+                        AlertDialog(
+                            onDismissRequest = { if (!statsClearBusy) confirmStatsClear = false },
+                            title = { Text("Очистить накопленную статистику?") },
+                            text = {
+                                Text("Начнётся новая аналитическая серия ${config.symbol}. Открытые позиции, активные заявки, equity, дневной убыток и риск-лимиты не изменятся. Бот не будет запущен или остановлен.",
+                                    maxLines = 7)
+                            },
+                            confirmButton = {
+                                TextButton(enabled = !statsClearBusy, onClick = {
+                                    scope.launch {
+                                        statsClearBusy = true
+                                        commandError = RemotePanel.post("/api/ihg",
+                                            mapOf("action" to "clear-stats", "id" to config.id))
+                                            .exceptionOrNull()?.message ?: ""
+                                        statsClearBusy = false
+                                        if (commandError.isBlank()) confirmStatsClear = false
+                                    }
+                                }) { Text(if (statsClearBusy) "Очистка…" else "Подтвердить очистку") }
+                            },
+                            dismissButton = {
+                                TextButton(enabled = !statsClearBusy,
+                                    onClick = { confirmStatsClear = false }) { Text("Отмена") }
+                            },
+                        )
                     }
                 }
             }

@@ -61,7 +61,10 @@ class Ihg3Engine(
     }
     private val legacyRecovery = acceptedRestore?.algorithm == IHG3_LEGACY_ALGORITHM &&
         acceptedRestore.legs.any { it.openPosition }
-    private val _state = MutableStateFlow(acceptedRestore?.copy(
+    private val migratedRestore = acceptedRestore?.let {
+        if (it.statisticsEpoch < IHG3_STATISTICS_EPOCH) it.clearedStatistics(System.currentTimeMillis()) else it
+    }
+    private val _state = MutableStateFlow(migratedRestore?.copy(
         algorithm = IHG3_ALGORITHM, recoveryLegacy = legacyRecovery,
         stopping = false, gridMode = config.gridMode,
     ) ?: Ihg3State(
@@ -87,6 +90,11 @@ class Ihg3Engine(
     fun applyViewerState(snapshot: Ihg3State) {
         require(snapshot.botId == config.id && snapshot.symbol == config.symbol) { "viewer state identity mismatch" }
         _state.value = snapshot
+    }
+
+    /** Новая аналитическая эпоха без закрытия риска, старта/остановки и изменения торгового учёта. */
+    fun clearStatistics(nowMs: Long) {
+        _state.value = _state.value.clearedStatistics(nowMs)
     }
 
     fun updatePortfolioRisk(equity: Double, margin: Double) = Unit

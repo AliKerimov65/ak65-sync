@@ -40,6 +40,27 @@ class Ihg3V2Test {
     private fun restored(state: Ihg3State, cfg: Ihg3Config): Ihg3Engine = Ihg3Engine(cfg, rules, state).also {
         it.start(); it.onSnapshot(snap(100.0, t0), t0)
     }
+    private fun closedRound(id: String = "old-round", pnl: Double = 8.0) = Ihg3Round(
+        id, Ihg3Side.LONG, 101.0, t0, pnl, qty = 1.0, entryFees = 0.02, exitFee = 0.05)
+    private fun statisticsState(epoch: Int = 0): Ihg3State {
+        val open = openLeg()
+        val pending = openLeg(status = Ihg3LegStatus.PLACED).copy(id = "pending")
+        val closed = openLeg(status = Ihg3LegStatus.CLOSED).copy(id = "closed")
+        return restoredState(listOf(open, pending, closed)).copy(
+            running = true, stopping = true, phase = Ihg3Phase.T3,
+            equity = 1042.0, realizedPnl = 42.0, feesPaid = 3.5, fundingPnl = -0.5,
+            floatingPnl = -2.0, marginUsed = 20.0, dayNetPnl = -7.0, dayDeals = 4, dayWins = 3,
+            basketBaseRealized = 30.0, basketBaseRoundCount = 1,
+            recentRounds = listOf(closedRound()),
+            tradeEvents = listOf(Ihg3TradeEvent("old-event", Ihg3Side.LONG,
+                Ihg3TradeEventType.BASKET_TP, 101.0, 1.0, t0, netPnl = 8.0)),
+            counterfactuals = listOf(Ihg3Counterfactual(t0, Ihg3Side.SHORT, 100.0, 1.0, "test")),
+            sessionConfigJson = "session-risk", sessionLegMargin = 10.0, sessionBaseQty = 0.1,
+            riskLongUsdt = 20.0, riskShortUsdt = 30.0,
+            riskBudgetLongUsdt = 40.0, riskBudgetShortUsdt = 50.0,
+            allowedLongLevels = listOf(1, 2), allowedShortLevels = listOf(3, 4),
+            statisticsEpoch = epoch)
+    }
 
     @Test
     fun `LINEAR строит равные абсолютные интервалы`() {
@@ -186,5 +207,109 @@ class Ihg3V2Test {
         assertEquals(before, after)
         assertEquals(12, engine.config.levels)
         assertEquals(4, engine.state.value.sessionLevels)
+    }
+
+    @Test
+    fun `миграция очищает статистику один раз и сохраняет торговый учёт и риск`() {
+        val legacy = statisticsState(epoch = 0)
+        val engine = Ihg3Engine(config, rules, legacy)
+        val state = engine.state.value
+        assertEquals(IHG3_STATISTICS_EPOCH, state.statisticsEpoch)
+        assertEquals(legacy.realizedPnl, state.statisticsBaseRealized, 0.0)
+        assertEquals(legacy.feesPaid, state.statisticsBaseFeesPaid, 0.0)
+        assertEquals(legacy.fundingPnl, state.statisticsBaseFundingPnl, 0.0)
+        assertTrue(state.statisticsResetMs > 0)
+        assertEquals(0.0, state.statisticsRealizedPnl(), 0.0)
+        assertEquals(0.0, state.statisticsFeesPaid(), 0.0)
+        assertEquals(0.0, state.statisticsFundingPnl(), 0.0)
+        assertTrue(state.recentRounds.isEmpty())
+        assertTrue(state.tradeEvents.isEmpty())
+        assertTrue(state.counterfactuals.isEmpty())
+        assertEquals(legacy.legs.filter { it.activeEntry || it.openPosition }, state.legs)
+        assertEquals(legacy.equity, state.equity, 0.0)
+        assertEquals(legacy.realizedPnl, state.realizedPnl, 0.0)
+        assertEquals(legacy.basketBaseRealized, state.basketBaseRealized, 0.0)
+        assertEquals(legacy.dayNetPnl, state.dayNetPnl, 0.0)
+        assertEquals(legacy.floatingPnl, state.floatingPnl, 0.0)
+        assertEquals(legacy.marginUsed, state.marginUsed, 0.0)
+        assertEquals(legacy.sessionConfigJson, state.sessionConfigJson)
+        assertEquals(legacy.riskLongUsdt, state.riskLongUsdt, 0.0)
+        assertEquals(legacy.riskShortUsdt, state.riskShortUsdt, 0.0)
+        assertEquals(legacy.running, state.running)
+        assertEquals(0, state.dayDeals)
+        assertEquals(0, state.dayWins)
+
+        val withNewRound = state.copy(realizedPnl = 50.0,
+            recentRounds = listOf(closedRound("new-round", 8.0)))
+        val restored = Ihg3Engine(config, rules,
+            ihg3StateFromJson(ihg3StateToJson(withNewRound))).state.value
+        assertEquals(1, restored.recentRounds.size)
+        assertEquals(legacy.realizedPnl, restored.statisticsBaseRealized, 0.0)
+        assertEquals(8.0, restored.statisticsRealizedPnl(), 0.0)
+    }
+
+    @Test
+    fun `ручная очистка не меняет жизненный цикл открытую ногу и resting заявку`() {
+        val before = statisticsState(epoch = IHG3_STATISTICS_EPOCH)
+        val engine = Ihg3Engine(config, rules, before)
+        val initial = engine.state.value
+        engine.clearStatistics(t0 + 1_000L)
+        val after = engine.state.value
+        assertEquals(initial.running, after.running)
+        assertEquals(initial.stopping, after.stopping)
+        assertEquals(initial.phase, after.phase)
+        assertEquals(before.legs.filter { it.activeEntry || it.openPosition }, after.legs)
+        assertTrue(after.legs.any { it.id == "pending" && it.activeEntry })
+        assertTrue(after.legs.any { it.openPosition })
+        assertEquals(before.equity, after.equity, 0.0)
+        assertEquals(before.realizedPnl, after.realizedPnl, 0.0)
+        assertEquals(before.basketBaseRealized, after.basketBaseRealized, 0.0)
+        assertEquals(before.dayNetPnl, after.dayNetPnl, 0.0)
+        assertEquals(before.sessionLegMargin, after.sessionLegMargin, 0.0)
+        assertEquals(before.sessionBaseQty, after.sessionBaseQty, 0.0)
+        assertEquals(before.allowedLongLevels, after.allowedLongLevels)
+        assertEquals(before.allowedShortLevels, after.allowedShortLevels)
+        assertEquals(t0 + 1_000L, after.statisticsResetMs)
+
+        engine.clearStatistics(t0 + 2_000L)
+        val repeated = engine.state.value
+        assertEquals(after.statisticsBaseRealized, repeated.statisticsBaseRealized, 0.0)
+        assertEquals(after.legs, repeated.legs)
+        assertTrue(repeated.recentRounds.isEmpty())
+        assertEquals(t0 + 2_000L, repeated.statisticsResetMs)
+    }
+
+    @Test
+    fun `после ручной очистки новый TP снова создаёт запись и PnL эпохи`() {
+        val engine = started()
+        val entry = engine.state.value.legs.filter { it.side == Ihg3Side.LONG && it.activeEntry }.maxBy { it.limitPrice }
+        engine.onSnapshot(snap(entry.limitPrice, t0 + 2_000), t0 + 2_000)
+        assertTrue(engine.state.value.legs.single { it.id == entry.id }.openPosition)
+        val rawBefore = engine.state.value.realizedPnl
+        engine.clearStatistics(t0 + 3_000L)
+        assertEquals(0.0, engine.state.value.statisticsRealizedPnl(), 0.0)
+        assertTrue(engine.state.value.recentRounds.isEmpty())
+        engine.onSnapshot(snap(entry.tpPrice, t0 + 4_000), t0 + 4_000)
+        val state = engine.state.value
+        assertEquals(1, state.recentRounds.size)
+        assertEquals(state.realizedPnl - rawBefore, state.statisticsRealizedPnl(), 1e-9)
+        assertTrue(state.statisticsRealizedPnl() > 0.0)
+        assertEquals(state.recentRounds.single().netPnl, state.statisticsRealizedPnl(), 1e-9)
+    }
+
+    @Test
+    fun `старый JSON получает нулевую эпоху а новые baseline поля сериализуются`() {
+        val state = statisticsState(epoch = IHG3_STATISTICS_EPOCH).copy(
+            statisticsBaseRealized = 35.0, statisticsBaseFeesPaid = 2.0,
+            statisticsBaseFundingPnl = -0.25, statisticsResetMs = t0)
+        val encoded = ihg3StateToJson(state)
+        assertEquals(state, ihg3StateFromJson(encoded))
+        val legacy = JSONObject(encoded).apply {
+            remove("statisticsEpoch"); remove("statisticsBaseRealized")
+            remove("statisticsBaseFeesPaid"); remove("statisticsBaseFundingPnl"); remove("statisticsResetMs")
+        }
+        val parsed = ihg3StateFromJson(legacy.toString())
+        assertEquals(0, parsed.statisticsEpoch)
+        assertEquals(0.0, parsed.statisticsBaseRealized, 0.0)
     }
 }

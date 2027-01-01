@@ -70,7 +70,11 @@ class Ihg3Manager private constructor() {
                     persister.delete(old.id)
                     engines[config.id] = Ihg3Engine(config)
                 } else {
-                    val initial = previous?.copy(running = false, phase = Ihg3Phase.T4)
+                    val migrated = previous?.let {
+                        if (it.statisticsEpoch < IHG3_STATISTICS_EPOCH)
+                            it.clearedStatistics(System.currentTimeMillis()).also { migrated -> persister.save(migrated) } else it
+                    }
+                    val initial = migrated?.copy(running = false, phase = Ihg3Phase.T4)
                     engines[config.id] = Ihg3Engine(config, restored = initial)
                 }
                 if (wasRunning) resumeIds += config.id
@@ -190,6 +194,17 @@ class Ihg3Manager private constructor() {
         return true
     }
 
+    /** Очищает только аналитическую серию; задание сканера и торговый жизненный цикл не меняются. */
+    fun clearStatistics(id: String): Boolean {
+        if (Platform.serverViewerMode) return false
+        val engine = engines[id] ?: return false
+        engine.clearStatistics(System.currentTimeMillis())
+        val saved = persister.save(engine.state.value)
+        pushEvent(id, if (saved) "Накопленная статистика очищена · позиции, заявки и риск-лимиты сохранены"
+            else "Статистика очищена в памяти, но снимок не сохранён")
+        return saved
+    }
+
     fun removeBot(id: String): Boolean {
         if (Platform.serverViewerMode) return false
         val state = engines[id]?.state?.value ?: return false
@@ -234,7 +249,8 @@ class Ihg3Manager private constructor() {
     }
 
     private fun journalLegChanges(config: Ihg3Config, before: Ihg3State, after: Ihg3State) {
-        after.tradeEvents.drop(before.tradeEvents.size).forEach { event ->
+        val previousEventIds = before.tradeEvents.mapTo(HashSet()) { it.id }
+        after.tradeEvents.filter { it.id !in previousEventIds }.forEach { event ->
             val net = "%+.4f".format(Locale.US, event.netPnl)
             val text = when (event.type) {
                 Ihg3TradeEventType.ENTRY, Ihg3TradeEventType.ADD ->
