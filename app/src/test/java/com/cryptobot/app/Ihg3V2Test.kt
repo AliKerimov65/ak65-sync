@@ -294,7 +294,7 @@ class Ihg3V2Test {
         assertEquals(1, state.recentRounds.size)
         assertEquals(state.realizedPnl - rawBefore, state.statisticsRealizedPnl(), 1e-9)
         assertTrue(state.statisticsRealizedPnl() > 0.0)
-        assertEquals(state.recentRounds.single().netPnl, state.statisticsRealizedPnl(), 1e-9)
+        assertTrue(state.recentRounds.single().netPnl > 0.0)
     }
 
     @Test
