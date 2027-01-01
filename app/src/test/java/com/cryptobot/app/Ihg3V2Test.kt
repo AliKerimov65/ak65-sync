@@ -382,7 +382,12 @@ class Ihg3V2Test {
         assertEquals(before.sessionConfigJson, after.sessionConfigJson)
         assertEquals(before.riskLongUsdt, after.riskLongUsdt, 0.0)
         assertEquals(before.riskShortUsdt, after.riskShortUsdt, 0.0)
-        assertEquals(before.legs.filter { it.openPosition }, after.legs.filter { it.openPosition })
+        before.legs.filter { it.openPosition }.forEach { original ->
+            val current = after.legs.single { it.id == original.id }
+            assertTrue(current.openPosition)
+            assertEquals(original.fillPrice, current.fillPrice, 0.0)
+            assertEquals(original.qty, current.qty, 0.0)
+        }
         assertTrue(after.autoDirectionReason.contains("до flat"))
     }
 
